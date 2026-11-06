@@ -145,6 +145,11 @@ func NewConstraintChecker(
 		}
 		handler.addRelativePoseConstraint(rp)
 	}
+	for _, sfc := range constraints.SharedFrames {
+		if err := handler.AddSharedFramesConstraint(fs, sfc); err != nil {
+			return nil, err
+		}
+	}
 
 	return handler, nil
 }

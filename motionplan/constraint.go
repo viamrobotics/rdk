@@ -28,6 +28,7 @@ type Constraints struct {
 	FrozenFrameConstraint []FrozenFrameConstraint `json:"frozen_frame_constraints,omitempty"`
 	// Not supported over gRPC: MoveReq.ToProto rejects it.
 	RelativePoseConstraint []RelativePoseConstraint `json:"relative_pose_constraints,omitempty"`
+	SharedFrames           []SharedFramesConstraint `json:"shared_frames,omitempty"`
 }
 
 // NewEmptyConstraints creates a new, empty Constraints object.
