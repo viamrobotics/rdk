@@ -59,7 +59,7 @@ func retreatChain(
 		if ctx.Err() != nil {
 			return chain
 		}
-		curDQ, err := psc.pc.fs.TransformToDQ(cur, frame, referenceframe.World)
+		curDQ, err := psc.FS().TransformToDQ(cur, frame, referenceframe.World)
 		if err != nil {
 			return chain
 		}
@@ -75,7 +75,7 @@ func retreatChain(
 		linearSeed := cur.GetLinearizedInputs()
 		var totalAttempts atomic.Int32
 		solutions, _, err := ik.DoSolve(ctx, solver, &totalAttempts,
-			psc.pc.LinearizeFSMetric(metric),
+			psc.LinearizeFSMetric(metric),
 			[][]float64{linearSeed},
 			[][]referenceframe.Limit{ik.ComputeAdjustLimits(linearSeed, psc.pc.lis.GetLimits(), .05)})
 		if err != nil || len(solutions) == 0 {
@@ -86,7 +86,7 @@ func retreatChain(
 			return chain
 		}
 		if _, err := psc.Checker.CheckStateFSConstraints(ctx, &motionplan.StateFS{
-			FS: psc.pc.fs, Configuration: retreatCfg,
+			FS: psc.FS(), Configuration: retreatCfg,
 		}); err != nil {
 			return chain
 		}

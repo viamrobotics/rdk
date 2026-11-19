@@ -201,6 +201,27 @@ function backtrackTables(plans) {
   return foldable('Backtracking', legend + html, 'backtracking');
 }
 
+// One table per plan with a row per trajectory step: the step's cost from the previous step, and
+// each frame's inputs. The last row is the cumulative cost.
+function trajectoryTables(plans) {
+  let html = '';
+  plans.forEach(plan => {
+    if (!plan.planned || !plan.trajectory) return;
+    let body = '<table><tr><th>Cost</th><th>Inputs by frame</th></tr>';
+    plan.trajectory.forEach((step, stepIdx) => {
+      const lines = Object.keys(step).sort().map(
+        frameName => escapeHtml(frameName) + ': [' + step[frameName].map(escapeHtml).join(', ') + ']');
+      body += '<tr><td class="num">' + (plan.step_costs[stepIdx] || '-') + '</td><td>' + lines.join('<br>') + '</td></tr>';
+    });
+    body += '<tr><th class="num">' + plan.total_cost + '</th><th>Cumulative cost</th></tr></table>';
+    html += foldable('Trajectory: plan ' + plan.number + ' ' + escapeHtml(plan.name), body);
+  });
+  if (!html) return '';
+  const legend = '<p class="muted">Cost is the configuration distance (L2 unless the request says otherwise) ' +
+    'from the previous step. It omits the planner\'s small bias for joints far from mid-range.</p>';
+  return foldable('Trajectories', legend + html, 'trajectories');
+}
+
 function runSequence() {
   const first = document.getElementById('first').value;
   const last = document.getElementById('last').value;
@@ -225,7 +246,7 @@ function runSequence() {
         html += '<p>Planned ' + data.plans.length + ' plan(s) in ' + escapeHtml(data.duration) + '.</p>';
       }
       if (data.plans && data.plans.length) {
-        html += resultsTable(data.plans) + backtrackTables(data.plans);
+        html += resultsTable(data.plans) + trajectoryTables(data.plans) + backtrackTables(data.plans);
       }
       result.innerHTML = html;
       lastPlans = data.plans || [];
@@ -382,7 +403,11 @@ type sequenceRunPlan struct {
 	// needs to animate the plan.
 	Path       string                `json:"path"`
 	Trajectory []map[string][]string `json:"trajectory,omitempty"`
-	Backtrack  *sequenceBacktrack    `json:"backtrack,omitempty"`
+	// StepCosts is the configuration distance of each Trajectory step from the one before it, empty
+	// for the first step, and TotalCost is their sum.
+	StepCosts []string           `json:"step_costs,omitempty"`
+	TotalCost string             `json:"total_cost,omitempty"`
+	Backtrack *sequenceBacktrack `json:"backtrack,omitempty"`
 }
 
 type sequenceRunResult struct {
@@ -480,6 +505,17 @@ func handleSequenceRun(logger logging.Logger) http.HandlerFunc {
 				entry.Planned = true
 				entry.Steps = len(plans[index].Path())
 				entry.Trajectory = planTrajectoryToStrings(plans[index])
+
+				stepCosts, totalCost := trajectoryCosts(requests[index], plans[index].Trajectory())
+				for stepIdx, stepCost := range stepCosts {
+					if stepIdx == 0 {
+						entry.StepCosts = append(entry.StepCosts, "")
+						continue
+					}
+
+					entry.StepCosts = append(entry.StepCosts, fmt.Sprintf("%.4f", stepCost))
+				}
+				entry.TotalCost = fmt.Sprintf("%.4f", totalCost)
 			}
 			if metas[index] != nil {
 				entry.Duration = metas[index].Duration.Truncate(time.Millisecond).String()

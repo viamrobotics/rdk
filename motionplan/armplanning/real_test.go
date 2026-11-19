@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -806,4 +807,75 @@ func TestPlanMotionSequenceHeavyNeutralBias(t *testing.T) {
 	test.That(t, len(plans), test.ShouldEqual, len(requests))
 
 	test.That(t, len(metas[0].RejectedSolutions), test.ShouldEqual, 2)
+}
+
+func TestOptimizedSequencePlanning(t *testing.T) {
+	ctx := context.Background()
+	logger, _, reg := logging.NewObservedTestLoggerWithRegistry(t, t.Name())
+	reg.Update([]logging.LoggerPatternConfig{
+		logging.LoggerPatternConfig{
+			Pattern: "*.ik",
+			Level:   "INFO",
+		},
+		logging.LoggerPatternConfig{
+			Pattern: "*.ik-probe",
+			Level:   "INFO",
+		},
+	}, logger)
+
+	batchReq := BatchRequest{}
+	//  	for idx, file := range []string{
+	//  		"../../mplans/capp/unwind-at-124-should-be-121/040-20261112_182529.982-brewing-carry-success.json",
+	//  		"../../mplans/capp/unwind-at-124-should-be-121/041-20261112_182530.015-brewing-move-success.json",
+	//  		"../../mplans/capp/unwind-at-124-should-be-121/042-20261112_182530.028-brewing-move-success.json",
+	//  		"../../mplans/capp/unwind-at-124-should-be-121/043-20261112_182635.233-serving-move-success.json",
+	//  		"../../mplans/capp/unwind-at-124-should-be-121/044-20261112_182635.246-serving-move-success.json",
+	//  		"../../mplans/capp/unwind-at-124-should-be-121/045-20261112_182635.259-serving-move-success.json",
+	//  		"../../mplans/capp/unwind-at-124-should-be-121/046-20261112_182635.273-serving-carry-success.json",
+	//  	} {
+
+	var firstRequest *PlanRequest
+	for idx, file := range []string{
+		"../../mplans/capp/unwind-at-124-should-be-121/121-20261114_094350.149-adding_milk-move-success-chunk_collect_and_pour_espresso_1of6_move.json",
+		"../../mplans/capp/unwind-at-124-should-be-121/122-20261114_094350.149-adding_milk-move-success-chunk_collect_and_pour_espresso_2of6_move.json",
+		"../../mplans/capp/unwind-at-124-should-be-121/123-20261114_094350.149-adding_milk-move-success-chunk_collect_and_pour_espresso_3of6_move.json",
+		"../../mplans/capp/unwind-at-124-should-be-121/124-20261114_094350.149-adding_milk-carry-success-chunk_collect_and_pour_espresso_4of6_carry.json",
+		"../../mplans/capp/unwind-at-124-should-be-121/125-20261114_094350.149-adding_milk-pivot-success-chunk_collect_and_pour_espresso_5of6_pivot.json",
+		"../../mplans/capp/unwind-at-124-should-be-121/126-20261114_094350.149-adding_milk-pivot-success-chunk_collect_and_pour_espresso_6of6_pivot.json",
+	} {
+		request, err := ReadRequestFromFile(file)
+		test.That(t, err, test.ShouldBeNil)
+		if idx == 0 {
+			batchReq.StartState = request.StartState
+			batchReq.Options = request.PlannerOptions
+			batchReq.Options.Timeout = defaultTimeout // + 1
+			firstRequest = request
+		}
+
+		for _, goal := range request.Goals {
+			collisionBufferMM := 2.0
+			if val := request.PlannerOptions.CollisionBufferMM; val != 0.0 {
+				collisionBufferMM = val
+			}
+
+			batchReq.Goals = append(batchReq.Goals, IndividualGoal{
+				Filename:              file,
+				FrameSystem:           request.FrameSystem,
+				GoalState:             goal,
+				ObstaclesInWorldFrame: request.ObstaclesInWorldFrame,
+				Constraints:           request.Constraints,
+				CollisionBufferMM:     collisionBufferMM,
+			})
+		}
+	}
+
+	//plan, _, err := PlanMotionOptimized(ctx, &batchReq, logger)
+	// plan, _, err := PlanMotionGraph(ctx, &batchReq, logger)
+	plan, _, err := PlanMotionSBE(ctx, &batchReq, logger)
+	test.That(t, err, test.ShouldBeNil)
+
+	_ = plan
+	if err = visualize(firstRequest, plan, log.Default(), false); err != nil {
+		panic(err)
+	}
 }

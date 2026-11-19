@@ -145,7 +145,7 @@ type roadmapVerdictKey struct {
 // roadmapKeyFor identifies a reusable structure.
 func roadmapKeyFor(psc *PlanSegmentContext, frames []string) string {
 	var sb strings.Builder
-	sb.WriteString(psc.pc.fs.Name())
+	sb.WriteString(psc.FS().Name())
 	for _, f := range frames {
 		sb.WriteByte('|')
 		sb.WriteString(f)
@@ -269,7 +269,7 @@ func roadmapGoalSeeds(psc *PlanSegmentContext, maxSeeds int) []*referenceframe.L
 
 // build samples the structure. No collision checking happens here.
 func (rm *roadmap) build(psc *PlanSegmentContext, logger logging.Logger) error {
-	fs := psc.pc.fs
+	fs := psc.FS()
 	totalDoF := 0
 	rm.dims = make([]int, len(rm.frames))
 	type frameLimits struct {
@@ -477,11 +477,11 @@ func (rm *roadmap) edgeSweptVoxels(psc *PlanSegmentContext, a, b int) []uint64 {
 	}
 	set := map[uint64]struct{}{}
 	for i := 0; i <= steps; i++ {
-		cfg, err := referenceframe.InterpolateFS(psc.pc.fs, cfgA, cfgB, float64(i)/float64(steps))
+		cfg, err := referenceframe.InterpolateFS(psc.FS(), cfgA, cfgB, float64(i)/float64(steps))
 		if err != nil {
 			return nil
 		}
-		geoms, err := referenceframe.FrameSystemGeometriesForFrames(psc.pc.fs, cfg, chain)
+		geoms, err := referenceframe.FrameSystemGeometriesForFrames(psc.FS(), cfg, chain)
 		if err != nil {
 			return nil
 		}
@@ -517,7 +517,7 @@ func (rm *roadmap) sceneOccupancy(pm *planManager, psc *PlanSegmentContext, scen
 		return v.(map[uint64]struct{})
 	}
 	occ := map[uint64]struct{}{}
-	inflate := drmVoxelMM/2 + pm.request.PlannerOptions.CollisionBufferMM
+	inflate := drmVoxelMM/2 + psc.GetCollisionBufferMM()
 	if pm.request.ObstaclesInWorldFrame != nil {
 		for _, g := range pm.request.ObstaclesInWorldFrame.Geometries() {
 			for _, sb := range spatialmath.SphereCover(g) {
@@ -530,12 +530,12 @@ func (rm *roadmap) sceneOccupancy(pm *planManager, psc *PlanSegmentContext, scen
 		chain[f] = true
 	}
 	nonChain := map[string]bool{}
-	for _, name := range psc.pc.fs.FrameNames() {
+	for _, name := range psc.FS().FrameNames() {
 		if !chain[name] {
 			nonChain[name] = true
 		}
 	}
-	if geoms, err := referenceframe.FrameSystemGeometriesForFrames(psc.pc.fs, psc.start, nonChain); err == nil {
+	if geoms, err := referenceframe.FrameSystemGeometriesForFrames(psc.FS(), psc.start, nonChain); err == nil {
 		for _, gif := range geoms {
 			for _, g := range gif.Geometries() {
 				for _, sb := range spatialmath.SphereCover(g) {
@@ -917,7 +917,7 @@ func (rm *roadmap) harvest(psc *PlanSegmentContext, scene uint64, path []*refere
 			rm.flat = append(rm.flat, flat)
 			rm.neighbors = append(rm.neighbors, nil)
 			pos := [3]float64{math.Inf(1), math.Inf(1), math.Inf(1)}
-			if _, pt, err := psc.pc.fs.NewFrameToWorld(cfg).PoseQT(rm.goalFrame); err == nil {
+			if _, pt, err := psc.FS().NewFrameToWorld(cfg).PoseQT(rm.goalFrame); err == nil {
 				pos = [3]float64{pt.X, pt.Y, pt.Z}
 			}
 			rm.eePos = append(rm.eePos, pos)

@@ -168,7 +168,7 @@ func NewSolutionSolvingState(ctx context.Context, psc *PlanSegmentContext, logge
 	sss := &SolutionSolvingState{
 		psc:                  psc,
 		solutions:            []*node{},
-		failures:             newIkConstraintError(psc.pc.fs, psc.Checker),
+		failures:             newIkConstraintError(psc.FS(), psc.Checker),
 		firstSolutionTime:    time.Hour,
 		bestScoreNoProblem:   10000000,
 		bestScoreWithProblem: 10000000,
@@ -211,7 +211,7 @@ func NewSolutionSolvingState(ctx context.Context, psc *PlanSegmentContext, logge
 
 	if sss.goodCost > 1 && minRatio > .05 {
 		sss.doingSmartSeeds = true
-		ssc, err := smartSeed(psc.pc.fs, logger)
+		ssc, err := smartSeed(psc.FS(), logger)
 		if err != nil {
 			return nil, fmt.Errorf("cannot create smartSeeder: %w", err)
 		}
@@ -269,7 +269,9 @@ func NewSolutionSolvingState(ctx context.Context, psc *PlanSegmentContext, logge
 }
 
 func (sss *SolutionSolvingState) computeGoodCost(goal referenceframe.FrameSystemPoses) ([]float64, float64, error) {
-	rawRatios, err := computeJointSensitivities(sss.psc.motionChains, sss.psc.start, sss.psc.pc.fs,
+	fs := sss.psc.FS()
+
+	rawRatios, err := computeJointSensitivities(sss.psc.motionChains, sss.psc.start, fs,
 		sss.psc.pc.planOpts.GetGoalMetric(goal), sss.logger)
 	if err != nil {
 		return nil, 1, err
@@ -303,7 +305,7 @@ func (sss *SolutionSolvingState) computeGoodCost(goal referenceframe.FrameSystem
 	stepArc := &motionplan.SegmentFS{
 		StartConfiguration: sss.psc.start,
 		EndConfiguration:   step,
-		FS:                 sss.psc.pc.fs,
+		FS:                 fs,
 	}
 
 	sss.goodCost = sss.psc.pc.ConfigurationDistanceFunc(stepArc)
@@ -405,7 +407,7 @@ func (sss *SolutionSolvingState) processInternal(ctx context.Context, stepSoluti
 	stepArc := &motionplan.SegmentFS{
 		StartConfiguration: sss.psc.start,
 		EndConfiguration:   step,
-		FS:                 sss.psc.pc.fs,
+		FS:                 sss.psc.FS(),
 	}
 	myCost := sss.psc.pc.ConfigurationDistanceFunc(stepArc)
 
@@ -431,7 +433,7 @@ func (sss *SolutionSolvingState) processInternal(ctx context.Context, stepSoluti
 		similarity := &motionplan.SegmentFS{
 			StartConfiguration: oldSol.inputs,
 			EndConfiguration:   step,
-			FS:                 sss.psc.pc.fs,
+			FS:                 sss.psc.FS(),
 		}
 		simscore := sss.psc.pc.ConfigurationDistanceFunc(similarity)
 		if simscore < defaultSimScore {
@@ -442,7 +444,7 @@ func (sss *SolutionSolvingState) processInternal(ctx context.Context, stepSoluti
 	// Ensure the end state is a valid one
 	_, err = sss.psc.Checker.CheckStateFSConstraints(ctx, &motionplan.StateFS{
 		Configuration: step,
-		FS:            sss.psc.pc.fs,
+		FS:            sss.psc.FS(),
 	})
 	if err != nil {
 		// sss.logger.Debugf("bad solution a: %v %v", stepSolution, err)
@@ -641,7 +643,7 @@ func getSolutions(ctx context.Context, psc *PlanSegmentContext, logger logging.L
 		return nil, err
 	}
 
-	minFunc := psc.pc.LinearizeFSMetric(psc.pc.planOpts.GetGoalMetric(psc.goal))
+	minFunc := psc.LinearizeFSMetric(psc.pc.planOpts.GetGoalMetric(psc.goal))
 
 	// If we're already close to the goal and didn't add smart seeds, the tight
 	// 5% seed is usually all we need. Try one nlopt iteration on it inline —
@@ -670,14 +672,15 @@ func getSolutions(ctx context.Context, psc *PlanSegmentContext, logger logging.L
 	// (particularly with CPU arch emulation) such that this timeout can be problematic. If a user
 	// (read: test) specifies a _larger_ than five minute timeout, strictly obey it.
 	var ikTime time.Duration
-	if psc.pc.request.PlannerOptions.Timeout > defaultTimeout {
-		ikTime = time.Duration(psc.pc.request.PlannerOptions.Timeout * float64(time.Second))
+	if psc.pc.planOpts.Timeout > defaultTimeout {
+		ikTime = time.Duration(psc.pc.planOpts.Timeout * float64(time.Second))
 	} else {
 		ikTime = time.Second
 		if !solvingState.doingSmartSeeds {
 			ikTime = 100 * time.Millisecond
 		}
 	}
+	ikTime = time.Second
 
 	solver, err := ik.CreateCombinedIKSolver(logger.Sublogger("ik"), defaultNumThreads, psc.pc.planOpts.GoalThreshold, ikTime)
 	if err != nil {
@@ -829,8 +832,8 @@ func (sss *SolutionSolvingState) debugSeedInfoForWinner(winner *referenceframe.L
 
 	inValid := make([]bool, len(solveMeta))
 
-	for _, frameName := range sss.psc.pc.fs.FrameNames() {
-		f := sss.psc.pc.fs.Frame(frameName)
+	for _, frameName := range sss.psc.FS().FrameNames() {
+		f := sss.psc.FS().Frame(frameName)
 		dof := f.DoF()
 		if len(dof) == 0 {
 			continue

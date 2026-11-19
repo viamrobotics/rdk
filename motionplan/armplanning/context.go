@@ -20,8 +20,7 @@ import (
 
 // PlanContext wraps a bunch of variables related to performing a single `PlanMotion` API call.
 type PlanContext struct {
-	fs  *referenceframe.FrameSystem
-	lis *referenceframe.LinearInputsSchema
+	fs *referenceframe.FrameSystem
 
 	movableFrames []string
 
@@ -42,6 +41,11 @@ type PlanContext struct {
 	// One cache per plan; lives for the plan's lifetime so witnesses + edge
 	// memoization accumulate.
 	collisionCache *motionplan.CollisionCache
+
+	// BatchRequest stuff
+	lis  *referenceframe.LinearInputsSchema
+	req  *BatchRequest
+	pscs []*PlanSegmentContext
 }
 
 // NewPlanContext creates a new PlanContext.
@@ -116,14 +120,33 @@ func (pc *PlanContext) LinearizeFSMetric(metric motionplan.StateFSMetric) ik.Cos
 	}
 }
 
+// LinearizeFSMetric wraps the input minimizing cost function such that the caller (IK callback) can
+// pass in an array of float64. Internally that array gets turned into a LinearInputs that maps the
+// actual inputs to the specific frames (typically arm joints).
+func (psc *PlanSegmentContext) LinearizeFSMetric(metric motionplan.StateFSMetric) ik.CostFunc {
+	return func(ctx context.Context, linearizedInputs []float64) float64 {
+		conf, err := psc.pc.lis.FloatsToInputs(linearizedInputs)
+		if err != nil {
+			return math.Inf(1)
+		}
+
+		return metric(&motionplan.StateFS{
+			Configuration: conf,
+			FS:            psc.FS(),
+		})
+	}
+}
+
 // PlanSegmentContext wraps variables related to a single call to `planSingleGoal`. There may be
 // many PlanSegmentContext for a single PlanContext.
 type PlanSegmentContext struct {
 	pc *PlanContext
 
-	start    *referenceframe.LinearInputs
-	origGoal referenceframe.FrameSystemPoses // goals are defined in frames willy nilly
-	goal     referenceframe.FrameSystemPoses // all in world
+	start             *referenceframe.LinearInputs
+	origGoal          referenceframe.FrameSystemPoses // goals are defined in frames willy nilly
+	goal              referenceframe.FrameSystemPoses // all in world
+	fs                *referenceframe.FrameSystem
+	collisionBufferMM *float64
 
 	// Used to reject solutions that come from IK at the `process` stage.
 	rejectedSolutions []referenceframe.FrameSystemInputs
@@ -140,6 +163,97 @@ type PlanSegmentContext struct {
 	// the frame system (a door whose fixed transform is updated between plans,
 	// a tracked fixture) is invisible to inputs alone.
 	staticGeomHash uint64
+}
+
+func (psc *PlanSegmentContext) FS() *referenceframe.FrameSystem {
+	if psc.fs != nil {
+		return psc.fs
+	}
+
+	return psc.pc.fs
+}
+
+func (psc *PlanSegmentContext) GetCollisionBufferMM() float64 {
+	if psc.collisionBufferMM != nil {
+		return *psc.collisionBufferMM
+	}
+
+	return psc.pc.planOpts.CollisionBufferMM
+}
+
+func NewPlanSegmentContextOptimized(ctx context.Context, pc *PlanContext, start *referenceframe.LinearInputs,
+	goal referenceframe.FrameSystemPoses, batchGoal *IndividualGoal,
+) (*PlanSegmentContext, error) {
+	_, span := trace.StartSpan(ctx, "NewPlanSegmentContext")
+	defer span.End()
+	psc := &PlanSegmentContext{
+		pc:       pc,
+		start:    start,
+		origGoal: goal,
+		fs:       batchGoal.FrameSystem,
+	}
+
+	var err error
+	// Translate user-stated goals into the world reference frame. Consider the case where one
+	// desires to move the gripper forward 100mm:
+	//
+	// `Move("gripper", PoseInFrame("gripper", {X: 100}))`.
+	//
+	// We must evaluate the goal position before moving, otherwise we'll be trying to hit a forever
+	// moving target.
+	psc.goal, err = translateGoalsToWorldPosition(psc.FS(), psc.start, psc.origGoal)
+	if err != nil {
+		return nil, err
+	}
+
+	psc.startPoses, err = start.ComputePoses(psc.FS())
+	if err != nil {
+		return nil, err
+	}
+
+	psc.motionChains, err = motionChainsFromPlanState(psc.FS(), goal)
+	if err != nil {
+		return nil, err
+	}
+
+	// TODO: this is duplicated work as it's also done in motionplan.NewConstraintChecker
+	frameSystemGeometries, err := referenceframe.FrameSystemGeometries(psc.FS(), start.ToFrameSystemInputs())
+	if err != nil {
+		return nil, err
+	}
+
+	movingRobotGeometries, staticRobotGeometries, movingFrameNames := psc.motionChains.geometries(psc.FS(), frameSystemGeometries)
+	psc.staticGeomHash = spatialmath.GeometrySetHash(staticRobotGeometries)
+
+	psc.Checker, err = motionplan.NewConstraintChecker(
+		batchGoal.CollisionBufferMM,
+		batchGoal.Constraints,
+		psc.startPoses,
+		goal,
+		psc.FS(),
+		movingRobotGeometries, staticRobotGeometries,
+		movingFrameNames,
+		start,
+		batchGoal.ObstaclesInWorldFrame,
+		pc.logger.Sublogger("constraint"),
+		pc.collisionCache,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	if pc.planOpts.CableConstraint {
+		err = psc.Checker.AddCableConstraint(psc.FS(), start, motionplan.CableConstraint{
+			MaxTwistDegs:  pc.planOpts.MaxCableTwistDegs,
+			ReferenceDegs: pc.planOpts.CableTwistReferenceDegs,
+			Frames:        pc.planOpts.CableConstraintFrames,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return psc, nil
 }
 
 // NewPlanSegmentContext returns a new PlanSegmentContext.
@@ -242,7 +356,7 @@ func (psc *PlanSegmentContext) CheckPath(
 		&motionplan.SegmentFS{
 			StartConfiguration: start,
 			EndConfiguration:   end,
-			FS:                 psc.pc.fs,
+			FS:                 psc.FS(),
 		},
 		psc.pc.planOpts.Resolution,
 		checkFinal,
@@ -323,7 +437,7 @@ func (psc *PlanSegmentContext) projectToOrientationBand(
 	// step, and DoSolve's goroutine-per-call was a measurable fraction of
 	// whole-plan CPU in scheduler wakeups.
 	solution, err := solver.SolveOnce(ctx,
-		psc.pc.LinearizeFSMetric(metric),
+		psc.LinearizeFSMetric(metric),
 		linearSeed, ik.ComputeAdjustLimits(linearSeed, psc.pc.lis.GetLimits(), .05))
 	if err != nil {
 		return nil

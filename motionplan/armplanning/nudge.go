@@ -166,7 +166,7 @@ func nudgeRepair(
 		return nil
 	}
 
-	mid, err := referenceframe.InterpolateFS(psc.pc.fs, fa, fb, 0.5)
+	mid, err := referenceframe.InterpolateFS(psc.FS(), fa, fb, 0.5)
 	if err != nil {
 		return nil
 	}
@@ -175,7 +175,7 @@ func nudgeRepair(
 	// stateClearance screens a candidate with a cheap state check; returns the
 	// clearance and whether the state is valid at all.
 	stateClearance := func(v *referenceframe.LinearInputs) (float64, bool) {
-		closest, err := psc.Checker.CheckStateFSConstraints(ctx, &motionplan.StateFS{FS: psc.pc.fs, Configuration: v})
+		closest, err := psc.Checker.CheckStateFSConstraints(ctx, &motionplan.StateFS{FS: psc.FS(), Configuration: v})
 		return closest, err == nil
 	}
 
@@ -207,15 +207,15 @@ func nudgeRepair(
 		// Screen candidates with cheap state checks first.
 		candidates := []candidate{}
 		for i := 0; i < nudgeCandidatesPerRadius; i++ {
-			delta := randomLateralDelta(psc.pc.fs, moving, radius, dir, rnd)
+			delta := randomLateralDelta(psc.FS(), moving, radius, dir, rnd)
 			if i%2 == 0 {
-				via := applyJointDelta(psc.pc.fs, mid, delta)
+				via := applyJointDelta(psc.FS(), mid, delta)
 				if clearance, ok := stateClearance(via); ok {
 					candidates = append(candidates, candidate{[]*referenceframe.LinearInputs{via}, clearance})
 				}
 			} else {
-				v1 := applyJointDelta(psc.pc.fs, fa, delta)
-				v2 := applyJointDelta(psc.pc.fs, fb, delta)
+				v1 := applyJointDelta(psc.FS(), fa, delta)
+				v2 := applyJointDelta(psc.FS(), fb, delta)
 				c1, ok1 := stateClearance(v1)
 				if !ok1 {
 					continue
@@ -365,7 +365,7 @@ func movingFrameNamesWithDoF(psc *PlanSegmentContext) []string {
 	moving, _ := psc.motionChains.framesFilteredByMovingAndNonmoving()
 	out := []string{}
 	for _, name := range moving {
-		if f := psc.pc.fs.Frame(name); f != nil && len(f.DoF()) > 0 {
+		if f := psc.FS().Frame(name); f != nil && len(f.DoF()) > 0 {
 			out = append(out, name)
 		}
 	}
