@@ -16,6 +16,8 @@ import (
 	"go.viam.com/rdk/referenceframe"
 )
 
+type UnitOfWork func(context.Context)
+
 type BatchRequest struct {
 	StartState *PlanState
 	Goals      []IndividualGoal
@@ -189,14 +191,14 @@ func (layer *Layer) Close() {
 // creation are logger, minFunc and limits used, to build the node's IK optimizer.
 //
 // The bool is whether the node already existed.
-func (layer *Layer) GetGraphNode(solution *ik.Solution) (*GraphNode, bool) {
-	key := hashLinearInputsRounded(solution.Configuration)
+func (layer *Layer) GetGraphNode(solution []float64) (*GraphNode, bool) {
+	key := hashLinearInputsRounded(solution)
 	if node, exists := layer.solMap[key]; exists {
 		return node, true
 	}
 
 	ret := &GraphNode{
-		Config: solution.Configuration,
+		Config: solution,
 		// We don't pass in the *GraphNode this solution came from. Because that's the natural
 		// API. Just leave as a sentinel value which the updating code will understanding.
 		BestCost: -1,
@@ -312,20 +314,17 @@ func (graph *WeightedBipartiteGraph) PrintState() {
 func (graph *WeightedBipartiteGraph) HasSolution() motionplan.Trajectory {
 	lastLayer := graph.Layers[len(graph.Layers)-1]
 
-	fmt.Println("Last layer solutions:", len(lastLayer.Solutions))
 	var ret *GraphNode
 	for _, candidateEndState := range lastLayer.Solutions {
 		if candidateEndState.BestCost < 0 {
 			continue
 		}
 
-		fmt.Println("Ret nil?", ret == nil, "Candidate cost?", candidateEndState.BestCost)
 		if ret == nil || candidateEndState.BestCost < ret.BestCost {
 			ret = candidateEndState
 		}
 	}
 	if ret == nil {
-		fmt.Println("Returning nil")
 		return nil
 	}
 
@@ -335,20 +334,20 @@ func (graph *WeightedBipartiteGraph) HasSolution() motionplan.Trajectory {
 func (graph *WeightedBipartiteGraph) PathString() []string {
 	lastLayer := graph.Layers[len(graph.Layers)-1]
 
-	fmt.Println("Last layer solutions:", len(lastLayer.Solutions))
+	//fmt.Println("Last layer solutions:", len(lastLayer.Solutions))
 	var ret *GraphNode
 	for _, candidateEndState := range lastLayer.Solutions {
 		if candidateEndState.BestCost < 0 {
 			continue
 		}
 
-		fmt.Println("Ret nil?", ret == nil, "Candidate cost?", candidateEndState.BestCost)
+		// fmt.Println("Ret nil?", ret == nil, "Candidate cost?", candidateEndState.BestCost)
 		if ret == nil || candidateEndState.BestCost < ret.BestCost {
 			ret = candidateEndState
 		}
 	}
 	if ret == nil {
-		fmt.Println("Returning nil")
+		//fmt.Println("Returning nil")
 		return nil
 	}
 
@@ -362,7 +361,53 @@ func (graph *WeightedBipartiteGraph) Close() {
 	}
 }
 
-type UnitOfWork func(context.Context)
+func expandIKFamilyRec(inputs []float64, limits []referenceframe.Limit, revolutes []bool, acc *[][]float64, inpIdx int) {
+	if inpIdx == len(inputs) {
+		answer := make([]float64, len(inputs))
+		copy(answer, inputs)
+		*acc = append(*acc, answer)
+		return
+	}
+
+	// Add solutions where this input stays the same.
+	expandIKFamilyRec(inputs, limits, revolutes, acc, inpIdx+1)
+	if !revolutes[inpIdx] {
+		// If this input is not revolute, this input is fixed. From the prior recursive call, there
+		// are no new answers to add.
+		return
+	}
+
+	// This input is revolute, compute all combinations where this input gets all possible 2pi
+	// revolutions.
+	origVal := inputs[inpIdx]
+	limit := limits[inpIdx]
+	// A 4pi range (-2pi -> 2pi) requires `twoPiStepsAway` to go up to 2. As a starting position
+	// of -2pi should expand into 0 and 2pi.
+	for incVal := origVal + (2 * math.Pi); incVal <= limit.Max; incVal += (2 * math.Pi) {
+		inputs[inpIdx] = incVal
+		expandIKFamilyRec(inputs, limits, revolutes, acc, inpIdx+1)
+	}
+
+	for decVal := origVal - (2.0 * math.Pi); decVal >= limit.Min; decVal -= (2 * math.Pi) {
+		inputs[inpIdx] = decVal
+		expandIKFamilyRec(inputs, limits, revolutes, acc, inpIdx+1)
+	}
+
+	inputs[inpIdx] = origVal
+}
+
+func expandIKFamily(inputsBorrowed []float64, lis *referenceframe.LinearInputsSchema) [][]float64 {
+	revolutes := lis.GetRevolute()
+	limits := lis.GetLimits()
+
+	inputs := make([]float64, len(inputsBorrowed))
+	copy(inputs, inputsBorrowed)
+
+	ret := [][]float64{}
+	expandIKFamilyRec(inputs, limits, revolutes, &ret, 0)
+
+	return ret
+}
 
 func evaluateIkOptions(graph *WeightedBipartiteGraph) UnitOfWork {
 	type candidate struct {
@@ -373,7 +418,14 @@ func evaluateIkOptions(graph *WeightedBipartiteGraph) UnitOfWork {
 	var candidates []candidate
 	// The 0-index first layer is a fixed start state. There's no IK to perform.
 	for _, layer := range graph.Layers[1:] {
+		if layer.IK.UniqueFamilies >= 2 || layer.IK.Solves >= 1000 {
+			continue
+		}
+
 		candidates = append(candidates, candidate{layer, len(layer.Solutions)})
+	}
+	if len(candidates) == 0 {
+		return nil
 	}
 
 	// least solutions -> most solutions
@@ -392,12 +444,21 @@ func evaluateIkOptions(graph *WeightedBipartiteGraph) UnitOfWork {
 		}
 		graph.IK.sinceLastSuccess = 0
 
-		node, existed := layer.GetGraphNode(sol)
-		if existed {
-			return
+		expandedSolutions := expandIKFamily(sol.Configuration, graph.pc.lis)
+		// fmt.Println("Expanded:", sol.Configuration, "->")
+		// pretty.Println(expandedSolutions)
+		for _, config := range expandedSolutions {
+			node, existed := layer.GetGraphNode(config)
+			if existed {
+				// We always expand the entire IK family. If one exists, all exist.
+				return
+			}
+
+			graph.UpdateCosts(layer, node)
 		}
 
-		graph.UpdateCosts(layer, node)
+		// If we didn't early-return, this was a unique family.
+		layer.IK.UniqueFamilies++
 	}
 }
 
@@ -516,17 +577,28 @@ func PlanMotionSBE(ctx context.Context, req *BatchRequest, logger logging.Logger
 	}
 
 	var solution motionplan.Trajectory
-	for solution = graph.HasSolution(); solution == nil; solution = graph.HasSolution() {
-		ikWork := evaluateIkOptions(graph)
-		if ikWork != nil {
-			ikWork(ctx)
-			graph.PrintState()
-			continue
-		}
-	}
+	// for solution = graph.HasSolution(); solution == nil; solution = graph.HasSolution() {
+	//  	ikWork := evaluateIkOptions(graph)
+	//  	if ikWork != nil {
+	//  		ikWork(ctx)
+	//  		graph.PrintState()
+	//  		continue
+	//  	}
+	// }
 
-	for _, piece := range graph.PathString() {
+	ikWork := evaluateIkOptions(graph)
+	for ; ikWork != nil; ikWork = evaluateIkOptions(graph) {
+		ikWork(ctx)
+		graph.PrintState()
+	}
+	solution = graph.HasSolution()
+
+	for idx, piece := range graph.PathString() {
+		_ = idx
+		// fmt.Printf("LayerSize: %v Node: %v\n", len(graph.Layers[idx].Solutions), piece)
 		fmt.Println(piece)
 	}
+	fmt.Println("Moves:", len(solution))
+	// pretty.Println("Layer 4:", graph.Layers[4].Solutions)
 	return motionplan.NewSimplePlan(nil, solution), nil, nil
 }

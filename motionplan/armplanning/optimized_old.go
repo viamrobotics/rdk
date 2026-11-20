@@ -82,7 +82,7 @@ func PlanMotionGraph(ctx context.Context, req *BatchRequest, logger logging.Logg
 				// GetGraphNode does not create new nodes for the same IK solution. But we will keep
 				// track of whether the `startStateNode` is a better option for getting to that
 				// node.
-				graphNode, _ := goalLayer.GetGraphNode(sol)
+				graphNode, _ := goalLayer.GetGraphNode(sol.Configuration)
 				if graphNode.BestCost < 0 || startStateNode.BestCost+startToIKCost < graphNode.BestCost {
 					graphNode.BestCost = startStateNode.BestCost + startToIKCost
 					graphNode.BestCameFrom = startStateNode

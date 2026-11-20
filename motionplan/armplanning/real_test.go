@@ -809,6 +809,33 @@ func TestPlanMotionSequenceHeavyNeutralBias(t *testing.T) {
 	test.That(t, len(metas[0].RejectedSolutions), test.ShouldEqual, 2)
 }
 
+func TestExpandIKFamily(t *testing.T) {
+	// 5 DoF-
+	inputs := []float64{0.0, -2 * math.Pi, 2 * math.Pi, -1.0, 0.0, 1.0}
+	limits := []referenceframe.Limit{
+		// Not revolute
+		referenceframe.Limit{Min: -10, Max: 10},
+		// Normal revolutes
+		referenceframe.Limit{Min: -2 * math.Pi, Max: 2 * math.Pi},
+		referenceframe.Limit{Min: -2 * math.Pi, Max: 2 * math.Pi},
+		// Having fun
+		referenceframe.Limit{Min: -5 * math.Pi, Max: 5 * math.Pi},
+		// Revolute, but no room to move.
+		referenceframe.Limit{Min: -math.Pi, Max: math.Pi},
+		// Not revolute
+		referenceframe.Limit{Min: -2 * math.Pi, Max: 2 * math.Pi},
+	}
+	// First and last are not revolute.
+	revolutes := []bool{false, true, true, true, true, false}
+
+	// accumulator
+	var acc [][]float64
+	expandIKFamilyRec(inputs, limits, revolutes, &acc, 0)
+	// 2nd and 3rd joints have 3 options each. The fourth joint has 5 options. The rest don't move
+	// due to either not being revolute or 2pi movements don't stay in range. 3*3*5 = 45.
+	test.That(t, len(acc), test.ShouldEqual, 45)
+}
+
 func TestOptimizedSequencePlanning(t *testing.T) {
 	ctx := context.Background()
 	logger, _, reg := logging.NewObservedTestLoggerWithRegistry(t, t.Name())
@@ -874,7 +901,7 @@ func TestOptimizedSequencePlanning(t *testing.T) {
 	plan, _, err := PlanMotionSBE(ctx, &batchReq, logger)
 	test.That(t, err, test.ShouldBeNil)
 
-	_ = plan
+	_, _ = firstRequest, plan
 	if err = visualize(firstRequest, plan, log.Default(), false); err != nil {
 		panic(err)
 	}
