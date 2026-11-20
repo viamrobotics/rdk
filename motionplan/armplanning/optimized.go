@@ -163,6 +163,27 @@ func (layer *Layer) HasCosts() bool {
 	return layer.Solutions[0].BestCost > 0.0
 }
 
+func (layer *Layer) BestCost() float64 {
+	if layer.prev == nil {
+		// We are the start layer. Our cost is 0.
+		return 0.0
+	}
+
+	if len(layer.Solutions) == 0 || layer.Solutions[0].BestCost < 0.0 {
+		// If any node/solution does not have a cost, none of them have a cost.
+		return -1.0
+	}
+
+	ret := -1.0
+	for _, sol := range layer.Solutions {
+		if ret < 0.0 || sol.BestCost < ret {
+			ret = sol.BestCost
+		}
+	}
+
+	return ret
+}
+
 func NewLayer(idvGoal *IndividualGoal, minFunc ik.CostFunc, limits []referenceframe.Limit, logger logging.Logger) *Layer {
 	ret := &Layer{
 		solMap:    make(map[uint64]*GraphNode),
@@ -209,8 +230,10 @@ func (layer *Layer) GetGraphNode(solution []float64) (*GraphNode, bool) {
 }
 
 type GraphIK struct {
-	rng              *rand.Rand
-	sinceLastSuccess int
+	rng                *rand.Rand
+	TotalSolves        int
+	SinceLastSuccess   int
+	SinceScoreImproved int
 }
 
 type WeightedBipartiteGraph struct {
@@ -266,15 +289,14 @@ func (graph *WeightedBipartiteGraph) PrintState() {
 
 	if len(layersWithCosts) == 1 &&
 		layersWithCosts[0].left == 0 && layersWithCosts[0].right == len(graph.Layers)-1 {
-		if graph.IK.sinceLastSuccess > 0 {
+		if graph.IK.SinceLastSuccess > 0 {
 			// Less spam. Can just success rate by the jump in total IKs.
 			return
 		}
 
 		// We have a path. Give some metrics.
-		lastLayer := graph.Layers[len(graph.Layers)-1]
 		bestCost := -1.0
-		for _, candidateEndConfig := range lastLayer.Solutions {
+		for _, candidateEndConfig := range graph.LastLayer().Solutions {
 			if bestCost < 0.0 || candidateEndConfig.BestCost < bestCost {
 				bestCost = candidateEndConfig.BestCost
 			}
@@ -290,8 +312,8 @@ func (graph *WeightedBipartiteGraph) PrintState() {
 			totIks += float64(layer.IK.Solves)
 		}
 
-		fmt.Printf("MinSols: %v MaxSols: %v MinIks: %v MaxIks: %v TotIks: %v AvgIks: %v\n",
-			minSols, maxSols, minIks, maxIks, totIks, totIks/float64(len(graph.Layers)-1))
+		fmt.Printf("SinceScoreImproved: %v MinSols: %v MaxSols: %v MinIks: %v MaxIks: %v TotIks: %v AvgIks: %v\n",
+			graph.IK.SinceScoreImproved, minSols, maxSols, minIks, maxIks, totIks, totIks/float64(len(graph.Layers)-1))
 	} else {
 		// Still looking for a path.
 		for idx, run := range layersWithCosts {
@@ -312,10 +334,8 @@ func (graph *WeightedBipartiteGraph) PrintState() {
 }
 
 func (graph *WeightedBipartiteGraph) HasSolution() motionplan.Trajectory {
-	lastLayer := graph.Layers[len(graph.Layers)-1]
-
 	var ret *GraphNode
-	for _, candidateEndState := range lastLayer.Solutions {
+	for _, candidateEndState := range graph.LastLayer().Solutions {
 		if candidateEndState.BestCost < 0 {
 			continue
 		}
@@ -332,11 +352,8 @@ func (graph *WeightedBipartiteGraph) HasSolution() motionplan.Trajectory {
 }
 
 func (graph *WeightedBipartiteGraph) PathString() []string {
-	lastLayer := graph.Layers[len(graph.Layers)-1]
-
-	//fmt.Println("Last layer solutions:", len(lastLayer.Solutions))
 	var ret *GraphNode
-	for _, candidateEndState := range lastLayer.Solutions {
+	for _, candidateEndState := range graph.LastLayer().Solutions {
 		if candidateEndState.BestCost < 0 {
 			continue
 		}
@@ -435,14 +452,17 @@ func evaluateIkOptions(graph *WeightedBipartiteGraph) UnitOfWork {
 	layer := candidates[0].Layer
 
 	return func(ctx context.Context) {
+		graph.IK.TotalSolves++
 		layer.IK.Solves++
+		currBestScore := graph.LastLayer().BestCost()
 		ikSeed := generateRandomPositionsPackedLimits(graph.IK.rng, graph.pc.lis.GetLimits())
 		sol, err := layer.IK.Solver.Optimize(ctx, ikSeed)
 		if err != nil || !sol.Exact {
-			graph.IK.sinceLastSuccess++
+			graph.IK.SinceLastSuccess++
+			graph.IK.SinceScoreImproved++
 			return
 		}
-		graph.IK.sinceLastSuccess = 0
+		graph.IK.SinceLastSuccess = 0
 
 		expandedSolutions := expandIKFamily(sol.Configuration, graph.pc.lis)
 		// fmt.Println("Expanded:", sol.Configuration, "->")
@@ -451,6 +471,7 @@ func evaluateIkOptions(graph *WeightedBipartiteGraph) UnitOfWork {
 			node, existed := layer.GetGraphNode(config)
 			if existed {
 				// We always expand the entire IK family. If one exists, all exist.
+				graph.IK.SinceScoreImproved++
 				return
 			}
 
@@ -459,7 +480,16 @@ func evaluateIkOptions(graph *WeightedBipartiteGraph) UnitOfWork {
 
 		// If we didn't early-return, this was a unique family.
 		layer.IK.UniqueFamilies++
+		if newBest := graph.LastLayer().BestCost(); newBest < currBestScore {
+			graph.IK.SinceScoreImproved = 0
+		} else {
+			graph.IK.SinceScoreImproved++
+		}
 	}
+}
+
+func (graph *WeightedBipartiteGraph) LastLayer() *Layer {
+	return graph.Layers[len(graph.Layers)-1]
 }
 
 // When `newSolution` is introduced to `dirtyLayer`, update the running costs of the graph. Nodes
@@ -598,7 +628,8 @@ func PlanMotionSBE(ctx context.Context, req *BatchRequest, logger logging.Logger
 		// fmt.Printf("LayerSize: %v Node: %v\n", len(graph.Layers[idx].Solutions), piece)
 		fmt.Println(piece)
 	}
-	fmt.Println("Moves:", len(solution))
+	fmt.Println("Moves:", len(solution), "Evaluations:", graph.IK.TotalSolves)
+	fmt.Println("Best Cost Discovered on IK Solve:", graph.IK.TotalSolves-graph.IK.SinceScoreImproved)
 	// pretty.Println("Layer 4:", graph.Layers[4].Solutions)
 	return motionplan.NewSimplePlan(nil, solution), nil, nil
 }

@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -902,7 +901,7 @@ func TestOptimizedSequencePlanning(t *testing.T) {
 	test.That(t, err, test.ShouldBeNil)
 
 	_, _ = firstRequest, plan
-	if err = visualize(firstRequest, plan, log.Default(), false); err != nil {
-		panic(err)
-	}
+	// if err = visualize(firstRequest, plan, log.Default(), false); err != nil {
+	//  	panic(err)
+	// }
 }
