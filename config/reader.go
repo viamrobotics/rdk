@@ -92,6 +92,7 @@ func getAgentInfo(logger logging.Logger, fillAgentInfo AgentInfoFunc) (*apppb.Ag
 		Platform:         &platform,
 		PlatformTags:     readExtendedPlatformTags(logger, true),
 		ViamServerUptime: durationpb.New(time.Since(processStartedAt)),
+		SystemUsers:      rutils.ListRunnableSystemUsers(logger),
 	}
 	if fillAgentInfo != nil {
 		fillAgentInfo(info)
