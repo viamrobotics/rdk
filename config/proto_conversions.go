@@ -74,6 +74,7 @@ func FromProto(proto *pb.RobotConfig, logger logging.Logger) (*Config, error) {
 	cfg.EnableWebProfile = proto.EnableWebProfile
 	cfg.LogConfig = toRDKSlice(proto.Log, LogConfigFromProto, logger)
 	cfg.Revision = proto.Revision
+	cfg.ForcedRevision = proto.ForcedRevision
 	cfg.DisableLogDeduplication = proto.DisableLogDeduplication
 
 	if proto.Debug != nil {

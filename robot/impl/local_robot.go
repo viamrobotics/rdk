@@ -1849,7 +1849,7 @@ func (r *localRobot) reconfigure(ctx context.Context, newConfig *config.Config, 
 	var reconfigureAllowedErr error
 	if !r.initializing.Load() {
 		var reconfigureAllowed bool
-		reconfigureAllowed, reconfigureAllowedErr = r.reconfigureAllowed(ctx, newConfig.MaintenanceConfig)
+		reconfigureAllowed, reconfigureAllowedErr = r.reconfigureAllowedForConfig(ctx, newConfig)
 		if !reconfigureAllowed {
 			// Diff the configs to guess if we are skipping a "meaningful" reconfigure (network
 			// or resources changed), otherwise silently return. Local module versions are applied
@@ -1986,7 +1986,7 @@ func (r *localRobot) reconfigure(ctx context.Context, newConfig *config.Config, 
 	// right before anything is torn down.
 	if !r.initializing.Load() && !initialDiff.ResourcesEqual {
 		var reconfigureAllowed bool
-		reconfigureAllowed, reconfigureAllowedErr = r.reconfigureAllowed(ctx, newConfig.MaintenanceConfig)
+		reconfigureAllowed, reconfigureAllowedErr = r.reconfigureAllowedForConfig(ctx, newConfig)
 		r.reconfigureBlocked.Store(!reconfigureAllowed && r.resourcesChangedSinceAllowed(incomingResources))
 		if !reconfigureAllowed {
 			r.logReconfigureNotAllowed(ctx, newConfig.MaintenanceConfig, reconfigureAllowedErr)
@@ -2433,7 +2433,7 @@ func (r *localRobot) RestartModule(ctx context.Context, req robot.RestartModuleR
 			req.ModuleID, req.ModuleName)
 	}
 
-	if allowed, allowedErr := r.reconfigureAllowed(ctx, r.Config().MaintenanceConfig); !allowed {
+	if allowed, allowedErr := r.reconfigureAllowedForConfig(ctx, r.Config()); !allowed {
 		if allowedErr != nil {
 			return status.Errorf(codes.FailedPrecondition, "maintenance window blocking module restart: %s", allowedErr.Error())
 		}
@@ -2553,7 +2553,16 @@ func (r *localRobot) MachineStatus(ctx context.Context) (robot.MachineStatus, er
 
 // maintenanceStatus repots the current maintenance status.
 func (r *localRobot) maintenanceStatus(ctx context.Context) *robot.MaintenanceStatus {
-	mCfg := r.mostRecentCfg.Load().(config.Config).MaintenanceConfig
+	cfg := r.mostRecentCfg.Load().(config.Config)
+	mCfg := cfg.MaintenanceConfig
+	// Force-save short-circuits everything: when the currently applied config was force-saved,
+	// report allowed so followers of this part pick it up as well as the local reconfigure path.
+	if cfg.ForcedRevision != "" && cfg.ForcedRevision == cfg.Revision {
+		return &robot.MaintenanceStatus{
+			Allowed: true,
+			Reason:  "config was force-saved at revision " + cfg.Revision,
+		}
+	}
 	// No maintenance config means allowed.
 	if mCfg == nil {
 		return &robot.MaintenanceStatus{Allowed: true}
@@ -2580,6 +2589,24 @@ func (r *localRobot) maintenanceStatus(ctx context.Context) *robot.MaintenanceSt
 // Version returns version information about the robot.
 func (r *localRobot) Version(ctx context.Context) (robot.VersionResponse, error) {
 	return robot.Version, nil
+}
+
+// reconfigureAllowedForConfig returns whether this specific Config may be applied.
+// A non-empty ForcedRevision matching the Config's Revision bypasses the maintenance
+// check; otherwise the decision falls through to reconfigureAllowed using the
+// Config's MaintenanceConfig. ForcedRevision is a revision-scoped override, so it
+// does not affect the follower-facing MaintenanceStatus or the viam-agent restart
+// probe — those stay purely sensor-driven.
+func (r *localRobot) reconfigureAllowedForConfig(ctx context.Context, cfg *config.Config) (bool, error) {
+	if cfg != nil && cfg.ForcedRevision != "" && cfg.ForcedRevision == cfg.Revision {
+		r.logger.CInfow(ctx, "bypassing maintenance window: config was force-saved", "revision", cfg.Revision)
+		return true, nil
+	}
+	var mCfg *config.MaintenanceConfig
+	if cfg != nil {
+		mCfg = cfg.MaintenanceConfig
+	}
+	return r.reconfigureAllowed(ctx, mCfg)
 }
 
 // reconfigureAllowed returns whether the local robot can reconfigure and any encountered
@@ -2760,7 +2787,7 @@ func (r *localRobot) RestartAllowed() bool {
 	// the restart_allowed endpoint.
 	//
 	//nolint:errcheck
-	reconfigureAllowed, _ := r.reconfigureAllowed(context.Background(), r.Config().MaintenanceConfig)
+	reconfigureAllowed, _ := r.reconfigureAllowedForConfig(context.Background(), r.Config())
 	return reconfigureAllowed
 }
 

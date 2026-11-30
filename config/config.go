@@ -67,6 +67,12 @@ type Config struct {
 	// Revision contains the current revision of the config.
 	Revision string
 
+	// ForcedRevision carries the revision number that was force-saved from app.
+	// When non-empty and equal to Revision, the maintenance check is bypassed for
+	// this reconfigure. A stale value (pointing at an earlier revision) is naturally
+	// ignored when a later non-forced revision rolls out.
+	ForcedRevision string
+
 	// Initial represents whether this is an "initial" config passed in by web
 	// server entrypoint code. If true, the robot will continue to report a state
 	// of initializing after applying this config. If false, the robot will
@@ -142,6 +148,11 @@ type configData struct {
 	EnableWebProfile        bool                          `json:"enable_web_profile"`
 	LogConfig               []logging.LoggerPatternConfig `json:"log,omitempty"`
 	Revision                string                        `json:"revision,omitempty"`
+	// ForcedRevision carries the revision number that was force-saved from app.
+	// When non-empty and equal to Revision, the maintenance check is bypassed for
+	// this reconfigure. Any stale value (pointing at an earlier revision) is
+	// naturally ignored when a later non-forced revision rolls out.
+	ForcedRevision          string                        `json:"forced_revision,omitempty"`
 	MaintenanceConfig       *MaintenanceConfig            `json:"maintenance,omitempty"`
 	DisableLogDeduplication bool                          `json:"disable_log_deduplication"`
 	Jobs                    []JobConfig                   `json:"jobs,omitempty"`
@@ -319,6 +330,7 @@ func (c *Config) UnmarshalJSON(data []byte) error {
 	c.EnableWebProfile = conf.EnableWebProfile
 	c.LogConfig = conf.LogConfig
 	c.Revision = conf.Revision
+	c.ForcedRevision = conf.ForcedRevision
 	c.MaintenanceConfig = conf.MaintenanceConfig
 	c.DisableLogDeduplication = conf.DisableLogDeduplication
 	c.Jobs = conf.Jobs
@@ -350,6 +362,7 @@ func (c Config) MarshalJSON() ([]byte, error) {
 		EnableWebProfile:        c.EnableWebProfile,
 		LogConfig:               c.LogConfig,
 		Revision:                c.Revision,
+		ForcedRevision:          c.ForcedRevision,
 		MaintenanceConfig:       c.MaintenanceConfig,
 		DisableLogDeduplication: c.DisableLogDeduplication,
 		Jobs:                    c.Jobs,

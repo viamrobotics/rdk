@@ -331,3 +331,5 @@ require (
 
 // See VAN-230.
 replace github.com/pion/stun => github.com/viamrobotics/stun v0.6.2-viam.1
+
+replace go.viam.com/api => /Users/benjirewis/Code/Viam/api
