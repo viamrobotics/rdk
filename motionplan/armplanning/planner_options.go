@@ -150,6 +150,13 @@ type PlannerOptions struct {
 
 	// CableConstraintFrames limits CableConstraint to the named arms. Empty means every arm.
 	CableConstraintFrames []string `json:"cable_constraint_frames"`
+	// LeaderFollower, with one SharedFrames constraint, tries before cBiRRT to move the first shared
+	// frame's arm, the leader, to the goal while re-solving the other arms each step so their frames
+	// stay on it: straight in joint space first, then by searching over the leader's joints.
+	LeaderFollower bool `json:"leader_follower"`
+	// LeaderGoalPostures are leader joint positions, in radians, to end at before the goal's IK
+	// solutions, such as a posture taught by hand. Ones that do not reach the goal are skipped.
+	LeaderGoalPostures [][]float64 `json:"leader_goal_postures"`
 }
 
 // NewPlannerOptionsFromExtra returns basic default settings updated by overridden parameters
