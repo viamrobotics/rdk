@@ -1754,7 +1754,11 @@ func dialRobotClient(
 	logger logging.Logger,
 	dialOpts ...rpc.DialOption,
 ) (*client.RobotClient, error) {
-	rOpts := []client.RobotClientOption{client.WithDialOptions(dialOpts...), client.WithRemoteName(config.Name)}
+	rOpts := []client.RobotClientOption{
+		client.WithDialOptions(dialOpts...),
+		client.WithRemoteName(config.Name),
+		client.WithForwardCaller(config.ForwardCaller),
+	}
 
 	if config.ConnectionCheckInterval != 0 {
 		rOpts = append(rOpts, client.WithCheckConnectedEvery(config.ConnectionCheckInterval))
