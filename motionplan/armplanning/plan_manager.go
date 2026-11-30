@@ -399,9 +399,9 @@ func (pm *planManager) generateWaypoints(
 	stepSize := defaultStepSizeMM / max(1, ((10-tighestConstraint)/2))
 	pm.logger.Debugf("stepSize: %0.2f tighestConstraint: %0.2f", stepSize, tighestConstraint)
 
-	// The start poses are in world; interpolate in each goal's own frame, as the constraint checker
-	// (addTopoConstraints) does.
-	start, err := posesInGoalFrames(pm.request.FrameSystem, startCfg, start, goal)
+	// A start pose can be in a different frame from its goal (world, for the first goal); interpolate
+	// in the goal's frame, as the constraint checker (addTopoConstraints) does.
+	start, err := startPosesInGoalFrames(pm.request.FrameSystem, startCfg, start, goal)
 	if err != nil {
 		return nil, false, err
 	}
@@ -445,8 +445,10 @@ func (pm *planManager) generateWaypoints(
 	return waypoints, tighestConstraint >= 10, nil
 }
 
-// posesInGoalFrames re-expresses each start pose in its goal's parent frame, evaluated at startCfg.
-func posesInGoalFrames(
+// startPosesInGoalFrames re-expresses the start pose of each moving frame in the parent frame of
+// that frame's goal, computed at startCfg. It is only for the start side of a move: startCfg must
+// be the configuration those start poses came from. Goal poses are never converted.
+func startPosesInGoalFrames(
 	fs *referenceframe.FrameSystem, startCfg *referenceframe.LinearInputs, start, goal referenceframe.FrameSystemPoses,
 ) (referenceframe.FrameSystemPoses, error) {
 	out := referenceframe.FrameSystemPoses{}
