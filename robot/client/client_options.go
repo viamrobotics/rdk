@@ -57,6 +57,9 @@ type robotClientOpts struct {
 
 	// overrides defaultResourcesTimeout. See WithResourcesTimeout.
 	resourcesTimeout *time.Duration
+
+	// see WithForwardCaller.
+	forwardCaller bool
 }
 
 // RobotClientOption configures how we set up the connection.
@@ -191,6 +194,15 @@ func WithoutRPCSubtypes() RobotClientOption {
 func WithResourcesTimeout(timeout time.Duration) RobotClientOption {
 	return newFuncRobotClientOption(func(o *robotClientOpts) {
 		o.resourcesTimeout = &timeout
+	})
+}
+
+// WithForwardCaller returns a RobotClientOption marking that calls proxied directly to this
+// remote must carry the caller chain, because this machine's credential only has member (not
+// full) access on the remote. Read it back with RobotClient.ForwardCaller.
+func WithForwardCaller(forwardCaller bool) RobotClientOption {
+	return newFuncRobotClientOption(func(o *robotClientOpts) {
+		o.forwardCaller = forwardCaller
 	})
 }
 

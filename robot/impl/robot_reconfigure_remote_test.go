@@ -560,3 +560,40 @@ func testRemoteCaptureMethodsName(t *testing.T, machineAPrefix string) {
 	test.That(t, logs.FilterMessageSnippet("datamanager failed to resolve capture resource from config").Len(),
 		test.ShouldEqual, 0)
 }
+
+func TestRemoteForwardCallerReconfigure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	logger := logging.NewTestLogger(t)
+
+	remote := setupLocalRobot(t, ctx, &config.Config{}, logger.Sublogger("remote"))
+	options, _, addr := robottestutils.CreateBaseOptionsAndListener(t)
+	test.That(t, remote.StartWeb(ctx, options), test.ShouldBeNil)
+
+	mainCfg := func(forwardCaller bool) *config.Config {
+		cfg := &config.Config{Remotes: []config.Remote{{
+			Name:          "remote",
+			Address:       addr,
+			Insecure:      true,
+			ForwardCaller: forwardCaller,
+		}}}
+		test.That(t, cfg.Ensure(false, logger), test.ShouldBeNil)
+		return cfg
+	}
+
+	r := setupLocalRobot(t, ctx, mainCfg(false), logger.Sublogger("main"))
+	lr := r.(*localRobot)
+
+	remoteClient := func() bool {
+		rc, ok := lr.manager.remoteClient("remote")
+		test.That(t, ok, test.ShouldBeTrue)
+		return rc.ForwardCaller()
+	}
+	test.That(t, remoteClient(), test.ShouldBeFalse)
+
+	r.Reconfigure(ctx, mainCfg(true))
+	test.That(t, remoteClient(), test.ShouldBeTrue)
+
+	r.Reconfigure(ctx, mainCfg(false))
+	test.That(t, remoteClient(), test.ShouldBeFalse)
+}
