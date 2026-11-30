@@ -2,17 +2,18 @@ package referenceframe
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/golang/geo/r3"
 )
 
-// ChainFrame is one frame on the path from a model's base to one of its frames, with where its
-// inputs sit in the model's input vector. Composing the frames of a chain in order is Transform.
+// ChainFrame is one frame on the path from a model's base to the frame Transform reports, with
+// where its inputs sit in the model's input vector. Composing the frames of a chain in order is
+// Transform.
 type ChainFrame struct {
-	// Frame is a static, revolute or prismatic frame in a model read from a file, never one holding
-	// another model. A model built from frames in code may also carry a frame with several inputs,
-	// such as a pose frame, which comes back as it is.
+	// Frame is a static, revolute or prismatic frame in a model read from a file. A model built
+	// from frames in code may also carry a frame with several inputs, such as a pose frame, and a
+	// model built over a frame system of parts carries each part's model as one frame taking that
+	// part's inputs. Both come back as they are.
 	Frame Frame
 	// Offset is the index of the frame's first input in the model's input vector, 0 for a frame
 	// with no inputs and -1 for one that follows another.
@@ -42,137 +43,62 @@ type PrismaticFrame interface {
 	TranslationAxis() r3.Vector
 }
 
-// Chain returns the frames from the model's base to the frame Transform reports, in order. A
-// model with no frames, or one whose output frame is the world frame, gives an empty chain. A
-// frame holding another model, as a model built over a frame system of parts has, is replaced by
-// that model's chain with its offsets shifted, so the frames come back under the names the part's
-// model gives them, and a frame renamed with NewNamedFrame comes back as the frame underneath so
-// that the axis interfaces assert on it.
+// Chain returns the frames from the model's base to the frame Transform reports, in order. The
+// walk goes up the parents from the output frame, so for a ur5e it visits ee_link, wrist_3_joint,
+// wrist_3_link, wrist_2_joint and so on down to base_link and stops short of the world frame, and
+// the chain comes back the other way round, base_link first, since that is the order Transform
+// composes it in. A model with no frames gives an empty chain. A frame renamed with NewNamedFrame
+// comes back as the frame underneath so that the axis interfaces assert on it, except a part's
+// model, which keeps the part's name.
+//
+// The path may not run through a frame the frame system copied in from one of the model's parts,
+// as it would for a probe parented to hand:right_finger, since the model hands its inputs to the
+// part whole and has no offset for a frame inside it. That chain is the frame system's to give.
 func (m *SimpleModel) Chain() ([]ChainFrame, error) {
-	if m.primaryOutputFrame == World {
-		return nil, nil
-	}
-	if m.internalFS == nil || m.internalFS.lookupFrame(m.primaryOutputFrame) == nil {
+	if m.internalFS == nil {
 		return nil, NewFrameMissingError(m.primaryOutputFrame)
 	}
-	w := &chainWalk{offsets: map[*SimpleModel]map[string]int{}}
-	return w.chain(m, m.primaryOutputFrame)
-}
-
-// chainWalk memoizes where each model's frames start in its input vector.
-type chainWalk struct {
-	offsets map[*SimpleModel]map[string]int
-}
-
-func (w *chainWalk) chain(m *SimpleModel, outputFrame string) ([]ChainFrame, error) {
 	var names []string
-	for name := outputFrame; name != World; {
-		names = append(names, name)
+	for name := m.primaryOutputFrame; name != World; {
+		if part, inside := m.internalFS.internalToComponent[name]; inside {
+			return nil, fmt.Errorf("frame %q of model %q is inside part %q, which takes its inputs whole", name, m.name, part)
+		}
 		parent, ok := m.internalFS.parents[name]
 		if !ok {
 			return nil, NewFrameMissingError(name)
 		}
+		names = append(names, name)
 		name = parent
 	}
-	var chain []ChainFrame
-	for i := len(names) - 1; i >= 0; i-- {
-		entries, err := w.entries(m, names[i])
-		if err != nil {
-			return nil, err
+	offsets := map[string]int{}
+	if m.inputSchema != nil {
+		for _, meta := range m.inputSchema.metas {
+			offsets[meta.frameName] = meta.offset
 		}
-		chain = append(chain, entries...)
+	}
+	chain := make([]ChainFrame, 0, len(names))
+	for i := len(names) - 1; i >= 0; i-- {
+		frame := m.internalFS.lookupFrame(names[i])
+		if frame == nil {
+			return nil, NewFrameMissingError(names[i])
+		}
+		entry := ChainFrame{Frame: frame}
+		if asFlattenableModel(frame) == nil {
+			entry.Frame = unwrapNamed(frame)
+		}
+		switch mm := m.mimicMappings[names[i]]; {
+		case len(frame.DoF()) == 0:
+		case mm != nil:
+			entry.Offset = -1
+			entry.Mimic = &MimicInput{Source: mm.sourceInputIdx, ValueMultiplier: mm.valueMultiplier, ValueOffset: mm.valueOffset}
+		default:
+			offset, ok := offsets[names[i]]
+			if !ok {
+				return nil, fmt.Errorf("frame %q of model %q takes inputs the model does not carry", names[i], m.name)
+			}
+			entry.Offset = offset
+		}
+		chain = append(chain, entry)
 	}
 	return chain, nil
-}
-
-// entries is what one frame of the model contributes to a chain, a whole shifted chain for a
-// frame that holds another model.
-func (w *chainWalk) entries(m *SimpleModel, name string) ([]ChainFrame, error) {
-	if owner, internal := m.internalFS.internalToComponent[name]; internal {
-		// climb past parts nested in parts, which the frame system flattens under both names
-		for {
-			above, ok := m.internalFS.internalToComponent[owner]
-			if !ok {
-				break
-			}
-			owner = above
-		}
-		nested := asFlattenableModel(m.internalFS.lookupFrame(owner))
-		if nested == nil {
-			return nil, fmt.Errorf("frame %q of model %q belongs to %q, which holds no model", name, m.name, owner)
-		}
-		base, err := w.offset(m, owner, nested)
-		if err != nil {
-			return nil, err
-		}
-		entries, err := w.entries(nested, strings.TrimPrefix(name, owner+":"))
-		if err != nil {
-			return nil, err
-		}
-		return shiftChain(entries, base), nil
-	}
-	frame := m.internalFS.lookupFrame(name)
-	if nested := asFlattenableModel(frame); nested != nil {
-		base, err := w.offset(m, name, nested)
-		if err != nil {
-			return nil, err
-		}
-		entries, err := w.chain(nested, nested.primaryOutputFrame)
-		if err != nil {
-			return nil, err
-		}
-		return shiftChain(entries, base), nil
-	}
-	entry := ChainFrame{Frame: unwrapNamed(frame)}
-	if len(frame.DoF()) == 0 {
-		return []ChainFrame{entry}, nil
-	}
-	if mm := m.mimicMappings[name]; mm != nil {
-		entry.Offset = -1
-		entry.Mimic = &MimicInput{Source: mm.sourceInputIdx, ValueMultiplier: mm.valueMultiplier, ValueOffset: mm.valueOffset}
-		return []ChainFrame{entry}, nil
-	}
-	offset, err := w.offset(m, name, frame)
-	if err != nil {
-		return nil, err
-	}
-	entry.Offset = offset
-	return []ChainFrame{entry}, nil
-}
-
-func (w *chainWalk) offset(m *SimpleModel, name string, frame Frame) (int, error) {
-	if len(frame.DoF()) == 0 {
-		return 0, nil
-	}
-	index, ok := w.offsets[m]
-	if !ok {
-		index = map[string]int{}
-		if m.inputSchema != nil {
-			for _, meta := range m.inputSchema.metas {
-				index[meta.frameName] = meta.offset
-			}
-		}
-		w.offsets[m] = index
-	}
-	offset, ok := index[name]
-	if !ok {
-		return 0, fmt.Errorf("frame %q of model %q takes inputs the model does not carry", name, m.name)
-	}
-	return offset, nil
-}
-
-// shiftChain moves a freshly built nested chain's offsets in place to where the nested model's
-// inputs sit.
-func shiftChain(chain []ChainFrame, base int) []ChainFrame {
-	for i := range chain {
-		if len(chain[i].Frame.DoF()) == 0 {
-			continue
-		}
-		if chain[i].Mimic != nil {
-			chain[i].Mimic.Source += base
-			continue
-		}
-		chain[i].Offset += base
-	}
-	return chain
 }

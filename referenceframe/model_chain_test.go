@@ -36,8 +36,9 @@ func composeChain(t *testing.T, chain []ChainFrame, inputs []Input) spatial.Pose
 func assertChainFrames(t *testing.T, chain []ChainFrame) {
 	t.Helper()
 	for _, cf := range chain {
-		_, nested := cf.Frame.(*SimpleModel)
-		test.That(t, nested, test.ShouldBeFalse)
+		if asFlattenableModel(cf.Frame) != nil {
+			continue
+		}
 		_, named := cf.Frame.(*namedFrame)
 		test.That(t, named, test.ShouldBeFalse)
 		switch f := cf.Frame.(type) {
@@ -48,7 +49,7 @@ func assertChainFrames(t *testing.T, chain []ChainFrame) {
 			test.That(t, len(f.DoF()), test.ShouldEqual, 1)
 			test.That(t, f.TranslationAxis().Norm(), test.ShouldAlmostEqual, 1, 1e-9)
 		default:
-			test.That(t, len(f.DoF()), test.ShouldEqual, 0)
+			test.That(t, len(f.DoF()), test.ShouldNotEqual, 1)
 		}
 	}
 }
@@ -118,8 +119,8 @@ func chainNames(chain []ChainFrame) []string {
 }
 
 // A model built over a frame system of parts holds each part's model as one frame, and the chain
-// expands them with the offsets where the part's inputs sit.
-func TestChainExpandsNestedModels(t *testing.T) {
+// hands it the part's inputs whole.
+func TestChainHoldsAPartAsOneFrame(t *testing.T) {
 	arm, err := ParseModelJSONFile(utils.ResolveFile("components/arm/kinematics/ur5e.json"), "")
 	test.That(t, err, test.ShouldBeNil)
 	gripper, err := ParseModelJSONFile(utils.ResolveFile("referenceframe/testfiles/test_mimic_gripper.json"), "")
@@ -140,19 +141,23 @@ func TestChainExpandsNestedModels(t *testing.T) {
 	chain, err := composed.Chain()
 	test.That(t, err, test.ShouldBeNil)
 	assertChainFrames(t, chain)
-	var revolute, offsets []int
-	for i, cf := range chain {
-		if _, ok := cf.Frame.(RevoluteFrame); ok {
-			revolute = append(revolute, i)
-			offsets = append(offsets, cf.Offset)
-		}
-	}
-	test.That(t, len(revolute), test.ShouldEqual, 6)
-	test.That(t, offsets, test.ShouldResemble, []int{0, 1, 2, 3, 4, 5})
-	test.That(t, chainNames(chain)[0], test.ShouldEqual, "arm_origin")
-	test.That(t, chainNames(chain)[len(chain)-1], test.ShouldEqual, "probe")
+	test.That(t, chainNames(chain), test.ShouldResemble, []string{"arm_origin", "arm", "hand_origin", "hand", "probe_origin", "probe"})
+	test.That(t, asFlattenableModel(chain[1].Frame), test.ShouldEqual, arm)
+	test.That(t, len(chain[1].Frame.DoF()), test.ShouldEqual, 6)
+	test.That(t, chain[1].Offset, test.ShouldEqual, 0)
+	test.That(t, len(chain[3].Frame.DoF()), test.ShouldEqual, 1)
+	test.That(t, chain[3].Offset, test.ShouldEqual, 6)
 
-	assertChainMatchesTransform(t, composed, 7)
+	rng := rand.New(rand.NewSource(7))
+	for range 10 {
+		inputs := RandomFrameInputs(composed, rng)
+		li := NewLinearInputs()
+		li.Put("arm", inputs[:6])
+		li.Put("hand", inputs[6:])
+		want, err := fs.Transform(li, NewPoseInFrame("probe", spatial.NewZeroPose()), World)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, spatial.PoseAlmostEqualEps(composeChain(t, chain, inputs), want.(*PoseInFrame).Pose(), 1e-6), test.ShouldBeTrue)
+	}
 }
 
 // A renamed frame hides the axis methods, which is why Chain unwraps it.
@@ -221,54 +226,10 @@ func TestChainOfNothingIsEmpty(t *testing.T) {
 	assertChainMatchesTransform(t, composed, 13)
 }
 
-// The frame system flattens a part nested in a part under two prefixes.
-func TestChainReachesAModelInsideAModelInsideAModel(t *testing.T) {
-	gripper, err := ParseModelJSONFile(utils.ResolveFile("referenceframe/testfiles/test_mimic_gripper.json"), "")
-	test.That(t, err, test.ShouldBeNil)
-	inner := NewEmptyFrameSystem("inner")
-	wrist, err := NewRotationalFrame("wrist", spatial.R4AA{RY: 1}, Limit{Min: -1, Max: 1})
-	test.That(t, err, test.ShouldBeNil)
-	test.That(t, inner.AddFrame(wrist, inner.World()), test.ShouldBeNil)
-	test.That(t, inner.AddFrame(NewNamedFrame(gripper, "grip"), wrist), test.ShouldBeNil)
-	tool, err := NewModel("tool", inner, "grip")
-	test.That(t, err, test.ShouldBeNil)
-	test.That(t, len(tool.DoF()), test.ShouldEqual, 2)
-
-	outer := NewEmptyFrameSystem("outer")
-	test.That(t, outer.AddFrame(NewNamedFrame(tool, "tool"), outer.World()), test.ShouldBeNil)
-	probe, err := NewStaticFrame("probe", spatial.NewPoseFromPoint(r3.Vector{Z: 5}))
-	test.That(t, err, test.ShouldBeNil)
-	test.That(t, outer.AddFrame(probe, outer.lookupFrame("tool:grip:right_finger")), test.ShouldBeNil)
-	model, err := NewModel("outer", outer, "probe")
-	test.That(t, err, test.ShouldBeNil)
-	test.That(t, len(model.DoF()), test.ShouldEqual, 2)
-
-	chain, err := model.Chain()
-	test.That(t, err, test.ShouldBeNil)
-	assertChainFrames(t, chain)
-	test.That(t, chainNames(chain), test.ShouldResemble, []string{"wrist", "base", "right_joint", "right_finger", "probe"})
-	test.That(t, chain[0].Offset, test.ShouldEqual, 0)
-	test.That(t, chain[2].Mimic, test.ShouldResemble, &MimicInput{Source: 1, ValueMultiplier: 1})
-
-	for _, q := range [][]Input{{0, 0}, {0.5, 0.02}, {-1, 0.01}} {
-		want, err := wrist.Transform(q[:1])
-		test.That(t, err, test.ShouldBeNil)
-		for _, name := range []string{"base", "right_joint", "right_finger"} {
-			f := gripper.(*SimpleModel).internalFS.Frame(name)
-			step, err := f.Transform(q[1:][:len(f.DoF())])
-			test.That(t, err, test.ShouldBeNil)
-			want = spatial.Compose(want, step)
-		}
-		want = spatial.Compose(want, spatial.NewPoseFromPoint(r3.Vector{Z: 5}))
-		test.That(t, spatial.PoseAlmostEqualEps(composeChain(t, chain, q), want, 1e-9), test.ShouldBeTrue)
-		got, err := model.Transform(q)
-		test.That(t, err, test.ShouldBeNil)
-		test.That(t, spatial.PoseAlmostEqualEps(got, want, 1e-9), test.ShouldBeTrue)
-	}
-}
-
-// The precomputed walk Transform used before read no offsets for a part's flattened frames.
-func TestTransformFollowsTheChainIntoAPart(t *testing.T) {
+// A frame parented inside a part, as a config can parent a probe to hand:right_finger, sits past
+// inputs the model hands to the part whole, so the model has no chain to it. Transform used to
+// walk there with the wrong inputs.
+func TestChainRefusesAPathInsideAPart(t *testing.T) {
 	arm, err := ParseModelJSONFile(utils.ResolveFile("components/arm/kinematics/ur5e.json"), "")
 	test.That(t, err, test.ShouldBeNil)
 	gripper, err := ParseModelJSONFile(utils.ResolveFile("referenceframe/testfiles/test_mimic_gripper.json"), "")
@@ -280,22 +241,10 @@ func TestTransformFollowsTheChainIntoAPart(t *testing.T) {
 	}
 	fs, err := NewFrameSystem("machine", parts, nil)
 	test.That(t, err, test.ShouldBeNil)
-	composed, err := NewModel("composed", fs, "probe")
-	test.That(t, err, test.ShouldBeNil)
-	test.That(t, len(composed.DoF()), test.ShouldEqual, 7)
-
-	rng := rand.New(rand.NewSource(17))
-	for range 10 {
-		inputs := RandomFrameInputs(composed, rng)
-		li := NewLinearInputs()
-		li.Put("arm", inputs[:6])
-		li.Put("hand", inputs[6:])
-		want, err := fs.Transform(li, NewPoseInFrame("probe", spatial.NewZeroPose()), World)
-		test.That(t, err, test.ShouldBeNil)
-		got, err := composed.Transform(inputs)
-		test.That(t, err, test.ShouldBeNil)
-		test.That(t, spatial.PoseAlmostEqualEps(got, want.(*PoseInFrame).Pose(), 1e-6), test.ShouldBeTrue)
-	}
+	_, err = NewModel("composed", fs, "probe")
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldContainSubstring, `"hand:right_finger"`)
+	test.That(t, err.Error(), test.ShouldContainSubstring, `inside part "hand"`)
 }
 
 func TestChainCarriesAFrameWithSeveralInputs(t *testing.T) {
