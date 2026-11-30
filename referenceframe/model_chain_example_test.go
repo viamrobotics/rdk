@@ -3,7 +3,10 @@ package referenceframe_test
 import (
 	"fmt"
 
+	"github.com/golang/geo/r3"
+
 	"go.viam.com/rdk/referenceframe"
+	"go.viam.com/rdk/spatialmath"
 	"go.viam.com/rdk/utils"
 )
 
@@ -55,4 +58,27 @@ func ExampleSimpleModel_Chain_mimic() {
 	// link2
 	// joint3 follows input 0
 	// link3
+}
+
+// A frame inside a part is named part:frame, and the schema says which parts' inputs the chain's
+// offsets index. The gripper's finger follows the gripper's one input, so only the gripper is in it.
+func ExampleFrameSystem_ChainFrom() {
+	arm, _ := referenceframe.ParseModelJSONFile(utils.ResolveFile("components/arm/kinematics/ur5e.json"), "")
+	hand, _ := referenceframe.ParseModelJSONFile(utils.ResolveFile("referenceframe/testfiles/test_mimic_gripper.json"), "")
+	onTable := referenceframe.NewLinkInFrame(referenceframe.World, spatialmath.NewPoseFromPoint(r3.Vector{Z: 100}), "arm", nil)
+	onFlange := referenceframe.NewLinkInFrame("arm", spatialmath.NewPoseFromPoint(r3.Vector{Z: 20}), "hand", nil)
+	fs, _ := referenceframe.NewFrameSystem("machine", []*referenceframe.FrameSystemPart{
+		{FrameConfig: onTable, ModelFrame: arm},
+		{FrameConfig: onFlange, ModelFrame: hand},
+	}, nil)
+	chain, schema, _ := fs.ChainFrom("arm:wrist_3_joint", "hand:right_finger")
+	printChain(chain)
+	fmt.Println("inputs of", schema.FrameNamesInOrder())
+	// Output:
+	// ee_link
+	// hand_origin
+	// base
+	// right_joint follows input 0
+	// right_finger
+	// inputs of [hand]
 }
