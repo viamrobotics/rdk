@@ -121,9 +121,8 @@ func (pc *PlanContext) LinearizeFSMetric(metric motionplan.StateFSMetric) ik.Cos
 type PlanSegmentContext struct {
 	pc *PlanContext
 
-	start    *referenceframe.LinearInputs
-	origGoal referenceframe.FrameSystemPoses // goals are defined in frames willy nilly
-	goal     referenceframe.FrameSystemPoses // all in world
+	start *referenceframe.LinearInputs
+	goal  referenceframe.FrameSystemPoses // all in world
 
 	// Used to reject solutions that come from IK at the `process` stage.
 	rejectedSolutions []referenceframe.FrameSystemInputs
@@ -142,37 +141,38 @@ type PlanSegmentContext struct {
 	staticGeomHash uint64
 }
 
-// NewPlanSegmentContext returns a new PlanSegmentContext.
+// NewPlanSegmentContext returns a new PlanSegmentContext for moving from start to goal. Goals may
+// be in any frame: each is fixed in world at start, and its frame decides which joints may move.
 func NewPlanSegmentContext(ctx context.Context, pc *PlanContext, start *referenceframe.LinearInputs,
 	goal referenceframe.FrameSystemPoses,
+) (*PlanSegmentContext, error) {
+	worldGoal, err := translateGoalsToWorldPosition(pc.fs, start, goal)
+	if err != nil {
+		return nil, err
+	}
+	return newPlanSegmentContext(ctx, pc, start, goal, worldGoal)
+}
+
+// newPlanSegmentContext plans toward worldGoal, moving only the joints between each frame and the
+// parent of its framedGoal.
+func newPlanSegmentContext(ctx context.Context, pc *PlanContext, start *referenceframe.LinearInputs,
+	framedGoal, worldGoal referenceframe.FrameSystemPoses,
 ) (*PlanSegmentContext, error) {
 	_, span := trace.StartSpan(ctx, "NewPlanSegmentContext")
 	defer span.End()
 	psc := &PlanSegmentContext{
-		pc:       pc,
-		start:    start,
-		origGoal: goal,
+		pc:    pc,
+		start: start,
+		goal:  worldGoal,
 	}
 
 	var err error
-	// Translate user-stated goals into the world reference frame. Consider the case where one
-	// desires to move the gripper forward 100mm:
-	//
-	// `Move("gripper", PoseInFrame("gripper", {X: 100}))`.
-	//
-	// We must evaluate the goal position before moving, otherwise we'll be trying to hit a forever
-	// moving target.
-	psc.goal, err = translateGoalsToWorldPosition(pc.fs, psc.start, psc.origGoal)
-	if err != nil {
-		return nil, err
-	}
-
 	psc.startPoses, err = start.ComputePoses(pc.fs)
 	if err != nil {
 		return nil, err
 	}
 
-	psc.motionChains, err = motionChainsFromPlanState(pc.fs, goal)
+	psc.motionChains, err = motionChainsFromPlanState(pc.fs, framedGoal)
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +190,7 @@ func NewPlanSegmentContext(ctx context.Context, pc *PlanContext, start *referenc
 		pc.planOpts.CollisionBufferMM,
 		pc.request.Constraints,
 		psc.startPoses,
-		goal,
+		worldGoal,
 		pc.fs,
 		movingRobotGeometries, staticRobotGeometries,
 		movingFrameNames,

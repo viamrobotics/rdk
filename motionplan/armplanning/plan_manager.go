@@ -100,6 +100,13 @@ func (pm *planManager) planMultiWaypoint(ctx context.Context) ([]*referenceframe
 			}
 			linearTraj = append(linearTraj, newTraj...)
 		} else {
+			// A goal in a frame that moves during the plan, like a gantry carriage or the gripper
+			// itself, would be a moving target; fix it in world where this goal starts.
+			framedTo := to
+			to, err = translateGoalsToWorldPosition(pm.pc.fs, linearTraj[len(linearTraj)-1], framedTo)
+			if err != nil {
+				return linearTraj, i, err
+			}
 			subGoals, cbirrtAllowed, err := pm.generateWaypoints(ctx, start, to)
 			if err != nil {
 				return linearTraj, i, err
@@ -117,7 +124,7 @@ func (pm *planManager) planMultiWaypoint(ctx context.Context) ([]*referenceframe
 
 			for subGoalIdx, sg := range subGoals {
 				singleGoalStart := time.Now()
-				newTraj, err := pm.planSingleGoal(ctx, linearTraj[len(linearTraj)-1], sg, cbirrtAllowed)
+				newTraj, err := pm.planSingleGoal(ctx, linearTraj[len(linearTraj)-1], framedTo, sg, cbirrtAllowed)
 				if err != nil {
 					pm.logger.Infof("\t subgoal %d failed after %v with: %v", subGoalIdx, time.Since(singleGoalStart), err)
 					return linearTraj, i, err
@@ -216,10 +223,12 @@ func (pm *planManager) planToDirectJoints(
 	return finalSteps.steps[1:], nil
 }
 
+// planSingleGoal plans from start to goal, which is in world; framedGoal is the request's goal in
+// its own frames, which decide the joints that may move.
 func (pm *planManager) planSingleGoal(
 	ctx context.Context,
 	start *referenceframe.LinearInputs,
-	goal referenceframe.FrameSystemPoses,
+	framedGoal, goal referenceframe.FrameSystemPoses,
 	cbirrtAllowed bool,
 ) ([]*referenceframe.LinearInputs, error) {
 	ctx, span := trace.StartSpan(ctx, "planSingleGoal")
@@ -227,7 +236,7 @@ func (pm *planManager) planSingleGoal(
 	pm.logger.Debug("start configuration", logging.FloatArrayFormat{"", start.GetLinearizedInputs()})
 	pm.logger.Debug("going to", goal)
 
-	psc, err := NewPlanSegmentContext(ctx, pm.pc, start, goal)
+	psc, err := newPlanSegmentContext(ctx, pm.pc, start, framedGoal, goal)
 	if err != nil {
 		return nil, err
 	}
