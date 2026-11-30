@@ -68,6 +68,8 @@ type runOptions struct {
 	pseudolinearLine        float64
 	pseudolinearOrientation float64
 	seed                    int
+	leaderFollower          bool
+	leaderGoal              []float64
 	loop                    int
 	cpu                     string
 	interactive             bool
@@ -132,6 +134,10 @@ func realMain() error {
 	pseudolinearLine := flag.Float64("pseudolinear-line", 0, "")
 	pseudolinearOrientation := flag.Float64("pseudolinear-orientation", 0, "")
 	seed := flag.Int("seed", -1, "")
+	leaderFollower := flag.Bool("leader-follower", false,
+		"set the leader_follower planner option on every request: shared-frame arms follow one arm, the leader")
+	leaderGoalDeg := flag.String("leader-goal-deg", "",
+		"comma-separated leader joint positions in degrees to try as the goal posture (adds to leader_goal_postures)")
 	verbose := flag.Bool("v", false, "verbose")
 	loop := flag.Int("loop", 1, "loop")
 	cpu := flag.String("cpu", "", "cpu profiling")
@@ -149,6 +155,17 @@ func realMain() error {
 		"json file of frame system overrides to apply to every request, e.g. tighter DoF limits. See override.go for the schema")
 
 	flag.Parse()
+
+	var leaderGoal []float64
+	if *leaderGoalDeg != "" {
+		for _, s := range strings.Split(*leaderGoalDeg, ",") {
+			d, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+			if err != nil {
+				return fmt.Errorf("-leader-goal-deg: %w", err)
+			}
+			leaderGoal = append(leaderGoal, d*math.Pi/180)
+		}
+	}
 
 	if *runMotionPlanServer {
 		return mpserver.RunServer()
@@ -251,6 +268,8 @@ func realMain() error {
 			pseudolinearLine:        *pseudolinearLine,
 			pseudolinearOrientation: *pseudolinearOrientation,
 			seed:                    *seed,
+			leaderFollower:          *leaderFollower,
+			leaderGoal:              leaderGoal,
 			loop:                    *loop,
 			cpu:                     *cpu,
 			interactive:             *interactive,
@@ -388,8 +407,8 @@ func collectRequestFiles(args []string) ([]string, error) {
 }
 
 // loadRequest reads one request off disk and applies everything that is a property of the run
-// rather than of the recorded request: the pseudolinear constraints, the seed and the frame system
-// override.
+// rather than of the recorded request: the pseudolinear constraints, the seed, leader/follower and the
+// frame system override.
 func (r *runner) loadRequest(file string) (*armplanning.PlanRequest, motionplan.Plan, error) {
 	r.logger.Infof("reading plan from %s", file)
 	req, origPlan, err := armplanning.ReadRequestAndResponseFromFile(file)
@@ -405,6 +424,13 @@ func (r *runner) loadRequest(file string) (*armplanning.PlanRequest, motionplan.
 
 	if r.opts.seed >= 0 {
 		req.PlannerOptions.RandomSeed = r.opts.seed
+	}
+
+	if r.opts.leaderFollower {
+		req.PlannerOptions.LeaderFollower = true
+	}
+	if len(r.opts.leaderGoal) > 0 {
+		req.PlannerOptions.LeaderGoalPostures = append(req.PlannerOptions.LeaderGoalPostures, r.opts.leaderGoal)
 	}
 
 	if r.override != nil {

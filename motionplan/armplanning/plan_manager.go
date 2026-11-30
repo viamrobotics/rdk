@@ -237,6 +237,19 @@ func (pm *planManager) planSingleGoal(
 		return nil, fmt.Errorf("linear with cbirrt not allowed and no direct solutions found")
 	}
 
+	if pm.request.PlannerOptions.LeaderFollower {
+		goals := make([]*node, 0, len(planSeed.maps.goalMap))
+		for n, parent := range planSeed.maps.goalMap {
+			if parent == nil {
+				goals = append(goals, n)
+			}
+		}
+		if steps := pm.planLeaderFollower(ctx, psc, goals, pm.logger.Sublogger("leader-follower")); steps != nil {
+			pm.pc.planMeta.GoalsLeaderFollowerSolved++
+			return steps, nil
+		}
+	}
+
 	pm.logger.Debugf("initRRTSolutions goalMap size: %d", len(planSeed.maps.goalMap))
 
 	// Before paying for a full bidirectional RRT search, try repairing the
