@@ -100,7 +100,7 @@ func (pm *planManager) planMultiWaypoint(ctx context.Context) ([]*referenceframe
 			}
 			linearTraj = append(linearTraj, newTraj...)
 		} else {
-			subGoals, cbirrtAllowed, err := pm.generateWaypoints(ctx, start, to)
+			subGoals, cbirrtAllowed, err := pm.generateWaypoints(ctx, linearTraj[len(linearTraj)-1], start, to)
 			if err != nil {
 				return linearTraj, i, err
 			}
@@ -378,7 +378,8 @@ func (pm *planManager) planSingleGoal(
 
 // generateWaypoints will return the list of atomic waypoints that correspond to a specific goal in a plan request.
 // bool is if cbirrt is allowed
-func (pm *planManager) generateWaypoints(ctx context.Context, start, goal referenceframe.FrameSystemPoses,
+func (pm *planManager) generateWaypoints(
+	ctx context.Context, startCfg *referenceframe.LinearInputs, start, goal referenceframe.FrameSystemPoses,
 ) ([]referenceframe.FrameSystemPoses, bool, error) {
 	_, span := trace.StartSpan(ctx, "generateWaypoints")
 	defer span.End()
@@ -397,6 +398,13 @@ func (pm *planManager) generateWaypoints(ctx context.Context, start, goal refere
 
 	stepSize := defaultStepSizeMM / max(1, ((10-tighestConstraint)/2))
 	pm.logger.Debugf("stepSize: %0.2f tighestConstraint: %0.2f", stepSize, tighestConstraint)
+
+	// The start poses are in world; interpolate in each goal's own frame, as the constraint checker
+	// (addTopoConstraints) does.
+	start, err := posesInGoalFrames(pm.request.FrameSystem, startCfg, start, goal)
+	if err != nil {
+		return nil, false, err
+	}
 
 	numSteps := 0
 	for frame, pif := range goal {
@@ -435,6 +443,32 @@ func (pm *planManager) generateWaypoints(ctx context.Context, start, goal refere
 	}
 
 	return waypoints, tighestConstraint >= 10, nil
+}
+
+// posesInGoalFrames re-expresses each start pose in its goal's parent frame, evaluated at startCfg.
+func posesInGoalFrames(
+	fs *referenceframe.FrameSystem, startCfg *referenceframe.LinearInputs, start, goal referenceframe.FrameSystemPoses,
+) (referenceframe.FrameSystemPoses, error) {
+	out := referenceframe.FrameSystemPoses{}
+	for f, s := range start {
+		g, ok := goal[f]
+		if !ok || s.Parent() == g.Parent() {
+			out[f] = s
+			continue
+		}
+		// The checker holds the line in the goal's frame at the current inputs, while each segment
+		// fixes its goal in world at its start inputs; if the goal's frame can move, the two disagree.
+		if frameCanMove(fs, fs.Frame(g.Parent())) {
+			return nil, fmt.Errorf("linearly constrained goal for %q is in frame %q, which moves with the plan's inputs; "+
+				"give the goal in world or a frame fixed to world", f, g.Parent())
+		}
+		tf, err := fs.Transform(startCfg, referenceframe.NewZeroPoseInFrame(f), g.Parent())
+		if err != nil {
+			return nil, err
+		}
+		out[f] = tf.(*referenceframe.PoseInFrame)
+	}
+	return out, nil
 }
 
 type rrtMap map[*node]*node

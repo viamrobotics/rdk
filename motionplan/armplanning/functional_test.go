@@ -959,3 +959,64 @@ func TestArmGantryCheckPlan(t *testing.T) {
 	_, _, err = PlanMotion(context.Background(), logger, &planReq)
 	test.That(t, err, test.ShouldBeNil)
 }
+
+func TestLinearConstraintGoalInNonWorldFrame(t *testing.T) {
+	logger := logging.NewTestLogger(t)
+	constraints := &motionplan.Constraints{
+		LinearConstraint: []motionplan.LinearConstraint{{LineToleranceMm: 1, OrientationToleranceDegs: 1}},
+	}
+	// mount builds an xArm on a parent frame and a goal 100mm along +Y of the start pose, in that frame.
+	mount := func(t *testing.T, parent frame.Frame) (*frame.FrameSystem, frame.FrameSystemInputs, frame.Frame, spatialmath.Pose) {
+		t.Helper()
+		xarm, err := frame.ParseModelJSONFile(utils.ResolveFile("components/arm/kinematics/xarm6.json"), "")
+		test.That(t, err, test.ShouldBeNil)
+		fs := frame.NewEmptyFrameSystem("test")
+		test.That(t, fs.AddFrame(parent, fs.World()), test.ShouldBeNil)
+		test.That(t, fs.AddFrame(xarm, parent), test.ShouldBeNil)
+		inputs := frame.NewNeutralFrameSystemInputs(fs)
+		start, err := fs.Transform(inputs.ToLinearInputs(), frame.NewZeroPoseInFrame(xarm.Name()), parent.Name())
+		test.That(t, err, test.ShouldBeNil)
+		sp := start.(*frame.PoseInFrame).Pose()
+		return fs, inputs, xarm, spatialmath.NewPose(sp.Point().Add(r3.Vector{Y: 100}), sp.Orientation())
+	}
+
+	t.Run("fixed frame plans a straight line", func(t *testing.T) {
+		carriage, err := frame.NewStaticFrame("carriage", spatialmath.NewPoseFromPoint(r3.Vector{X: 300, Y: -200}))
+		test.That(t, err, test.ShouldBeNil)
+		fs, inputs, xarm, goal := mount(t, carriage)
+		plan, _, err := PlanMotion(context.Background(), logger, &PlanRequest{
+			FrameSystem: fs,
+			Goals:       []*PlanState{{poses: frame.FrameSystemPoses{xarm.Name(): frame.NewPoseInFrame(carriage.Name(), goal)}}},
+			StartState:  &PlanState{structuredConfiguration: inputs},
+			Constraints: constraints,
+		})
+		test.That(t, err, test.ShouldBeNil)
+
+		worldPoint := func(cfg frame.FrameSystemInputs) r3.Vector {
+			p, err := fs.Transform(cfg.ToLinearInputs(), frame.NewZeroPoseInFrame(xarm.Name()), frame.World)
+			test.That(t, err, test.ShouldBeNil)
+			return p.(*frame.PoseInFrame).Pose().Point()
+		}
+		from := worldPoint(inputs)
+		to := goal.Point().Add(r3.Vector{X: 300, Y: -200})
+		traj := plan.Trajectory()
+		for _, step := range traj {
+			test.That(t, spatialmath.DistToLineSegment(from, to, worldPoint(step)), test.ShouldBeLessThan, 1.5)
+		}
+		test.That(t, worldPoint(traj[len(traj)-1]).Distance(to), test.ShouldBeLessThan, 0.1)
+	})
+
+	t.Run("moving frame is rejected", func(t *testing.T) {
+		gantry, err := frame.NewTranslationalFrame("gantry", r3.Vector{X: 1}, frame.Limit{Min: -1000, Max: 1000})
+		test.That(t, err, test.ShouldBeNil)
+		fs, inputs, xarm, goal := mount(t, gantry)
+		_, _, err = PlanMotion(context.Background(), logger, &PlanRequest{
+			FrameSystem: fs,
+			Goals:       []*PlanState{{poses: frame.FrameSystemPoses{xarm.Name(): frame.NewPoseInFrame(gantry.Name(), goal)}}},
+			StartState:  &PlanState{structuredConfiguration: inputs},
+			Constraints: constraints,
+		})
+		test.That(t, err, test.ShouldNotBeNil)
+		test.That(t, err.Error(), test.ShouldContainSubstring, "moves with the plan's inputs")
+	})
+}
