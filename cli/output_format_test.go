@@ -73,7 +73,8 @@ var wantParts = []partJSON{
 }
 
 var wantMachines = []machineJSON{{
-	ID: "robot-1", Name: "r2d2", LocationID: "loc-1", LocationName: "naboo", OrganizationName: "jedi",
+	ID: "robot-1", Name: "r2d2", LocationID: "loc-1", LocationName: "naboo",
+	OrganizationID: fleetOrgID, OrganizationName: "jedi",
 	MainPartID: "part-main", LastAccess: "2026-11-25T14:02:11Z", OnlineState: "online",
 }}
 
@@ -150,6 +151,7 @@ func TestMachineStatusJSON(t *testing.T) {
 	args := robotsStatusArgs{Machine: "r2d2"}
 	test.That(t, ac.robotsStatusAction(context.Background(), cCtx, args, true), test.ShouldBeNil)
 	test.That(t, decodeJSONOutput[machineStatusJSON](t, out), test.ShouldResemble, machineStatusJSON{
-		ID: "robot-1", Name: "r2d2", LastAccess: "2026-11-25T14:02:11Z", OnlineState: "online", Parts: wantParts,
+		ID: "robot-1", Name: "r2d2", LocationID: "loc-1", LastAccess: "2026-11-25T14:02:11Z", OnlineState: "online",
+		Parts: wantParts,
 	})
 }

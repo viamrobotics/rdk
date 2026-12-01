@@ -880,6 +880,7 @@ func (c *viamClient) locationMachines(ctx context.Context, orgStr, locStr string
 			Name:             robot.Name,
 			LocationID:       c.selectedLoc.Id,
 			LocationName:     c.selectedLoc.Name,
+			OrganizationID:   c.selectedOrg.Id,
 			OrganizationName: c.selectedOrg.Name,
 			MainPartID:       mainPartID,
 			LastAccess:       jsonTimestamp(robot.LastAccess),
@@ -1195,6 +1196,7 @@ func (c *viamClient) robotsStatusAction(ctx context.Context, cmd *cli.Command, a
 		return printJSON(cmd, machineStatusJSON{
 			ID:          robot.Id,
 			Name:        robot.Name,
+			LocationID:  robot.Location,
 			LastAccess:  jsonTimestamp(robot.LastAccess),
 			OnlineState: jsonOnlineState(robot.OnlineState),
 			Parts:       partsJSON(parts),
