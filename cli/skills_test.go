@@ -53,6 +53,20 @@ func TestDetectSkillsDirs(t *testing.T) {
 	dirs, err = detectSkillsDirs()
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, dirs, test.ShouldBeEmpty)
+
+	for _, agent := range []string{".agents", ".codex", ".gemini", ".copilot", ".cursor"} {
+		home = useFakeSkillsHome(t, agent)
+		dirs, err = detectSkillsDirs()
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, dirs, test.ShouldResemble, []string{filepath.Join(home, ".agents", "skills")})
+	}
+
+	home = useFakeSkillsHome(t, ".claude", ".codex", ".cursor")
+	dirs, err = detectSkillsDirs()
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, dirs, test.ShouldResemble, []string{
+		filepath.Join(home, ".claude", "skills"), filepath.Join(home, ".agents", "skills"),
+	})
 }
 
 func TestInstallSkillReplacesEarlierCopy(t *testing.T) {
@@ -143,6 +157,14 @@ func TestSkillsInstallAction(t *testing.T) {
 		test.That(t, state.Prompted, test.ShouldBeTrue)
 		test.That(t, state.Installed, test.ShouldHaveLength, 1)
 		test.That(t, state.Installed[0].Dir, test.ShouldEqual, filepath.Join(home, ".claude", "skills", viamSkillName))
+	})
+
+	t.Run("creates the shared folder for an agent that reads it", func(t *testing.T) {
+		home := useFakeSkillsHome(t, ".codex")
+		cmd, _ := newSkillsTestCommand("")
+		test.That(t, SkillsInstallAction(context.Background(), cmd, skillsInstallArgs{}), test.ShouldBeNil)
+		_, err := os.Stat(filepath.Join(home, ".agents", "skills", viamSkillName, "SKILL.md"))
+		test.That(t, err, test.ShouldBeNil)
 	})
 
 	t.Run("fails with no agent folder and no --dir", func(t *testing.T) {

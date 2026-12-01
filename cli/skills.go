@@ -32,9 +32,17 @@ const (
 	skillsStagingPattern = ".using-viam-*"
 )
 
-// agentDirs are the per-user folders of agents that load Agent Skills. A skill is installed under
-// <home>/<dir>/skills only when <home>/<dir> already exists, so no folder is made for an absent agent.
-var agentDirs = []string{".claude", ".agents"}
+const (
+	claudeAgentDir = ".claude"
+	sharedAgentDir = ".agents"
+)
+
+// sharedSkillsAgentDirs are home folders of agents that also read ~/.agents/skills. Any of them, or
+// ~/.agents itself, gets the skill installed to ~/.agents/skills, which install creates if missing.
+var sharedSkillsAgentDirs = []string{sharedAgentDir, ".codex", ".gemini", ".copilot", ".cursor"}
+
+// detectedAgentDirs lists every home folder detection looks for, for messages.
+var detectedAgentDirs = append([]string{claudeAgentDir}, sharedSkillsAgentDirs...)
 
 var (
 	skillsHomeDir   = os.UserHomeDir
@@ -115,16 +123,25 @@ func embeddedSkillDigest() (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// detectSkillsDirs returns the skills folder of each agent found in the home directory.
+// detectSkillsDirs returns the skills folders to install into for the agents found in the home
+// directory: ~/.claude/skills for Claude Code and ~/.agents/skills for agents that read the shared one.
 func detectSkillsDirs() ([]string, error) {
 	home, err := skillsHomeDir()
 	if err != nil {
 		return nil, err
 	}
+	isDir := func(name string) bool {
+		info, err := os.Stat(filepath.Join(home, name))
+		return err == nil && info.IsDir()
+	}
 	var dirs []string
-	for _, agentDir := range agentDirs {
-		if info, err := os.Stat(filepath.Join(home, agentDir)); err == nil && info.IsDir() {
-			dirs = append(dirs, filepath.Join(home, agentDir, "skills"))
+	if isDir(claudeAgentDir) {
+		dirs = append(dirs, filepath.Join(home, claudeAgentDir, "skills"))
+	}
+	for _, agentDir := range sharedSkillsAgentDirs {
+		if isDir(agentDir) {
+			dirs = append(dirs, filepath.Join(home, sharedAgentDir, "skills"))
+			break
 		}
 	}
 	return dirs, nil
@@ -243,7 +260,7 @@ func SkillsInstallAction(ctx context.Context, cmd *cli.Command, args skillsInsta
 	}
 	if len(dirs) == 0 {
 		return errors.Errorf("found no agent folder (%s) in your home directory; pass --%s=<skills folder> to install "+
-			"the Viam skill somewhere else", strings.Join(agentDirs, ", "), skillsFlagDir)
+			"the Viam skill somewhere else", "~/"+strings.Join(detectedAgentDirs, ", ~/"), skillsFlagDir)
 	}
 	return installSkillTo(cmd, dirs)
 }

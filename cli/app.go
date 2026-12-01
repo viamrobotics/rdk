@@ -5008,7 +5008,9 @@ NOTES:
 					Name:  "install",
 					Usage: "install the Viam skill, which teaches AI coding agents how to use Viam and the viam CLI",
 					Description: `Writes the skill to the skills folder of each agent found in your home directory:
-~/.claude/skills/using-viam (Claude Code) and ~/.agents/skills/using-viam (agents that read the shared folder).
+~/.claude/skills/using-viam (Claude Code) and ~/.agents/skills/using-viam (agents that read the shared folder:
+Codex, Gemini CLI, Copilot CLI and Cursor). ~/.agents/skills is used when ~/.agents or any of ~/.codex, ~/.gemini,
+~/.copilot or ~/.cursor exists, and is created if missing.
 An earlier copy in those folders is replaced. Later CLI versions refresh the installed copies.
 
 Examples:
