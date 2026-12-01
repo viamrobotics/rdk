@@ -71,6 +71,9 @@ jobs:
         if: steps.download_binary.outcome != 'success'
         with:
           go-version-file: go.mod
+          cache: false
+      - uses: viamrobotics/rdk/.github/actions/go-cache@main
+        if: steps.download_binary.outcome != 'success'
 
       - name: Build viam.exe (fallback when no artifact)
         if: steps.download_binary.outcome != 'success'

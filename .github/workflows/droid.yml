@@ -42,6 +42,8 @@ jobs:
     - uses: actions/setup-go@v5
       with:
         go-version-file: go.mod
+        cache: false
+    - uses: viamrobotics/rdk/.github/actions/go-cache@main
 
     - id: cache-ndk
       uses: actions/cache@v4

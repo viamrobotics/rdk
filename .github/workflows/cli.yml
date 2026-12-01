@@ -44,6 +44,8 @@ jobs:
     - uses: actions/setup-go@v5
       with:
         go-version-file: go.mod
+        cache: false
+    - uses: viamrobotics/rdk/.github/actions/go-cache@main
 
     - name: build
       shell: bash
@@ -132,6 +134,8 @@ jobs:
     - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
       with:
         go-version-file: go.mod
+        cache: false
+    - uses: viamrobotics/rdk/.github/actions/go-cache@main
 
     - name: build debs
       shell: bash

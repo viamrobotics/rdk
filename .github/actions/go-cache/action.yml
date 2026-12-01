@@ -1,0 +1,59 @@
+name: Go module and build caches
+description: >-
+  Restore and save the Go module cache and the Go build cache as separate entries.
+  Run after checkout and after actions/setup-go with its built-in cache disabled.
+runs:
+  using: composite
+  steps:
+    - id: info
+      shell: bash
+      run: |
+        {
+          echo "month=$(date -u +%Y-%m)"
+          echo "gomodcache=$(go env GOMODCACHE)"
+          echo "gocache=$(go env GOCACHE)"
+          echo "goversion=$(go env GOVERSION)"
+        } >> "$GITHUB_OUTPUT"
+
+    # Go never evicts from the module cache, and the prefix fallback carries old
+    # versions forward into each new entry. The month in the key forces a clean
+    # start once a month so entries cannot grow without bound.
+    #
+    # Tag runs restore only: an entry saved from a tag cannot be restored by
+    # other refs but still counts against the repository cache quota.
+    - name: Go module cache
+      if: github.ref_type != 'tag'
+      uses: actions/cache@v6
+      with:
+        path: ${{ steps.info.outputs.gomodcache }}
+        key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.month }}-${{ hashFiles('go.sum') }}
+        restore-keys: |
+          gomod-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.month }}-
+    - name: Go module cache (restore only)
+      if: github.ref_type == 'tag'
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ steps.info.outputs.gomodcache }}
+        key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.month }}-${{ hashFiles('go.sum') }}
+        restore-keys: |
+          gomod-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.month }}-
+
+    # No rotation here: Go trims build cache entries it has not used recently,
+    # so carrying an older entry forward does not accumulate. The Go version is
+    # in the key because entries built by another compiler version are never reused.
+    - name: Go build cache
+      if: github.ref_type != 'tag'
+      uses: actions/cache@v6
+      with:
+        path: ${{ steps.info.outputs.gocache }}
+        key: gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.goversion }}-${{ hashFiles('go.sum') }}
+        restore-keys: |
+          gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.goversion }}-
+    - name: Go build cache (restore only)
+      if: github.ref_type == 'tag'
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ steps.info.outputs.gocache }}
+        key: gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.goversion }}-${{ hashFiles('go.sum') }}
+        restore-keys: |
+          gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.goversion }}-

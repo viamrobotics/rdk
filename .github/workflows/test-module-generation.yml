@@ -50,6 +50,8 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: false
+      - uses: viamrobotics/rdk/.github/actions/go-cache@main
 
       - name: Run module generator
         run: |

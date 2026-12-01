@@ -38,11 +38,13 @@ jobs:
       with:
         cache_key_prefix: "mise-v1-licensefinder"
 
-    # The license checker needs to fetch all our go dependencies. This action
-    # lets us pull them from cache in most cases.
+    # The license checker needs to fetch all our go dependencies. The go-cache
+    # action lets us pull them from cache in most cases.
     - uses: actions/setup-go@v7
       with:
         go-version-file: go.mod
+        cache: false
+    - uses: viamrobotics/rdk/.github/actions/go-cache@main
 
 
     - name: Run license finder

@@ -31,6 +31,8 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: false
+      - uses: viamrobotics/rdk/.github/actions/go-cache@main
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
