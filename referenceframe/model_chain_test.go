@@ -12,6 +12,16 @@ import (
 	"go.viam.com/rdk/utils"
 )
 
+// A caller picks the revolute and prismatic frames out of a chain with interfaces of its own.
+type (
+	revolute interface {
+		RotationAxis() r3.Vector
+	}
+	prismatic interface {
+		TranslationAxis() r3.Vector
+	}
+)
+
 // composeChain does by hand what Transform does.
 func composeChain(t *testing.T, chain []ChainFrame, inputs []Input) spatial.Pose {
 	t.Helper()
@@ -19,10 +29,10 @@ func composeChain(t *testing.T, chain []ChainFrame, inputs []Input) spatial.Pose
 	for _, cf := range chain {
 		frameInputs := []Input{}
 		switch dof := len(cf.Frame.DoF()); {
-		case dof == 0:
 		case cf.Mimic != nil:
 			test.That(t, cf.Offset, test.ShouldEqual, -1)
 			frameInputs = []Input{cf.Mimic.ValueMultiplier*inputs[cf.Mimic.Source] + cf.Mimic.ValueOffset}
+		case dof == 0:
 		default:
 			frameInputs = inputs[cf.Offset : cf.Offset+dof]
 		}
@@ -42,11 +52,11 @@ func assertChainFrames(t *testing.T, chain []ChainFrame) {
 		_, named := cf.Frame.(*namedFrame)
 		test.That(t, named, test.ShouldBeFalse)
 		switch f := cf.Frame.(type) {
-		case RevoluteFrame:
-			test.That(t, len(f.DoF()), test.ShouldEqual, 1)
+		case revolute:
+			test.That(t, len(cf.Frame.DoF()), test.ShouldEqual, 1)
 			test.That(t, f.RotationAxis().Norm(), test.ShouldAlmostEqual, 1, 1e-9)
-		case PrismaticFrame:
-			test.That(t, len(f.DoF()), test.ShouldEqual, 1)
+		case prismatic:
+			test.That(t, len(cf.Frame.DoF()), test.ShouldEqual, 1)
 			test.That(t, f.TranslationAxis().Norm(), test.ShouldAlmostEqual, 1, 1e-9)
 		default:
 			test.That(t, len(f.DoF()), test.ShouldNotEqual, 1)
@@ -161,40 +171,40 @@ func TestChainHoldsAPartAsOneFrame(t *testing.T) {
 }
 
 // A renamed frame hides the axis methods, which is why Chain unwraps it.
-func TestAxisInterfaces(t *testing.T) {
+func TestAxisMethods(t *testing.T) {
 	limit := Limit{Min: -1, Max: 1}
 	rot, err := NewRotationalFrame("rot", spatial.R4AA{RX: 0, RY: 0, RZ: 2}, limit)
 	test.That(t, err, test.ShouldBeNil)
-	revolute, ok := rot.(RevoluteFrame)
+	turns, ok := rot.(revolute)
 	test.That(t, ok, test.ShouldBeTrue)
-	test.That(t, revolute.RotationAxis(), test.ShouldResemble, r3.Vector{Z: 1})
-	_, ok = rot.(PrismaticFrame)
+	test.That(t, turns.RotationAxis(), test.ShouldResemble, r3.Vector{Z: 1})
+	_, ok = rot.(prismatic)
 	test.That(t, ok, test.ShouldBeFalse)
 
 	slide, err := NewTranslationalFrame("slide", r3.Vector{Y: 3}, limit)
 	test.That(t, err, test.ShouldBeNil)
-	prismatic, ok := slide.(PrismaticFrame)
+	slides, ok := slide.(prismatic)
 	test.That(t, ok, test.ShouldBeTrue)
-	test.That(t, prismatic.TranslationAxis(), test.ShouldResemble, r3.Vector{Y: 1})
-	_, ok = slide.(RevoluteFrame)
+	test.That(t, slides.TranslationAxis(), test.ShouldResemble, r3.Vector{Y: 1})
+	_, ok = slide.(revolute)
 	test.That(t, ok, test.ShouldBeFalse)
 
 	static, err := NewStaticFrame("static", spatial.NewPoseFromPoint(r3.Vector{Z: 5}))
 	test.That(t, err, test.ShouldBeNil)
-	_, ok = static.(RevoluteFrame)
+	_, ok = static.(revolute)
 	test.That(t, ok, test.ShouldBeFalse)
-	_, ok = static.(PrismaticFrame)
+	_, ok = static.(prismatic)
 	test.That(t, ok, test.ShouldBeFalse)
 
 	renamed := NewNamedFrame(rot, "j1")
-	_, ok = renamed.(RevoluteFrame)
+	_, ok = renamed.(revolute)
 	test.That(t, ok, test.ShouldBeFalse)
 	model, err := NewSerialModel("built", []Frame{renamed, static})
 	test.That(t, err, test.ShouldBeNil)
 	chain, err := model.Chain()
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, chainNames(chain), test.ShouldResemble, []string{"rot", "static"})
-	_, ok = chain[0].Frame.(RevoluteFrame)
+	_, ok = chain[0].Frame.(revolute)
 	test.That(t, ok, test.ShouldBeTrue)
 	assertChainMatchesTransform(t, model, 3)
 }
@@ -259,9 +269,9 @@ func TestChainCarriesAFrameWithSeveralInputs(t *testing.T) {
 	test.That(t, chainNames(chain), test.ShouldResemble, []string{"free", "tip"})
 	test.That(t, len(chain[0].Frame.DoF()), test.ShouldEqual, 7)
 	test.That(t, chain[0].Offset, test.ShouldEqual, 0)
-	_, revolute := chain[0].Frame.(RevoluteFrame)
-	_, prismatic := chain[0].Frame.(PrismaticFrame)
-	test.That(t, revolute || prismatic, test.ShouldBeFalse)
+	_, turns := chain[0].Frame.(revolute)
+	_, slides := chain[0].Frame.(prismatic)
+	test.That(t, turns || slides, test.ShouldBeFalse)
 	rng := rand.New(rand.NewSource(19))
 	for range 10 {
 		inputs := RandomFrameInputs(model, rng)

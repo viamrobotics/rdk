@@ -644,9 +644,9 @@ func (m *SimpleModel) Transform(inputs []Input) (spatialmath.Pose, error) {
 	for _, cf := range m.transformChain {
 		frameInputs := emptyInputs
 		switch dof := len(cf.Frame.DoF()); {
-		case dof == 0:
 		case cf.Mimic != nil:
 			frameInputs = []Input{cf.Mimic.ValueMultiplier*inputs[cf.Mimic.Source] + cf.Mimic.ValueOffset}
+		case dof == 0:
 		default:
 			frameInputs = inputs[cf.Offset : cf.Offset+dof]
 		}

@@ -1,19 +1,17 @@
 package referenceframe
 
-import (
-	"fmt"
-
-	"github.com/golang/geo/r3"
-)
+import "fmt"
 
 // ChainFrame is one frame on the path from a model's base to the frame Transform reports, with
 // where its inputs sit in the model's input vector. Composing the frames of a chain in order is
 // Transform.
 type ChainFrame struct {
-	// Frame is a static, revolute or prismatic frame in a model read from a file. A model built
-	// from frames in code may also carry a frame with several inputs, such as a pose frame, and a
-	// model built over a frame system of parts carries each part's model as one frame taking that
-	// part's inputs. Both come back as they are.
+	// Frame is a static, revolute or prismatic frame in a model read from a file. A revolute frame
+	// has a RotationAxis method and a prismatic frame a TranslationAxis method, each giving the
+	// unit axis in the parent's frame as an r3.Vector, which is what a caller asserts on to tell
+	// them apart. A model built from frames in code may also carry a frame with several inputs,
+	// such as a pose frame, and a model built over a frame system of parts carries each part's
+	// model as one frame taking that part's inputs. Both come back as they are.
 	Frame Frame
 	// Offset is the index of the frame's first input in the model's input vector, 0 for a frame
 	// with no inputs and -1 for one that follows another.
@@ -29,26 +27,12 @@ type MimicInput struct {
 	ValueOffset     float64
 }
 
-// RevoluteFrame is a frame that turns about one axis and takes one input, in radians.
-type RevoluteFrame interface {
-	Frame
-	// RotationAxis is the unit axis the frame turns about, in its parent's frame.
-	RotationAxis() r3.Vector
-}
-
-// PrismaticFrame is a frame that slides along one axis and takes one input, in millimeters.
-type PrismaticFrame interface {
-	Frame
-	// TranslationAxis is the unit axis the frame slides along, in its parent's frame.
-	TranslationAxis() r3.Vector
-}
-
 // Chain returns the frames from the model's base to the frame Transform reports, in order. The
 // walk goes up the parents from the output frame, so for a ur5e it visits ee_link, wrist_3_joint,
 // wrist_3_link, wrist_2_joint and so on down to base_link and stops short of the world frame, and
 // the chain comes back the other way round, base_link first, since that is the order Transform
 // composes it in. A model with no frames gives an empty chain. A frame renamed with NewNamedFrame
-// comes back as the frame underneath so that the axis interfaces assert on it, except a part's
+// comes back as the frame underneath, since the name wrapper hides the axis methods, except a part's
 // model, which keeps the part's name.
 //
 // The path may not run through a frame the frame system copied in from one of the model's parts,
@@ -87,10 +71,10 @@ func (m *SimpleModel) Chain() ([]ChainFrame, error) {
 			entry.Frame = unwrapNamed(frame)
 		}
 		switch mm := m.mimicMappings[names[i]]; {
-		case len(frame.DoF()) == 0:
 		case mm != nil:
 			entry.Offset = -1
 			entry.Mimic = &MimicInput{Source: mm.sourceInputIdx, ValueMultiplier: mm.valueMultiplier, ValueOffset: mm.valueOffset}
+		case len(frame.DoF()) == 0:
 		default:
 			offset, ok := offsets[names[i]]
 			if !ok {
