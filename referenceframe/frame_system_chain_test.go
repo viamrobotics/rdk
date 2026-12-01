@@ -91,7 +91,7 @@ func TestFrameSystemChainFrom(t *testing.T) {
 	test.That(t, err, test.ShouldBeNil)
 	var offsets []int
 	for _, cf := range whole {
-		if _, ok := cf.Frame.(RevoluteFrame); ok {
+		if _, ok := cf.Frame.(revolute); ok {
 			offsets = append(offsets, cf.Offset)
 		}
 	}

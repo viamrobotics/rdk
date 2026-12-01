@@ -12,8 +12,8 @@ import "fmt"
 //
 // The schema holds each part the chain moves, whole, in the order the chain meets them, so a
 // joint's Offset and a mimic's Source index the vector GetLinearInputs lays out from a
-// FrameSystemInputs. A frame inside a part comes back as the part's own frame, unwrapped so that
-// the axis interfaces assert on it, and the part it belongs to is the one whose span in the
+// FrameSystemInputs. A frame inside a part comes back as the part's own frame, unwrapped since the
+// name wrapper hides the axis methods, and the part it belongs to is the one whose span in the
 // schema holds its Offset.
 func (sfs *FrameSystem) ChainFrom(base, tip string) ([]ChainFrame, *LinearInputsSchema, error) {
 	if base == "" {
