@@ -8,8 +8,6 @@ import (
 	"time"
 
 	commonpb "go.viam.com/api/common/v1"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"go.viam.com/rdk/referenceframe"
@@ -223,7 +221,7 @@ func (ms *builtIn) readStore(ctx context.Context, store worldstatestore.Service)
 
 	ret := make([]storeLink, 0, len(transforms))
 	for _, transform := range transforms {
-		link, err := referenceframe.LinkInFrameFromTransformProtobuf(withGeometryCenter(transform))
+		link, err := referenceframe.LinkInFrameFromTransformProtobuf(transform)
 		if err != nil {
 			return nil, fmt.Errorf("transform %q is malformed: %w", transform.GetUuid(), err)
 		}
@@ -283,28 +281,4 @@ func (ms *builtIn) isVisualOnly(ctx context.Context, storeName string, transform
 		return false
 	}
 	return value.GetBoolValue()
-}
-
-// withGeometryCenter gives a transform's geometry an identity center when it has none, which
-// converting the geometry requires. The transform may be the store's own, so it is not modified:
-// the transform and its geometry are copied, and the copies share everything else, such as the
-// points of a point cloud, with the originals.
-func withGeometryCenter(transform *commonpb.Transform) *commonpb.Transform {
-	if transform.GetPhysicalObject() == nil || transform.GetPhysicalObject().GetCenter() != nil {
-		return transform
-	}
-	ret := shallowCopy(transform)
-	ret.PhysicalObject = shallowCopy(transform.GetPhysicalObject())
-	ret.PhysicalObject.Center = &commonpb.Pose{OZ: 1}
-	return ret
-}
-
-// shallowCopy returns a new message with the fields of `msg`, sharing their memory with it.
-func shallowCopy[T proto.Message](msg T) T {
-	ret := msg.ProtoReflect().New()
-	msg.ProtoReflect().Range(func(fd protoreflect.FieldDescriptor, value protoreflect.Value) bool {
-		ret.Set(fd, value)
-		return true
-	})
-	return ret.Interface().(T)
 }

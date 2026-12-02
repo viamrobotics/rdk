@@ -122,6 +122,16 @@ func (svc *builtIn) GetTransform(ctx context.Context, uuid []byte, extra map[str
 //
 // The transforms are the store's own and must not be modified.
 func (svc *builtIn) Snapshot() []*commonpb.Transform {
+	ret := svc.snapshotUnordered()
+
+	// Sorting happens after the mutex is released, so that a large store does not hold up
+	// commands and streams for the length of a sort. The order is what makes a read repeatable:
+	// without it the same store could be read in a different order on each call.
+	slices.SortFunc(ret, func(a, b *commonpb.Transform) int { return bytes.Compare(a.GetUuid(), b.GetUuid()) })
+	return ret
+}
+
+func (svc *builtIn) snapshotUnordered() []*commonpb.Transform {
 	svc.mu.Lock()
 	defer svc.mu.Unlock()
 
@@ -129,7 +139,6 @@ func (svc *builtIn) Snapshot() []*commonpb.Transform {
 	for _, transform := range svc.transforms {
 		ret = append(ret, transform)
 	}
-	slices.SortFunc(ret, func(a, b *commonpb.Transform) int { return bytes.Compare(a.GetUuid(), b.GetUuid()) })
 	return ret
 }
 
