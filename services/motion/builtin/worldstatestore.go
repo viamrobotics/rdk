@@ -7,6 +7,7 @@ import (
 
 	commonpb "go.viam.com/api/common/v1"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"go.viam.com/rdk/referenceframe"
@@ -20,9 +21,12 @@ import (
 // A problem with a store never fails a `Move`. Whatever cannot be used is logged and skipped,
 // because planning with the obstacles that could be read is better than refusing to move.
 //
-// This is deliberately naive: the stores are read one after another, with one `GetTransform` call
-// per transform, on every `Move`. Nothing is cached, and only `Move` consults the stores. Each of
-// those is a known follow-up rather than an oversight.
+// A builtin store in this process is read directly, as one snapshot. Any other store is read
+// through the world state store API, one transform at a time.
+//
+// This is deliberately naive: the stores are read one after another on every `Move`, nothing is
+// cached, and only `Move` consults the stores. Each of those is a known follow-up rather than an
+// oversight.
 
 // The names used in log lines for where a piece of world state came from.
 const (
@@ -48,13 +52,20 @@ func (ms *builtIn) withStoreWorldState(ctx context.Context, request *referencefr
 	return ms.mergeWorldState(ctx, request, obstacles, transforms)
 }
 
+// storeLink is one transform read from a world state store.
+type storeLink struct {
+	store string
+	link  *referenceframe.LinkInFrame
+}
+
 // storeWorldState reads the world state stores. A stored transform with a geometry becomes an
 // obstacle. One without a geometry, or one marked visual only, becomes a supplemental frame that
-// other transforms can be parented to.
+// other transforms can be parented to, whichever store they are in.
 //
-// A frame name has one definition: the robot's, else the request's, else that of the first store
-// to use it. A later definition is skipped, and what is parented to that name attaches to the
-// definition that stood. Obstacle labels are not names in that sense, and are made unique later.
+// A frame name has one definition: the robot's, else the request's, else that of the store listed
+// first in the config among those that use it. A later definition is skipped, and what is
+// parented to that name attaches to the definition that stood. Obstacle labels are not names in
+// that sense, and are made unique later.
 func (ms *builtIn) storeWorldState(
 	ctx context.Context, request *referenceframe.WorldState,
 ) ([]*referenceframe.GeometriesInFrame, []*referenceframe.LinkInFrame) {
@@ -63,20 +74,57 @@ func (ms *builtIn) storeWorldState(
 		knownFrames[link.Name()] = true
 	}
 
-	var obstacles []*referenceframe.GeometriesInFrame
-	var transforms []*referenceframe.LinkInFrame
+	// Every store is read before anything is placed, so that a transform can be parented to a
+	// frame from a store that is listed after its own.
+	var links []storeLink
 	for _, store := range ms.worldStateStores {
-		storeName := store.Name().Name
-		storeObstacles, storeTransforms := ms.placeStoreLinks(ctx, storeName, ms.readStore(ctx, store), knownFrames)
-		obstacles = append(obstacles, storeObstacles...)
-		transforms = append(transforms, storeTransforms...)
+		for _, link := range ms.readStore(ctx, store) {
+			links = append(links, storeLink{store: store.Name().Name, link: link})
+		}
 	}
-	return obstacles, transforms
+	return ms.placeStoreLinks(ctx, links, knownFrames)
+}
+
+// transformSnapshotter is implemented by a world state store that can hand over everything it
+// holds at once. The builtin store does, when it runs in this process. The transforms are the
+// store's own and must not be modified.
+type transformSnapshotter interface {
+	Snapshot() []*commonpb.Transform
 }
 
 // readStore returns the transforms of one store as links. The link of a transform that is marked
 // visual only has no geometry.
 func (ms *builtIn) readStore(ctx context.Context, store worldstatestore.Service) []*referenceframe.LinkInFrame {
+	storeName := store.Name().Name
+	transforms := ms.storeTransforms(ctx, store)
+
+	ret := make([]*referenceframe.LinkInFrame, 0, len(transforms))
+	for _, transform := range transforms {
+		link, err := referenceframe.LinkInFrameFromTransformProtobuf(withGeometryCenter(transform))
+		if err != nil {
+			ms.logger.CWarnw(ctx, "Skipping a malformed transform from a world state store",
+				"store", storeName, "uuid", fmt.Sprintf("%q", transform.GetUuid()), "err", err)
+			continue
+		}
+		if ms.isVisualOnly(ctx, storeName, transform) {
+			link = referenceframe.NewLinkInFrame(link.Parent(), link.Pose(), link.Name(), nil)
+		}
+		ret = append(ret, link)
+	}
+	return ret
+}
+
+// storeTransforms returns what one store holds. The transforms may be the store's own, so they
+// are read and never modified.
+func (ms *builtIn) storeTransforms(ctx context.Context, store worldstatestore.Service) []*commonpb.Transform {
+	// A store in this process that offers a snapshot is read in one step: no copies, and no
+	// chance of seeing half of a change. That is the builtin store.
+	if snapshotter, ok := store.(transformSnapshotter); ok {
+		return snapshotter.Snapshot()
+	}
+
+	// Any other store, such as one in a module or on a remote, only has the world state store
+	// API, where every call is a round trip and the transforms can change between calls.
 	storeName := store.Name().Name
 	uuids, err := store.ListUUIDs(ctx, nil)
 	if err != nil {
@@ -85,7 +133,7 @@ func (ms *builtIn) readStore(ctx context.Context, store worldstatestore.Service)
 		return nil
 	}
 
-	ret := make([]*referenceframe.LinkInFrame, 0, len(uuids))
+	ret := make([]*commonpb.Transform, 0, len(uuids))
 	for _, uuid := range uuids {
 		transform, err := store.GetTransform(ctx, uuid, nil)
 		if err != nil {
@@ -93,20 +141,9 @@ func (ms *builtIn) readStore(ctx context.Context, store worldstatestore.Service)
 				"store", storeName, "uuid", fmt.Sprintf("%q", uuid), "err", err)
 			continue
 		}
-		if transform == nil {
-			continue
+		if transform != nil {
+			ret = append(ret, transform)
 		}
-
-		link, err := referenceframe.LinkInFrameFromTransformProtobuf(withGeometryCenter(transform))
-		if err != nil {
-			ms.logger.CWarnw(ctx, "Skipping a malformed transform from a world state store",
-				"store", storeName, "uuid", fmt.Sprintf("%q", uuid), "err", err)
-			continue
-		}
-		if ms.isVisualOnly(ctx, storeName, transform) {
-			link = referenceframe.NewLinkInFrame(link.Parent(), link.Pose(), link.Name(), nil)
-		}
-		ret = append(ret, link)
 	}
 	return ret
 }
@@ -127,58 +164,62 @@ func (ms *builtIn) isVisualOnly(ctx context.Context, storeName string, transform
 	return value.GetBoolValue()
 }
 
-// placeStoreLinks turns the links of one store into obstacles and supplemental frames. It adds
-// the frames it accepts to `knownFrames`.
+// placeStoreLinks turns what the stores hold into obstacles and supplemental frames. `links` is
+// in the order the stores are configured, and `knownFrames` holds the frames that already exist.
 func (ms *builtIn) placeStoreLinks(
-	ctx context.Context, storeName string, links []*referenceframe.LinkInFrame, knownFrames map[string]bool,
+	ctx context.Context, links []storeLink, knownFrames map[string]bool,
 ) ([]*referenceframe.GeometriesInFrame, []*referenceframe.LinkInFrame) {
-	var withGeometry, pending []*referenceframe.LinkInFrame
-	for _, link := range links {
+	// Decide which definition of each frame name stands before looking at parents, so that the
+	// answer depends only on the order of the stores.
+	var withGeometry, pending []storeLink
+	definedBy := make(map[string]string)
+	for _, entry := range links {
+		name := entry.link.Name()
 		switch {
-		case link.Geometry() != nil:
-			withGeometry = append(withGeometry, link)
-		case knownFrames[link.Name()]:
+		case entry.link.Geometry() != nil:
+			withGeometry = append(withGeometry, entry)
+		case knownFrames[name]:
 			// Two frames with one name would make building the frame system fail, and with it the
 			// whole move.
 			ms.logger.CWarnw(ctx, "Skipping a world state store transform named like an existing frame",
-				"store", storeName, "frame", link.Name())
+				"store", entry.store, "frame", name)
+		case definedBy[name] != "":
+			ms.logger.CWarnw(ctx, "Skipping a world state store transform whose frame another transform already defines",
+				"store", entry.store, "frame", name, "definedByStore", definedBy[name])
 		default:
-			pending = append(pending, link)
+			definedBy[name] = entry.store
+			pending = append(pending, entry)
 		}
 	}
 
 	// A frame is accepted once its parent is known. Repeating until nothing more is accepted
-	// handles frames parented to each other, in whatever order the store listed them.
+	// handles frames parented to each other, in whatever order and store they were listed.
 	var transforms []*referenceframe.LinkInFrame
 	for accepted := true; accepted; {
 		accepted = false
-		for idx, link := range pending {
-			if link == nil || !knownFrames[link.Parent()] {
+		remaining := pending[:0]
+		for _, entry := range pending {
+			if !knownFrames[entry.link.Parent()] {
+				remaining = append(remaining, entry)
 				continue
 			}
-			pending[idx] = nil
-			if knownFrames[link.Name()] {
-				ms.logger.CWarnw(ctx, "Skipping a world state store transform named like an existing frame",
-					"store", storeName, "frame", link.Name())
-				continue
-			}
-			knownFrames[link.Name()] = true
-			transforms = append(transforms, link)
+			knownFrames[entry.link.Name()] = true
+			transforms = append(transforms, entry.link)
 			accepted = true
 		}
+		pending = remaining
 	}
-	for _, link := range pending {
-		if link != nil {
-			ms.logger.CWarnw(ctx, "Skipping a world state store transform whose parent frame does not exist",
-				"store", storeName, "frame", link.Name(), "parent", link.Parent())
-		}
+	for _, entry := range pending {
+		ms.logger.CWarnw(ctx, "Skipping a world state store transform whose parent frame does not exist",
+			"store", entry.store, "frame", entry.link.Name(), "parent", entry.link.Parent())
 	}
 
 	var obstacles []*referenceframe.GeometriesInFrame
-	for _, link := range withGeometry {
+	for _, entry := range withGeometry {
+		link := entry.link
 		if !knownFrames[link.Parent()] {
 			ms.logger.CWarnw(ctx, "Skipping a world state store obstacle whose parent frame does not exist",
-				"store", storeName, "obstacle", link.Name(), "parent", link.Parent())
+				"store", entry.store, "obstacle", link.Name(), "parent", link.Parent())
 			continue
 		}
 
@@ -192,15 +233,27 @@ func (ms *builtIn) placeStoreLinks(
 }
 
 // withGeometryCenter gives a transform's geometry an identity center when it has none, which
-// converting the geometry requires. The store's message is copied rather than modified.
+// converting the geometry requires. The transform may be the store's own, so it is not modified:
+// the transform and its geometry are copied, and the copies share everything else, such as the
+// points of a point cloud, with the originals.
 func withGeometryCenter(transform *commonpb.Transform) *commonpb.Transform {
-	geometry := transform.GetPhysicalObject()
-	if geometry == nil || geometry.GetCenter() != nil {
+	if transform.GetPhysicalObject() == nil || transform.GetPhysicalObject().GetCenter() != nil {
 		return transform
 	}
-	ret := proto.Clone(transform).(*commonpb.Transform)
+	ret := shallowCopy(transform)
+	ret.PhysicalObject = shallowCopy(transform.GetPhysicalObject())
 	ret.PhysicalObject.Center = &commonpb.Pose{OZ: 1}
 	return ret
+}
+
+// shallowCopy returns a new message with the fields of `msg`, sharing their memory with it.
+func shallowCopy[T proto.Message](msg T) T {
+	ret := msg.ProtoReflect().New()
+	msg.ProtoReflect().Range(func(fd protoreflect.FieldDescriptor, value protoreflect.Value) bool {
+		ret.Set(fd, value)
+		return true
+	})
+	return ret.Interface().(T)
 }
 
 // frameNames returns the names of the frames in the robot's frame system, including the world

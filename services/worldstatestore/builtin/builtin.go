@@ -11,6 +11,7 @@
 package builtin
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -110,6 +111,26 @@ func (svc *builtIn) GetTransform(ctx context.Context, uuid []byte, extra map[str
 		return nil, fmt.Errorf("transform %q not found", uuid)
 	}
 	return proto.Clone(transform).(*commonpb.Transform), nil
+}
+
+// Snapshot returns every transform in the store as it is at one moment, ordered by uuid.
+//
+// It is for code in the same process as the store, such as the builtin motion service. It is not
+// part of the world state store API, so a client of a store in a module or on a remote does not
+// have it. Unlike listing the store and getting each transform, it takes the store's mutex once,
+// copies nothing, and cannot see half of a command.
+//
+// The transforms are the store's own and must not be modified.
+func (svc *builtIn) Snapshot() []*commonpb.Transform {
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+
+	ret := make([]*commonpb.Transform, 0, len(svc.transforms))
+	for _, transform := range svc.transforms {
+		ret = append(ret, transform)
+	}
+	slices.SortFunc(ret, func(a, b *commonpb.Transform) int { return bytes.Compare(a.GetUuid(), b.GetUuid()) })
+	return ret
 }
 
 // Close ends every open stream. It is safe to call more than once.

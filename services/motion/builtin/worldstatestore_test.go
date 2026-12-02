@@ -13,6 +13,7 @@ import (
 	commonpb "go.viam.com/api/common/v1"
 	"go.viam.com/test"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"go.viam.com/rdk/logging"
@@ -246,6 +247,68 @@ func TestStoreWorldStateSkips(t *testing.T) {
 	})
 }
 
+// snapshotStore is a world state store that can hand over its transforms in one call, as the
+// builtin store can. It fails the test if it is read through the world state store API instead.
+type snapshotStore struct {
+	*inject.WorldStateStoreService
+	transforms []*commonpb.Transform
+}
+
+func (store *snapshotStore) Snapshot() []*commonpb.Transform {
+	return store.transforms
+}
+
+func newSnapshotStore(t *testing.T, transforms ...*commonpb.Transform) *snapshotStore {
+	t.Helper()
+
+	store := &snapshotStore{WorldStateStoreService: inject.NewWorldStateStoreService("snapshot"), transforms: transforms}
+	store.ListUUIDsFunc = func(ctx context.Context, extra map[string]any) ([][]byte, error) {
+		t.Error("the store was listed, though it offers a snapshot")
+		return nil, nil
+	}
+	store.GetTransformFunc = func(ctx context.Context, uuid []byte, extra map[string]any) (*commonpb.Transform, error) {
+		t.Error("a transform was fetched, though the store offers a snapshot")
+		return nil, nil
+	}
+	return store
+}
+
+// TestStoreWorldStateReadsDirectly asserts that a store which offers a snapshot is read through
+// it and not through the world state store API, and that reading never changes what the store
+// holds, which the store shares rather than copies.
+func TestStoreWorldStateReadsDirectly(t *testing.T) {
+	ctx := context.Background()
+
+	// The builtin store is such a store.
+	_, ok := newStore(t).(transformSnapshotter)
+	test.That(t, ok, test.ShouldBeTrue)
+
+	// One transform has a geometry without a center, which reading has to supply without touching
+	// the store's transform. The other is marked visual only.
+	box := storeTransform("box", referenceframe.World, r3.Vector{X: 1}, 10)
+	centered := storeTransform("centered", referenceframe.World, r3.Vector{X: 2}, 10)
+	centered.PhysicalObject.Center = &commonpb.Pose{Z: 5, OZ: 1}
+	visual := visualOnly(t, storeTransform("visual", referenceframe.World, r3.Vector{X: 3}, 10))
+	transforms := []*commonpb.Transform{box, centered, visual}
+	copies := make([]proto.Message, 0, len(transforms))
+	for _, transform := range transforms {
+		copies = append(copies, proto.Clone(transform))
+	}
+
+	obstacles, frames := newMotionWithStore(t, newSnapshotStore(t, transforms...)).storeWorldState(ctx, nil)
+	test.That(t, obstacleParents(obstacles), test.ShouldResemble, map[string]string{
+		"box":      referenceframe.World,
+		"centered": referenceframe.World,
+	})
+	test.That(t, transformNames(frames), test.ShouldResemble, []string{"visual"})
+
+	// The store's transforms are exactly as they were.
+	for idx, transform := range transforms {
+		test.That(t, transform, test.ShouldResembleProto, copies[idx])
+	}
+	test.That(t, box.GetPhysicalObject().GetCenter(), test.ShouldBeNil)
+}
+
 // TestStoreWorldStateFrames asserts which supplemental frames a store contributes when they
 // depend on each other or on frames that do not exist.
 func TestStoreWorldStateFrames(t *testing.T) {
@@ -383,6 +446,44 @@ func TestStoreWorldStateMultipleStores(t *testing.T) {
 	// No stores at all leaves the request's world state as it is.
 	request := boxWorldState(t, "request-box")
 	test.That(t, newMotionWithStores(t, nil).withStoreWorldState(ctx, request), test.ShouldEqual, request)
+}
+
+// TestStoreWorldStateFramesAcrossStores asserts that which store a frame is in does not limit
+// what can be parented to it, and that the order of the stores alone decides whose definition of
+// a frame name stands.
+func TestStoreWorldStateFramesAcrossStores(t *testing.T) {
+	ctx := context.Background()
+
+	// The first store's obstacle and frame are parented to frames that only the second store
+	// defines, and the second store's frame is in turn parented to one from the first.
+	first := newNamedStore(t, "first",
+		storeTransform("first-box", "second-frame", r3.Vector{}, 10),
+		storeTransform("first-frame", referenceframe.World, r3.Vector{X: 1}, 0),
+		storeTransform("first-on-second", "second-frame", r3.Vector{X: 3}, 0),
+	)
+	second := newNamedStore(t, "second",
+		storeTransform("second-frame", "first-frame", r3.Vector{X: 2}, 0),
+	)
+	obstacles, transforms := newMotionWithStores(t, nil, first, second).storeWorldState(ctx, nil)
+	test.That(t, transformNames(transforms), test.ShouldResemble, []string{"first-frame", "second-frame", "first-on-second"})
+	test.That(t, obstacleParents(obstacles), test.ShouldResemble, map[string]string{"first-box": "second-frame"})
+	_, err := referenceframe.NewFrameSystem("test", nil, transforms)
+	test.That(t, err, test.ShouldBeNil)
+
+	// Both stores define "contested". The first store's definition stands even though its parent
+	// is only known once the second store's frames are, by which time the second store's own
+	// definition could otherwise have been taken.
+	first = newNamedStore(t, "first",
+		storeTransform("contested", "from-second", r3.Vector{X: 10}, 0),
+	)
+	second = newNamedStore(t, "second",
+		storeTransform("from-second", referenceframe.World, r3.Vector{}, 0),
+		storeTransform("contested", referenceframe.World, r3.Vector{X: 999}, 0),
+	)
+	_, transforms = newMotionWithStores(t, nil, first, second).storeWorldState(ctx, nil)
+	test.That(t, transformNames(transforms), test.ShouldResemble, []string{"from-second", "contested"})
+	test.That(t, transforms[1].Pose().Point(), test.ShouldResemble, r3.Vector{X: 10})
+	test.That(t, transforms[1].Parent(), test.ShouldEqual, "from-second")
 }
 
 // TestMergeWorldState asserts that the request's world state and the store's are combined without

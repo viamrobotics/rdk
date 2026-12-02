@@ -205,6 +205,56 @@ func TestUpdate(t *testing.T) {
 	test.That(t, got, test.ShouldResembleProto, expected)
 }
 
+// TestSnapshot asserts what a caller in the same process gets from the store in one call:
+// everything, in a fixed order, as it was at one moment, and without a copy being made.
+func TestSnapshot(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestStore(t)
+
+	// An empty store has an empty snapshot.
+	test.That(t, svc.Snapshot(), test.ShouldBeEmpty)
+
+	_, err := svc.DoCommand(ctx, command(t, DoAdd,
+		&event{Transform: boxTransform("c", 3)},
+		&event{Transform: boxTransform("a", 1)},
+		&event{Transform: boxTransform("b", 2)},
+	))
+	test.That(t, err, test.ShouldBeNil)
+
+	// The snapshot is ordered by uuid, and its transforms are the stored ones, not copies.
+	before := svc.Snapshot()
+	test.That(t, before, test.ShouldHaveLength, 3)
+	for idx, uuid := range []string{"a", "b", "c"} {
+		test.That(t, before[idx].GetUuid(), test.ShouldResemble, []byte(uuid))
+		svc.mu.Lock()
+		stored := svc.transforms[uuid]
+		svc.mu.Unlock()
+		test.That(t, before[idx] == stored, test.ShouldBeTrue)
+	}
+
+	// A snapshot is not changed by what happens to the store afterwards: here one command that
+	// removes a transform, adds one and moves one.
+	_, err = svc.DoCommand(ctx, combine(
+		command(t, DoRemove, &event{Transform: &commonpb.Transform{Uuid: []byte("a")}}),
+		command(t, DoAdd, &event{Transform: boxTransform("d", 4)}),
+		command(t, DoUpdate, &event{Transform: &commonpb.Transform{
+			Uuid:                []byte("b"),
+			PoseInObserverFrame: &commonpb.PoseInFrame{Pose: &commonpb.Pose{X: 20}},
+		}}),
+	))
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, before, test.ShouldHaveLength, 3)
+	test.That(t, before[0], test.ShouldResembleProto, boxTransform("a", 1))
+	test.That(t, before[1], test.ShouldResembleProto, boxTransform("b", 2))
+
+	// A new snapshot shows the whole command.
+	after := svc.Snapshot()
+	test.That(t, after, test.ShouldHaveLength, 3)
+	test.That(t, after[0], test.ShouldResembleProto, boxTransform("b", 20))
+	test.That(t, after[1], test.ShouldResembleProto, boxTransform("c", 3))
+	test.That(t, after[2], test.ShouldResembleProto, boxTransform("d", 4))
+}
+
 // TestUpdateSharesWhatItDoesNotTouch asserts the two things that make an update cheap and safe.
 // It shares the parts of a transform it does not reach, rather than copying them. And it never
 // changes a transform or an event that already exists, which is what allows the sharing.
