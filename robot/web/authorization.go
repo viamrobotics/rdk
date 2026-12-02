@@ -169,26 +169,56 @@ func (ra *userPermsAuthorizer) permsFor(id rdkgrpc.Identity) permSet {
 	return ra.defaultPerms
 }
 
-// allowedOnAnyResource reports whether the given identity may invoke fullMethod on at
-// least one resource (including the "_machine" sentinel). It gates stream creation: a
-// user with no access to a method at all should not be able to open its stream and
-// receive server-pushed messages before the per-resource check runs, since that check
-// needs the stream's first client message to learn the resource name.
-func (ra *userPermsAuthorizer) allowedOnAnyResource(id rdkgrpc.Identity, fullMethod string) bool {
-	return len(ra.permsFor(id)[fullMethod]) > 0
+// permsForProxyCaller returns the permissions of a caller labeled in viam-proxy-caller metadata:
+// only its own entry, or nil if it has none. A labeled caller never authenticated to this machine,
+// so the default user's permissions do not apply to it.
+func (ra *userPermsAuthorizer) permsForProxyCaller(id rdkgrpc.Identity) permSet {
+	return ra.identityPerms[id]
 }
 
-// allowed returns whether the given identity may invoke fullMethod. Requests that do
-// not address a named resource (e.g. RobotService methods, ListStreams) match only
-// grants under the special "_machine" resources string; requests that do address one
-// match only grants naming that resource. Exemptions for connection-plumbing methods
-// are the caller's responsibility.
-func (ra *userPermsAuthorizer) allowed(id rdkgrpc.Identity, fullMethod, resourceName string) bool {
-	resources := ra.permsFor(id)[fullMethod]
-	if resourceName == "" {
-		return resources[machineResource]
+// proxyCallersAllow reports whether every labeled caller may invoke fullMethod on resource.
+func (ra *userPermsAuthorizer) proxyCallersAllow(caller rdkgrpc.Caller, fullMethod, resource string) bool {
+	for _, id := range caller.ProxyCallers {
+		if !ra.permsForProxyCaller(id)[fullMethod][resource] {
+			return false
+		}
 	}
-	return resources[resourceName]
+	return true
+}
+
+// allowedOnAnyResource reports whether the given caller may invoke fullMethod on at
+// least one resource (including the "_machine" sentinel), with every labeled caller
+// allowed on that same resource. It gates stream creation: a user with no access to a
+// method at all should not be able to open its stream and receive server-pushed
+// messages before the per-resource check runs, since that check needs the stream's
+// first client message to learn the resource name.
+func (ra *userPermsAuthorizer) allowedOnAnyResource(caller rdkgrpc.Caller, fullMethod string) bool {
+	if caller.InvalidProxyCallers {
+		return false
+	}
+	for resource := range ra.permsFor(caller.Identity)[fullMethod] {
+		if ra.proxyCallersAllow(caller, fullMethod, resource) {
+			return true
+		}
+	}
+	return false
+}
+
+// allowed returns whether the given caller may invoke fullMethod: the connection's
+// identity and every labeled caller must each be allowed. Requests that do not address a
+// named resource (e.g. RobotService methods, ListStreams) match only grants under the
+// special "_machine" resources string; requests that do address one match only grants
+// naming that resource. Exemptions for connection-plumbing methods are the caller's
+// responsibility.
+func (ra *userPermsAuthorizer) allowed(caller rdkgrpc.Caller, fullMethod, resourceName string) bool {
+	if caller.InvalidProxyCallers {
+		return false
+	}
+	if resourceName == "" {
+		resourceName = machineResource
+	}
+	return ra.permsFor(caller.Identity)[fullMethod][resourceName] &&
+		ra.proxyCallersAllow(caller, fullMethod, resourceName)
 }
 
 // authorize returns nil if the user in ctx may invoke fullMethod.
@@ -197,21 +227,25 @@ func (ra *userPermsAuthorizer) authorize(ctx context.Context, fullMethod string,
 		return nil
 	}
 	resourceName := resourceNameFromRequest(fullMethod, req)
-	id := rdkgrpc.IdentityFromContext(ctx)
-	if ra.allowed(id, fullMethod, resourceName) {
+	caller, err := rdkgrpc.CallerFromContext(ctx)
+	if err != nil {
+		ra.logger.Warnw("invalid proxy caller metadata", "method", fullMethod, "error", err)
+	}
+	if ra.allowed(caller, fullMethod, resourceName) {
 		return nil
 	}
-	logUnauthorized(ra.logger, id, fullMethod, resourceName)
+	logUnauthorized(ra.logger, caller, fullMethod, resourceName)
 	return status.Errorf(codes.PermissionDenied,
 		"user is not authorized to invoke %q on resource %q", fullMethod, resourceName)
 }
 
 // logUnauthorized emits a structured warning for a denied request, identifying the
-// method, the resource it addressed, and the caller's authorization method (type and ID,
-// plus e-mail for an app-user-id caller). Pass no resource for the stream-creation gate,
-// which fires before the resource is known; a resource-scoped denial always passes one
-// (possibly "" for a _machine method).
-func logUnauthorized(logger logging.Logger, id rdkgrpc.Identity, fullMethod string, resource ...string) {
+// method, the resource it addressed, the caller's authorization method (type and ID,
+// plus e-mail for an app-user-id caller), and any labeled proxy callers. Pass no
+// resource for the stream-creation gate, which fires before the resource is known; a
+// resource-scoped denial always passes one (possibly "" for a _machine method).
+func logUnauthorized(logger logging.Logger, caller rdkgrpc.Caller, fullMethod string, resource ...string) {
+	id := caller.Identity
 	fields := []any{"method", fullMethod}
 	if len(resource) > 0 {
 		// A machine-scoped method (e.g. a RobotService method) addresses no named
@@ -225,6 +259,12 @@ func logUnauthorized(logger logging.Logger, id rdkgrpc.Identity, fullMethod stri
 	fields = append(fields, "auth_type", id.AuthType(), "auth_id", id.AuthID())
 	if id.Email != "" {
 		fields = append(fields, "email", id.Email)
+	}
+	if len(caller.ProxyCallers) > 0 {
+		fields = append(fields, "proxy_callers", caller.ProxyCallerLabels())
+	}
+	if caller.InvalidProxyCallers {
+		fields = append(fields, "invalid_proxy_callers", true)
 	}
 	logger.Warnw("unauthorized request", fields...)
 }
@@ -272,14 +312,17 @@ func (svc *webService) userPermsStreamInterceptor(
 	if isExemptMethod(info.FullMethod) {
 		return handler(srv, ss)
 	}
-	id := rdkgrpc.IdentityFromContext(ss.Context())
+	caller, err := rdkgrpc.CallerFromContext(ss.Context())
+	if err != nil {
+		svc.logger.Warnw("invalid proxy caller metadata", "method", info.FullMethod, "error", err)
+	}
 	// Reject the stream up front if the user cannot invoke this method on any resource.
 	// This blocks an unauthorized user from opening the stream and receiving server-pushed
 	// messages before the per-resource check (which needs the first client message) has a
 	// chance to run. Users with access to some resource pass here and are still checked
 	// against the specific resource on their first message.
-	if ra := svc.userPermsAuth.Load(); ra != nil && !ra.allowedOnAnyResource(id, info.FullMethod) {
-		logUnauthorized(ra.logger, id, info.FullMethod)
+	if ra := svc.userPermsAuth.Load(); ra != nil && !ra.allowedOnAnyResource(caller, info.FullMethod) {
+		logUnauthorized(ra.logger, caller, info.FullMethod)
 		return status.Errorf(codes.PermissionDenied,
 			"user is not authorized to invoke %q", info.FullMethod)
 	}
@@ -291,7 +334,7 @@ func (svc *webService) userPermsStreamInterceptor(
 		ctx:          ctx,
 		cancel:       cancel,
 		fullMethod:   info.FullMethod,
-		id:           id,
+		caller:       caller,
 	}
 	svc.registerAuthzStream(authzStream)
 	// The handler invocation spans the stream's entire lifetime, so unregistration happens
@@ -308,7 +351,7 @@ type authzServerStream struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
 	fullMethod string
-	id         rdkgrpc.Identity
+	caller     rdkgrpc.Caller
 
 	mu           sync.Mutex
 	checked      bool
@@ -361,8 +404,8 @@ func (ss *authzServerStream) RecvMsg(m interface{}) error {
 	// If this is the first message and the resource/method combo is not allowed for this
 	// user, revoke the stream and return a permission denied error.
 	if first {
-		if ra := ss.svc.userPermsAuth.Load(); ra != nil && !ra.allowed(ss.id, ss.fullMethod, resourceName) {
-			logUnauthorized(ra.logger, ss.id, ss.fullMethod, resourceName)
+		if ra := ss.svc.userPermsAuth.Load(); ra != nil && !ra.allowed(ss.caller, ss.fullMethod, resourceName) {
+			logUnauthorized(ra.logger, ss.caller, ss.fullMethod, resourceName)
 			ss.revoke()
 			return status.Errorf(codes.PermissionDenied,
 				"user is not authorized to invoke %q on resource %q", ss.fullMethod, resourceName)
