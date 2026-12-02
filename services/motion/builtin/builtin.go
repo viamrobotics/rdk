@@ -605,12 +605,11 @@ func (ms *builtIn) getFrameSystem(ctx context.Context, transforms []*referencefr
 }
 
 func (ms *builtIn) plan(ctx context.Context, req motion.MoveReq, logger logging.Logger) (motionplan.Plan, error) {
-	req.WorldState = ms.withStoreWorldState(ctx, req.WorldState)
-
 	frameSys, err := ms.getFrameSystem(ctx, req.WorldState.Transforms())
 	if err != nil {
 		return nil, err
 	}
+	req.WorldState = ms.withStoreWorldState(ctx, req.WorldState, frameSys)
 
 	// build maps of relevant components and inputs from initial inputs
 	fsInputs, err := ms.fsService.CurrentInputs(ctx)

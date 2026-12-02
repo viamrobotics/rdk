@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/golang/geo/r3"
@@ -93,132 +94,180 @@ func newNamedStore(t *testing.T, name string, transforms ...*commonpb.Transform)
 	return store
 }
 
-// newMotionWithStore returns a motion service that only has what reading a store needs: the store
-// and a frame system reporting the given frames, each a child of the world frame.
-func newMotionWithStore(t *testing.T, store worldstatestore.Service, frames ...string) *builtIn {
+// newMotionWithStores returns a motion service that only has what reading stores needs: the
+// stores, in the order given.
+func newMotionWithStores(t *testing.T, stores ...worldstatestore.Service) *builtIn {
 	t.Helper()
-
-	if store == nil {
-		return newMotionWithStores(t, frames)
-	}
-	return newMotionWithStores(t, frames, store)
+	return &builtIn{logger: logging.NewTestLogger(t), conf: &Config{}, worldStateStores: stores}
 }
 
-// newMotionWithStores is newMotionWithStore for any number of stores, in the order given.
-func newMotionWithStores(t *testing.T, frames []string, stores ...worldstatestore.Service) *builtIn {
+// newFrameSystem returns a frame system with the given frames, each a child of the world frame.
+// Like the robot's, it has an origin frame for each of them as well.
+func newFrameSystem(t *testing.T, frames ...string) *referenceframe.FrameSystem {
 	t.Helper()
 
-	parts := make([]*referenceframe.FrameSystemPart, 0, len(frames))
+	links := make([]*referenceframe.LinkInFrame, 0, len(frames))
 	for _, frame := range frames {
-		parts = append(parts, &referenceframe.FrameSystemPart{
-			FrameConfig: referenceframe.NewLinkInFrame(referenceframe.World, spatialmath.NewZeroPose(), frame, nil),
-		})
+		links = append(links, referenceframe.NewLinkInFrame(referenceframe.World, spatialmath.NewZeroPose(), frame, nil))
 	}
-	fsService := &inject.FrameSystemService{}
-	fsService.FrameSystemConfigFunc = func(ctx context.Context) (*framesystem.Config, error) {
-		return &framesystem.Config{Parts: parts}, nil
-	}
-	return &builtIn{logger: logging.NewTestLogger(t), worldStateStores: stores, fsService: fsService}
-}
-
-// obstacleParents returns the parent frame of each obstacle, keyed by the obstacle's label.
-func obstacleParents(obstacles []*referenceframe.GeometriesInFrame) map[string]string {
-	ret := make(map[string]string)
-	for _, inFrame := range obstacles {
-		for _, geometry := range inFrame.Geometries() {
-			ret[geometry.Label()] = inFrame.Parent()
-		}
-	}
-	return ret
-}
-
-func transformNames(transforms []*referenceframe.LinkInFrame) []string {
-	ret := make([]string, 0, len(transforms))
-	for _, link := range transforms {
-		ret = append(ret, link.Name())
-	}
-	return ret
-}
-
-// boxWorldState returns a world state holding one labeled box in the world frame per name.
-func boxWorldState(t *testing.T, names ...string) *referenceframe.WorldState {
-	t.Helper()
-
-	obstacles := make([]*referenceframe.GeometriesInFrame, 0, len(names))
-	for idx, name := range names {
-		pose := spatialmath.NewPoseFromPoint(r3.Vector{X: float64(idx * 100)})
-		box, err := spatialmath.NewBox(pose, r3.Vector{X: 50, Y: 50, Z: 50}, name)
-		test.That(t, err, test.ShouldBeNil)
-		obstacles = append(obstacles, referenceframe.NewGeometriesInFrame(referenceframe.World, []spatialmath.Geometry{box}))
-	}
-	ret, err := referenceframe.NewWorldState(obstacles, nil)
+	ret, err := referenceframe.NewFrameSystem("test", nil, links)
 	test.That(t, err, test.ShouldBeNil)
 	return ret
 }
 
-// TestStoreWorldState asserts how the contents of a store become planner inputs: transforms with
-// a geometry become obstacles placed at their pose, and the rest become supplemental frames.
-func TestStoreWorldState(t *testing.T) {
-	ctx := context.Background()
+// storeWorld is what the stores added to a move's world.
+type storeWorld struct {
+	// frames maps each frame the stores added to its parent.
+	frames map[string]string
+	// obstacles maps each obstacle's label to the frame it is in.
+	obstacles map[string]string
+	// centers maps each obstacle's label to where it is in that frame.
+	centers    map[string]r3.Vector
+	frameSys   *referenceframe.FrameSystem
+	worldState *referenceframe.WorldState
+}
 
+// applyStores runs the motion service's stores against a frame system that has the given frames,
+// with no world state from the request.
+func applyStores(t *testing.T, ms *builtIn, frames ...string) storeWorld {
+	t.Helper()
+	return applyStoresTo(t, ms, nil, newFrameSystem(t, frames...))
+}
+
+func applyStoresTo(
+	t *testing.T, ms *builtIn, request *referenceframe.WorldState, frameSys *referenceframe.FrameSystem,
+) storeWorld {
+	t.Helper()
+
+	before := slices.Clone(frameSys.FrameNames())
+	ret := storeWorld{
+		frames: make(map[string]string), obstacles: make(map[string]string), centers: make(map[string]r3.Vector),
+		frameSys: frameSys,
+	}
+	ret.worldState = ms.withStoreWorldState(context.Background(), request, frameSys)
+	for _, name := range frameSys.FrameNames() {
+		if slices.Contains(before, name) || strings.HasSuffix(name, originSuffix) {
+			continue
+		}
+		// Each frame the stores add sits on an origin frame that holds its pose.
+		origin, err := frameSys.Parent(frameSys.Frame(name))
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, origin.Name(), test.ShouldEqual, name+originSuffix)
+		parent, err := frameSys.Parent(origin)
+		test.That(t, err, test.ShouldBeNil)
+		ret.frames[name] = parent.Name()
+	}
+	requestLabels := request.ObstacleNames()
+	for _, inFrame := range ret.worldState.Obstacles() {
+		for _, geometry := range inFrame.Geometries() {
+			if requestLabels[geometry.Label()] {
+				continue
+			}
+			ret.obstacles[geometry.Label()] = inFrame.Parent()
+			ret.centers[geometry.Label()] = geometry.Pose().Point()
+		}
+	}
+
+	// Whatever the stores added, the planner has to be able to place every obstacle.
+	_, err := ret.worldState.ObstaclesInWorldFrame(frameSys, referenceframe.NewZeroInputs(frameSys))
+	test.That(t, err, test.ShouldBeNil)
+	return ret
+}
+
+// TestStoreWorld asserts how the contents of a store reach a move: a geometry as an obstacle at
+// its transform's pose, and a frame only for a transform that has no geometry or has something
+// parented to it.
+func TestStoreWorld(t *testing.T) {
 	store := newStore(t,
 		storeTransform("box-in-world", referenceframe.World, r3.Vector{X: 100}, 10),
 		storeTransform("box-on-gripper", "gripper", r3.Vector{Y: 200}, 10),
-		// A supplemental frame, and an obstacle parented to it.
+		// An obstacle parented to the origin frame that the frame system makes for the gripper.
+		storeTransform("box-on-gripper-origin", "gripper_origin", r3.Vector{}, 10),
+		// A transform without a geometry, an obstacle parented to it, and an obstacle parented to
+		// that obstacle.
 		storeTransform("marker", referenceframe.World, r3.Vector{Z: 300}, 0),
-		storeTransform("box-on-marker", "marker", r3.Vector{}, 10),
+		storeTransform("box-on-marker", "marker", r3.Vector{X: 1}, 10),
+		storeTransform("box-on-box", "box-on-marker", r3.Vector{Z: 10}, 10),
 	)
-	ms := newMotionWithStore(t, store, "gripper")
+	world := applyStores(t, newMotionWithStores(t, store), "gripper")
 
-	obstacles, transforms := ms.storeWorldState(ctx, nil)
-	test.That(t, transformNames(transforms), test.ShouldResemble, []string{"marker"})
-	test.That(t, obstacleParents(obstacles), test.ShouldResemble, map[string]string{
-		"box-in-world":   referenceframe.World,
-		"box-on-gripper": "gripper",
-		"box-on-marker":  "marker",
+	test.That(t, world.obstacles, test.ShouldResemble, map[string]string{
+		"box-in-world":          referenceframe.World,
+		"box-on-gripper":        "gripper",
+		"box-on-gripper-origin": "gripper_origin",
+		"box-on-marker":         "marker",
+		"box-on-box":            "box-on-marker",
+	})
+	test.That(t, world.centers["box-in-world"], test.ShouldResemble, r3.Vector{X: 100})
+	test.That(t, world.centers["box-on-box"], test.ShouldResemble, r3.Vector{Z: 10})
+
+	// Only the transform without a geometry and the box that another box is parented to are
+	// frames. The other four obstacles add nothing to the frame system.
+	test.That(t, world.frames, test.ShouldResemble, map[string]string{
+		"marker":        referenceframe.World,
+		"box-on-marker": "marker",
 	})
 
-	// Each obstacle sits at its transform's pose within its parent frame.
-	for _, inFrame := range obstacles {
-		geometry := inFrame.Geometries()[0]
-		switch geometry.Label() {
-		case "box-in-world":
-			test.That(t, geometry.Pose().Point(), test.ShouldResemble, r3.Vector{X: 100})
-		case "box-on-gripper":
-			test.That(t, geometry.Pose().Point(), test.ShouldResemble, r3.Vector{Y: 200})
-		case "box-on-marker":
-			test.That(t, geometry.Pose().Point(), test.ShouldResemble, r3.Vector{})
+	// In the world frame, the box on the box is where its chain of parents puts it.
+	inWorld, err := world.worldState.ObstaclesInWorldFrame(world.frameSys, referenceframe.NewZeroInputs(world.frameSys))
+	test.That(t, err, test.ShouldBeNil)
+	for _, geometry := range inWorld.Geometries() {
+		if geometry.Label() == "box-on-box" {
+			test.That(t, geometry.Pose().Point(), test.ShouldResemble, r3.Vector{X: 1, Z: 310})
 		}
 	}
-
-	// The result is a valid world state.
-	_, err := referenceframe.NewWorldState(obstacles, transforms)
-	test.That(t, err, test.ShouldBeNil)
 }
 
-// TestStoreWorldStateSkips asserts that store contents the planner cannot use are left out rather
-// than failing the move.
-func TestStoreWorldStateSkips(t *testing.T) {
-	ctx := context.Background()
-
-	t.Run("obstacle in a frame that does not exist", func(t *testing.T) {
+// TestStoreWorldSkips asserts that store contents that cannot be used are left out rather than
+// failing the move, and that a frame that cannot be made does not cost an obstacle.
+func TestStoreWorldSkips(t *testing.T) {
+	t.Run("parent frame that does not exist", func(t *testing.T) {
 		store := newStore(t,
 			storeTransform("known", "gripper", r3.Vector{}, 10),
 			storeTransform("orphan", "nonexistent", r3.Vector{}, 10),
+			storeTransform("orphan-frame", "nonexistent", r3.Vector{}, 0),
+			storeTransform("on-orphan", "orphan", r3.Vector{}, 10),
+			storeTransform("on-orphan-frame", "orphan-frame", r3.Vector{}, 10),
 		)
-		obstacles, transforms := newMotionWithStore(t, store, "gripper").storeWorldState(ctx, nil)
-		test.That(t, transforms, test.ShouldBeEmpty)
-		test.That(t, obstacleParents(obstacles), test.ShouldResemble, map[string]string{"known": "gripper"})
+		world := applyStores(t, newMotionWithStores(t, store), "gripper")
+		test.That(t, world.obstacles, test.ShouldResemble, map[string]string{"known": "gripper"})
+		test.That(t, world.frames, test.ShouldBeEmpty)
 	})
 
-	t.Run("supplemental frame named like an existing frame", func(t *testing.T) {
+	t.Run("name the frame system already has", func(t *testing.T) {
+		// Each of these would need a frame, and each name is taken: by the robot, by the origin
+		// frame the frame system made for the robot's, and by a transform earlier in the store.
 		store := newStore(t,
-			storeTransform("gripper", referenceframe.World, r3.Vector{}, 0),
-			storeTransform("marker", referenceframe.World, r3.Vector{}, 0),
+			storeTransform("gripper", referenceframe.World, r3.Vector{X: 5}, 10),
+			storeTransform("on-gripper", "gripper", r3.Vector{}, 10),
+			storeTransform("gripper_origin", referenceframe.World, r3.Vector{}, 0),
+			// The origin frame of the "marker" below already has this name.
+			storeTransform("marker_origin", referenceframe.World, r3.Vector{}, 0),
+			storeTransform("marker", referenceframe.World, r3.Vector{X: 1}, 0),
 		)
-		obstacles, transforms := newMotionWithStore(t, store, "gripper").storeWorldState(ctx, nil)
-		test.That(t, obstacles, test.ShouldBeEmpty)
-		test.That(t, transformNames(transforms), test.ShouldResemble, []string{"marker"})
+		clashing := newNamedStore(t, "clashing",
+			storeTransform("marker", referenceframe.World, r3.Vector{X: 9}, 10),
+			storeTransform("on-marker", "marker", r3.Vector{}, 10),
+		)
+		world := applyStores(t, newMotionWithStores(t, store, clashing), "gripper")
+
+		// Only the first definition of "marker" became a frame.
+		test.That(t, world.frames, test.ShouldResemble, map[string]string{"marker": referenceframe.World})
+		pose, err := world.frameSys.Frame("marker" + originSuffix).Transform(nil)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, pose.Point(), test.ShouldResemble, r3.Vector{X: 1})
+
+		// No obstacle was lost over it. The stored "gripper" box and the second "marker" box are
+		// obstacles where they said they were, and what is parented to those names hangs off the
+		// frames that stood.
+		test.That(t, world.obstacles, test.ShouldResemble, map[string]string{
+			"gripper":    referenceframe.World,
+			"on-gripper": "gripper",
+			"marker":     referenceframe.World,
+			"on-marker":  "marker",
+		})
+		test.That(t, world.centers["gripper"], test.ShouldResemble, r3.Vector{X: 5})
+		test.That(t, world.centers["marker"], test.ShouldResemble, r3.Vector{X: 9})
 	})
 
 	t.Run("store that cannot be listed", func(t *testing.T) {
@@ -226,9 +275,9 @@ func TestStoreWorldStateSkips(t *testing.T) {
 		store.ListUUIDsFunc = func(ctx context.Context, extra map[string]any) ([][]byte, error) {
 			return nil, errors.New("boom")
 		}
-		obstacles, transforms := newMotionWithStore(t, store).storeWorldState(ctx, nil)
-		test.That(t, obstacles, test.ShouldBeEmpty)
-		test.That(t, transforms, test.ShouldBeEmpty)
+		working := newStore(t, storeTransform("box", referenceframe.World, r3.Vector{}, 10))
+		world := applyStores(t, newMotionWithStores(t, store, working))
+		test.That(t, world.obstacles, test.ShouldResemble, map[string]string{"box": referenceframe.World})
 	})
 
 	t.Run("transform that cannot be read", func(t *testing.T) {
@@ -242,9 +291,82 @@ func TestStoreWorldStateSkips(t *testing.T) {
 			}
 			return storeTransform("box", referenceframe.World, r3.Vector{}, 10), nil
 		}
-		obstacles, _ := newMotionWithStore(t, store).storeWorldState(ctx, nil)
-		test.That(t, obstacleParents(obstacles), test.ShouldResemble, map[string]string{"box": referenceframe.World})
+		world := applyStores(t, newMotionWithStores(t, store))
+		test.That(t, world.obstacles, test.ShouldResemble, map[string]string{"box": referenceframe.World})
 	})
+}
+
+// TestStoreWorldVisualOnly asserts that a transform marked visual only is not an obstacle, that
+// it is a frame only when something is parented to it, and that only a boolean true marks it.
+func TestStoreWorldVisualOnly(t *testing.T) {
+	store := newStore(t,
+		visualOnly(t, storeTransform("visual", referenceframe.World, r3.Vector{X: 100}, 10)),
+		visualOnly(t, storeTransform("visual-parent", referenceframe.World, r3.Vector{X: 100}, 10)),
+		storeTransform("box-on-visual", "visual-parent", r3.Vector{}, 10),
+		withMetadata(t, storeTransform("marked-false", referenceframe.World, r3.Vector{}, 10),
+			map[string]interface{}{worldstatestore.VisualOnlyMetadataKey: false}),
+		withMetadata(t, storeTransform("marked-with-a-string", referenceframe.World, r3.Vector{}, 10),
+			map[string]interface{}{worldstatestore.VisualOnlyMetadataKey: "true"}),
+		withMetadata(t, storeTransform("marked-with-a-number", referenceframe.World, r3.Vector{}, 10),
+			map[string]interface{}{worldstatestore.VisualOnlyMetadataKey: 1}),
+		withMetadata(t, storeTransform("other-metadata", referenceframe.World, r3.Vector{}, 10),
+			map[string]interface{}{"color": "red"}),
+	)
+	world := applyStores(t, newMotionWithStores(t, store))
+
+	test.That(t, world.obstacles, test.ShouldResemble, map[string]string{
+		"box-on-visual":        "visual-parent",
+		"marked-false":         referenceframe.World,
+		"marked-with-a-string": referenceframe.World,
+		"marked-with-a-number": referenceframe.World,
+		"other-metadata":       referenceframe.World,
+	})
+	test.That(t, world.frames, test.ShouldResemble, map[string]string{"visual-parent": referenceframe.World})
+}
+
+// TestStoreWorldAcrossStores asserts that which store a transform is in does not limit what can
+// be parented to it, and that the order of the stores alone decides whose definition of a frame
+// name stands.
+func TestStoreWorldAcrossStores(t *testing.T) {
+	// Each store's transforms are parented to ones that only the other store has.
+	first := newNamedStore(t, "first",
+		storeTransform("first-box", "second-frame", r3.Vector{}, 10),
+		storeTransform("first-frame", referenceframe.World, r3.Vector{X: 1}, 0),
+		storeTransform("first-on-second", "second-frame", r3.Vector{X: 3}, 0),
+	)
+	second := newNamedStore(t, "second",
+		storeTransform("second-frame", "first-frame", r3.Vector{X: 2}, 0),
+	)
+	world := applyStores(t, newMotionWithStores(t, first, second))
+	test.That(t, world.frames, test.ShouldResemble, map[string]string{
+		"first-frame":     referenceframe.World,
+		"first-on-second": "second-frame",
+		"second-frame":    "first-frame",
+	})
+	test.That(t, world.obstacles, test.ShouldResemble, map[string]string{"first-box": "second-frame"})
+
+	// Both stores define "contested". The first store's definition stands even though its parent
+	// only exists once the second store's frames do.
+	first = newNamedStore(t, "first",
+		storeTransform("contested", "from-second", r3.Vector{X: 10}, 0),
+	)
+	second = newNamedStore(t, "second",
+		storeTransform("from-second", referenceframe.World, r3.Vector{}, 0),
+		storeTransform("contested", referenceframe.World, r3.Vector{X: 999}, 0),
+	)
+	contestedAt := func(stores ...worldstatestore.Service) r3.Vector {
+		world := applyStores(t, newMotionWithStores(t, stores...))
+		pose, err := world.frameSys.Frame("contested" + originSuffix).Transform(nil)
+		test.That(t, err, test.ShouldBeNil)
+		return pose.Point()
+	}
+	test.That(t, contestedAt(first, second), test.ShouldResemble, r3.Vector{X: 10})
+	// Read the other way round, the other store's definition stands.
+	test.That(t, contestedAt(second, first), test.ShouldResemble, r3.Vector{X: 999})
+
+	// A frame the frame system already has stands over both.
+	world = applyStores(t, newMotionWithStores(t, first, second), "contested")
+	test.That(t, world.frames, test.ShouldResemble, map[string]string{"from-second": referenceframe.World})
 }
 
 // snapshotStore is a world state store that can hand over its transforms in one call, as the
@@ -258,33 +380,16 @@ func (store *snapshotStore) Snapshot() []*commonpb.Transform {
 	return store.transforms
 }
 
-func newSnapshotStore(t *testing.T, transforms ...*commonpb.Transform) *snapshotStore {
-	t.Helper()
-
-	store := &snapshotStore{WorldStateStoreService: inject.NewWorldStateStoreService("snapshot"), transforms: transforms}
-	store.ListUUIDsFunc = func(ctx context.Context, extra map[string]any) ([][]byte, error) {
-		t.Error("the store was listed, though it offers a snapshot")
-		return nil, nil
-	}
-	store.GetTransformFunc = func(ctx context.Context, uuid []byte, extra map[string]any) (*commonpb.Transform, error) {
-		t.Error("a transform was fetched, though the store offers a snapshot")
-		return nil, nil
-	}
-	return store
-}
-
-// TestStoreWorldStateReadsDirectly asserts that a store which offers a snapshot is read through
-// it and not through the world state store API, and that reading never changes what the store
-// holds, which the store shares rather than copies.
-func TestStoreWorldStateReadsDirectly(t *testing.T) {
-	ctx := context.Background()
-
+// TestStoreWorldReadDirectly asserts that a store which offers a snapshot is read through it and
+// not through the world state store API, and that reading never changes what the store holds,
+// which the store shares rather than copies.
+func TestStoreWorldReadDirectly(t *testing.T) {
 	// The builtin store is such a store.
 	_, ok := newStore(t).(transformSnapshotter)
 	test.That(t, ok, test.ShouldBeTrue)
 
 	// One transform has a geometry without a center, which reading has to supply without touching
-	// the store's transform. The other is marked visual only.
+	// the store's transform. Another is marked visual only.
 	box := storeTransform("box", referenceframe.World, r3.Vector{X: 1}, 10)
 	centered := storeTransform("centered", referenceframe.World, r3.Vector{X: 2}, 10)
 	centered.PhysicalObject.Center = &commonpb.Pose{Z: 5, OZ: 1}
@@ -295,233 +400,68 @@ func TestStoreWorldStateReadsDirectly(t *testing.T) {
 		copies = append(copies, proto.Clone(transform))
 	}
 
-	obstacles, frames := newMotionWithStore(t, newSnapshotStore(t, transforms...)).storeWorldState(ctx, nil)
-	test.That(t, obstacleParents(obstacles), test.ShouldResemble, map[string]string{
-		"box":      referenceframe.World,
-		"centered": referenceframe.World,
+	store := &snapshotStore{WorldStateStoreService: inject.NewWorldStateStoreService("snapshot"), transforms: transforms}
+	store.ListUUIDsFunc = func(ctx context.Context, extra map[string]any) ([][]byte, error) {
+		t.Error("the store was listed, though it offers a snapshot")
+		return nil, nil
+	}
+	store.GetTransformFunc = func(ctx context.Context, uuid []byte, extra map[string]any) (*commonpb.Transform, error) {
+		t.Error("a transform was fetched, though the store offers a snapshot")
+		return nil, nil
+	}
+	world := applyStores(t, newMotionWithStores(t, store))
+	test.That(t, world.obstacles, test.ShouldResemble, map[string]string{
+		"box": referenceframe.World, "centered": referenceframe.World,
 	})
-	test.That(t, transformNames(frames), test.ShouldResemble, []string{"visual"})
 
 	// The store's transforms are exactly as they were.
 	for idx, transform := range transforms {
 		test.That(t, transform, test.ShouldResembleProto, copies[idx])
 	}
 	test.That(t, box.GetPhysicalObject().GetCenter(), test.ShouldBeNil)
+	test.That(t, box.GetPhysicalObject().GetLabel(), test.ShouldBeEmpty)
 }
 
-// TestStoreWorldStateFrames asserts which supplemental frames a store contributes when they
-// depend on each other or on frames that do not exist.
-func TestStoreWorldStateFrames(t *testing.T) {
-	ctx := context.Background()
-
-	// "inner" is parented to "outer", and an obstacle to "inner". "lost" has no parent to attach
-	// to, and neither does the obstacle that depends on it.
-	store := newStore(t,
-		storeTransform("box-on-inner", "inner", r3.Vector{}, 10),
-		storeTransform("inner", "outer", r3.Vector{X: 1}, 0),
-		storeTransform("outer", referenceframe.World, r3.Vector{X: 2}, 0),
-		storeTransform("lost", "nowhere", r3.Vector{}, 0),
-		storeTransform("box-on-lost", "lost", r3.Vector{}, 10),
+// TestStoreWorldAndRequest asserts that the request's own world state is kept and never changed,
+// and that a stored obstacle whose label the request already uses is given another.
+func TestStoreWorldAndRequest(t *testing.T) {
+	box, err := spatialmath.NewBox(spatialmath.NewZeroPose(), r3.Vector{X: 50, Y: 50, Z: 50}, "shared-label")
+	test.That(t, err, test.ShouldBeNil)
+	request, err := referenceframe.NewWorldState(
+		[]*referenceframe.GeometriesInFrame{referenceframe.NewGeometriesInFrame(referenceframe.World, []spatialmath.Geometry{box})},
+		[]*referenceframe.LinkInFrame{referenceframe.NewLinkInFrame(referenceframe.World, spatialmath.NewZeroPose(), "from-request", nil)},
 	)
-	obstacles, transforms := newMotionWithStore(t, store).storeWorldState(ctx, nil)
-
-	// A frame is only accepted after its parent, whatever order the store listed them in.
-	test.That(t, transformNames(transforms), test.ShouldResemble, []string{"outer", "inner"})
-	test.That(t, obstacleParents(obstacles), test.ShouldResemble, map[string]string{"box-on-inner": "inner"})
-
-	// What is left builds into a frame system, which a frame with a missing parent would not.
-	frameSystem, err := referenceframe.NewFrameSystem("test", nil, transforms)
 	test.That(t, err, test.ShouldBeNil)
-	test.That(t, frameSystem.Frame("inner"), test.ShouldNotBeNil)
-
-	// A transform the request supplies defines its name. The store's frame of that name is
-	// skipped, and the store's obstacle is parented to the request's.
-	request, err := referenceframe.NewWorldState(nil, []*referenceframe.LinkInFrame{
-		referenceframe.NewLinkInFrame(referenceframe.World, spatialmath.NewZeroPose(), "inner", nil),
-	})
-	test.That(t, err, test.ShouldBeNil)
-	obstacles, transforms = newMotionWithStore(t, store).storeWorldState(ctx, request)
-	test.That(t, transformNames(transforms), test.ShouldResemble, []string{"outer"})
-	test.That(t, obstacleParents(obstacles), test.ShouldResemble, map[string]string{"box-on-inner": "inner"})
-}
-
-// TestStoreWorldStateVisualOnly asserts that a transform marked visual only is not an obstacle,
-// and that only a boolean true marks it so.
-func TestStoreWorldStateVisualOnly(t *testing.T) {
-	ctx := context.Background()
+	// The move's frame system has the request's transform in it, as it does in a real move.
+	requestFrameSystem := func() *referenceframe.FrameSystem { return newFrameSystem(t, "from-request") }
 
 	store := newStore(t,
-		storeTransform("obstacle", referenceframe.World, r3.Vector{}, 10),
-		visualOnly(t, storeTransform("visual", referenceframe.World, r3.Vector{X: 100}, 10)),
-		// Something parented to a visual-only transform still has a frame to attach to.
-		storeTransform("box-on-visual", "visual", r3.Vector{}, 10),
-		// None of these mark the transform, so each stays an obstacle.
-		withMetadata(t, storeTransform("marked-false", referenceframe.World, r3.Vector{}, 10),
-			map[string]interface{}{worldstatestore.VisualOnlyMetadataKey: false}),
-		withMetadata(t, storeTransform("marked-with-a-string", referenceframe.World, r3.Vector{}, 10),
-			map[string]interface{}{worldstatestore.VisualOnlyMetadataKey: "true"}),
-		withMetadata(t, storeTransform("marked-with-a-number", referenceframe.World, r3.Vector{}, 10),
-			map[string]interface{}{worldstatestore.VisualOnlyMetadataKey: 1}),
-		withMetadata(t, storeTransform("other-metadata", referenceframe.World, r3.Vector{}, 10),
-			map[string]interface{}{"color": "red"}),
+		storeTransform("shared-label", "from-request", r3.Vector{X: 7}, 10),
+		storeTransform("from-request", referenceframe.World, r3.Vector{X: 999}, 0),
 	)
-	obstacles, transforms := newMotionWithStore(t, store).storeWorldState(ctx, nil)
+	world := applyStoresTo(t, newMotionWithStores(t, store), request, requestFrameSystem())
 
-	test.That(t, transformNames(transforms), test.ShouldResemble, []string{"visual"})
-	test.That(t, transforms[0].Geometry(), test.ShouldBeNil)
-	test.That(t, transforms[0].Pose().Point(), test.ShouldResemble, r3.Vector{X: 100})
-	test.That(t, obstacleParents(obstacles), test.ShouldResemble, map[string]string{
-		"obstacle":             referenceframe.World,
-		"box-on-visual":        "visual",
-		"marked-false":         referenceframe.World,
-		"marked-with-a-string": referenceframe.World,
-		"marked-with-a-number": referenceframe.World,
-		"other-metadata":       referenceframe.World,
+	// The request's obstacle and transform are there, and its transform is the one that stands.
+	test.That(t, world.worldState.ObstacleNames(), test.ShouldResemble, map[string]bool{
+		"shared-label": true, "shared-label#2": true,
 	})
-}
+	test.That(t, world.worldState.Transforms(), test.ShouldHaveLength, 1)
+	test.That(t, world.worldState.Transforms()[0].Name(), test.ShouldEqual, "from-request")
+	test.That(t, world.obstacles, test.ShouldResemble, map[string]string{"shared-label#2": "from-request"})
+	test.That(t, world.frames, test.ShouldBeEmpty)
 
-// TestStoreWorldStateMultipleStores asserts that several stores are read together: each
-// contributes, they can build on each other's frames, and one failing does not affect the rest.
-func TestStoreWorldStateMultipleStores(t *testing.T) {
-	ctx := context.Background()
+	// The request's world state is as it was.
+	test.That(t, request.ObstacleNames(), test.ShouldResemble, map[string]bool{"shared-label": true})
+	test.That(t, request.Obstacles(), test.ShouldHaveLength, 1)
 
-	first := newNamedStore(t, "first",
-		storeTransform("first-box", referenceframe.World, r3.Vector{X: 1}, 10),
-		storeTransform("shared-frame", referenceframe.World, r3.Vector{X: 10}, 0),
-		storeTransform("same-label", referenceframe.World, r3.Vector{}, 10),
-	)
-	broken := inject.NewWorldStateStoreService("broken")
-	broken.ListUUIDsFunc = func(ctx context.Context, extra map[string]any) ([][]byte, error) {
-		return nil, errors.New("boom")
+	// With no obstacles to add, the request's world state is handed back as it came.
+	for _, ms := range []*builtIn{
+		newMotionWithStores(t),
+		newMotionWithStores(t, newNamedStore(t, "empty")),
+		newMotionWithStores(t, newNamedStore(t, "frames-only", storeTransform("marker", referenceframe.World, r3.Vector{}, 0))),
+	} {
+		test.That(t, applyStoresTo(t, ms, request, requestFrameSystem()).worldState, test.ShouldEqual, request)
 	}
-	second := newNamedStore(t, "second",
-		// Parented to a frame that only the first store defines.
-		storeTransform("second-box", "shared-frame", r3.Vector{X: 2}, 10),
-		// The first store already defined this frame, at another pose.
-		storeTransform("shared-frame", referenceframe.World, r3.Vector{X: 999}, 0),
-		storeTransform("same-label", referenceframe.World, r3.Vector{}, 10),
-	)
-	ms := newMotionWithStores(t, nil, first, broken, second)
-
-	obstacles, transforms := ms.storeWorldState(ctx, nil)
-
-	// The first store's definition of the shared frame stands, and the second store's obstacle
-	// attaches to it.
-	test.That(t, transformNames(transforms), test.ShouldResemble, []string{"shared-frame"})
-	test.That(t, transforms[0].Pose().Point(), test.ShouldResemble, r3.Vector{X: 10})
-	parents := make(map[string]string)
-	labels := make([]string, 0, len(obstacles))
-	for _, inFrame := range obstacles {
-		label := inFrame.Geometries()[0].Label()
-		labels = append(labels, label)
-		parents[label] = inFrame.Parent()
-	}
-	test.That(t, parents["first-box"], test.ShouldEqual, referenceframe.World)
-	test.That(t, parents["second-box"], test.ShouldEqual, "shared-frame")
-
-	// Stores are read in the order they are configured, and the broken one contributes nothing.
-	test.That(t, labels, test.ShouldHaveLength, 4)
-	fromFirst, fromSecond := slices.Clone(labels[:2]), slices.Clone(labels[2:])
-	slices.Sort(fromFirst)
-	slices.Sort(fromSecond)
-	test.That(t, fromFirst, test.ShouldResemble, []string{"first-box", "same-label"})
-	test.That(t, fromSecond, test.ShouldResemble, []string{"same-label", "second-box"})
-
-	// Merged into a world state, the label both stores use is kept for both obstacles.
-	merged := ms.withStoreWorldState(ctx, boxWorldState(t, "request-box"))
-	test.That(t, merged.ObstacleNames(), test.ShouldResemble, map[string]bool{
-		"request-box":  true,
-		"first-box":    true,
-		"second-box":   true,
-		"same-label":   true,
-		"same-label#2": true,
-	})
-	test.That(t, transformNames(merged.Transforms()), test.ShouldResemble, []string{"shared-frame"})
-
-	// Reading the other way round, the other store's definition stands.
-	_, transforms = newMotionWithStores(t, nil, second, first).storeWorldState(ctx, nil)
-	test.That(t, transformNames(transforms), test.ShouldResemble, []string{"shared-frame"})
-	test.That(t, transforms[0].Pose().Point(), test.ShouldResemble, r3.Vector{X: 999})
-
-	// No stores at all leaves the request's world state as it is.
-	request := boxWorldState(t, "request-box")
-	test.That(t, newMotionWithStores(t, nil).withStoreWorldState(ctx, request), test.ShouldEqual, request)
-}
-
-// TestStoreWorldStateFramesAcrossStores asserts that which store a frame is in does not limit
-// what can be parented to it, and that the order of the stores alone decides whose definition of
-// a frame name stands.
-func TestStoreWorldStateFramesAcrossStores(t *testing.T) {
-	ctx := context.Background()
-
-	// The first store's obstacle and frame are parented to frames that only the second store
-	// defines, and the second store's frame is in turn parented to one from the first.
-	first := newNamedStore(t, "first",
-		storeTransform("first-box", "second-frame", r3.Vector{}, 10),
-		storeTransform("first-frame", referenceframe.World, r3.Vector{X: 1}, 0),
-		storeTransform("first-on-second", "second-frame", r3.Vector{X: 3}, 0),
-	)
-	second := newNamedStore(t, "second",
-		storeTransform("second-frame", "first-frame", r3.Vector{X: 2}, 0),
-	)
-	obstacles, transforms := newMotionWithStores(t, nil, first, second).storeWorldState(ctx, nil)
-	test.That(t, transformNames(transforms), test.ShouldResemble, []string{"first-frame", "second-frame", "first-on-second"})
-	test.That(t, obstacleParents(obstacles), test.ShouldResemble, map[string]string{"first-box": "second-frame"})
-	_, err := referenceframe.NewFrameSystem("test", nil, transforms)
-	test.That(t, err, test.ShouldBeNil)
-
-	// Both stores define "contested". The first store's definition stands even though its parent
-	// is only known once the second store's frames are, by which time the second store's own
-	// definition could otherwise have been taken.
-	first = newNamedStore(t, "first",
-		storeTransform("contested", "from-second", r3.Vector{X: 10}, 0),
-	)
-	second = newNamedStore(t, "second",
-		storeTransform("from-second", referenceframe.World, r3.Vector{}, 0),
-		storeTransform("contested", referenceframe.World, r3.Vector{X: 999}, 0),
-	)
-	_, transforms = newMotionWithStores(t, nil, first, second).storeWorldState(ctx, nil)
-	test.That(t, transformNames(transforms), test.ShouldResemble, []string{"from-second", "contested"})
-	test.That(t, transforms[1].Pose().Point(), test.ShouldResemble, r3.Vector{X: 10})
-	test.That(t, transforms[1].Parent(), test.ShouldEqual, "from-second")
-}
-
-// TestMergeWorldState asserts that the request's world state and the store's are combined without
-// dropping anything from either.
-func TestMergeWorldState(t *testing.T) {
-	ctx := context.Background()
-	ms := newMotionWithStore(t, nil)
-
-	// With nothing from the store, the request's world state is passed through untouched.
-	test.That(t, ms.mergeWorldState(ctx, nil, nil, nil), test.ShouldBeNil)
-	request := boxWorldState(t, "a")
-	test.That(t, ms.mergeWorldState(ctx, request, nil, nil), test.ShouldEqual, request)
-
-	// With no request world state, the result is the store's.
-	fromTheStore := boxWorldState(t, "b")
-	merged := ms.mergeWorldState(ctx, nil, fromTheStore.Obstacles(), nil)
-	test.That(t, merged.ObstacleNames(), test.ShouldResemble, map[string]bool{"b": true})
-
-	// With both, the result holds the obstacles of both.
-	merged = ms.mergeWorldState(ctx, boxWorldState(t, "request-a"), boxWorldState(t, "store-a", "store-b").Obstacles(), nil)
-	test.That(t, merged.ObstacleNames(), test.ShouldResemble,
-		map[string]bool{"request-a": true, "store-a": true, "store-b": true})
-
-	// An obstacle name used by both is kept twice, the store's renamed. The request's world state
-	// is not modified.
-	request = boxWorldState(t, "dup")
-	merged = ms.mergeWorldState(ctx, request, boxWorldState(t, "dup").Obstacles(), nil)
-	test.That(t, merged.ObstacleNames(), test.ShouldResemble, map[string]bool{"dup": true, "dup#2": true})
-	test.That(t, request.ObstacleNames(), test.ShouldResemble, map[string]bool{"dup": true})
-
-	// The same holds for transforms.
-	link := func(name string) *referenceframe.LinkInFrame {
-		return referenceframe.NewLinkInFrame(referenceframe.World, spatialmath.NewZeroPose(), name, nil)
-	}
-	request, err := referenceframe.NewWorldState(nil, []*referenceframe.LinkInFrame{link("frame")})
-	test.That(t, err, test.ShouldBeNil)
-	merged = ms.mergeWorldState(ctx, request, nil, []*referenceframe.LinkInFrame{link("frame")})
-	test.That(t, transformNames(merged.Transforms()), test.ShouldResemble, []string{"frame", "frame#2"})
 }
 
 // TestWorldStateStoreConfig asserts that naming stores makes them dependencies, and that the
@@ -649,11 +589,45 @@ func TestMoveWithWorldStateStore(t *testing.T) {
 		test.That(t, planRequestWithStore(t, blockedReq, slab), test.ShouldBeNil)
 	})
 
+	// The slab is parented to another stored obstacle rather than to a frame of the robot's.
+	t.Run("an obstacle parented to another obstacle blocks the move", func(t *testing.T) {
+		blockedReq := motion.MoveReq{
+			ComponentName: "pieceArm",
+			Destination: referenceframe.NewPoseInFrame(
+				referenceframe.World, spatialmath.NewPoseFromPoint(r3.Vector{X: -600, Y: -400, Z: 460}),
+			),
+		}
+		base := storeTransform("base", referenceframe.World, r3.Vector{X: 5000}, 10)
+		slab := storeTransform("slab", "base", r3.Vector{X: -5000, Z: 370}, 0)
+		slab.PhysicalObject = &commonpb.Geometry{
+			GeometryType: &commonpb.Geometry_Box{
+				Box: &commonpb.RectangularPrism{DimsMm: &commonpb.Vector3{X: 2000, Y: 2000, Z: 20}},
+			},
+		}
+		test.That(t, planRequestWithStore(t, blockedReq, base, slab), test.ShouldNotBeNil)
+	})
+
+	// The request and the store both have an obstacle labeled "far".
+	t.Run("a label the request also uses does not fail the move", func(t *testing.T) {
+		box, err := spatialmath.NewBox(spatialmath.NewPoseFromPoint(r3.Vector{X: 5000}), r3.Vector{X: 50, Y: 50, Z: 50}, "far")
+		test.That(t, err, test.ShouldBeNil)
+		worldState, err := referenceframe.NewWorldState([]*referenceframe.GeometriesInFrame{
+			referenceframe.NewGeometriesInFrame(referenceframe.World, []spatialmath.Geometry{box}),
+		}, nil)
+		test.That(t, err, test.ShouldBeNil)
+		req := moveReq
+		req.WorldState = worldState
+		test.That(t, planRequestWithStore(t, req,
+			storeTransform("far", referenceframe.World, r3.Vector{X: 5000, Y: 5000, Z: 5000}, 100)), test.ShouldBeNil)
+	})
+
 	t.Run("store contents the planner cannot use do not fail the move", func(t *testing.T) {
 		test.That(t, planWithStore(t,
 			storeTransform("orphan", "nonexistent_frame", r3.Vector{}, 100),
 			storeTransform("orphan-frame", "nonexistent_frame", r3.Vector{}, 0),
 			storeTransform("pieceArm", referenceframe.World, r3.Vector{}, 0),
+			storeTransform("pieceArm_origin", referenceframe.World, r3.Vector{}, 0),
+			storeTransform("pieceGripper_origin", referenceframe.World, r3.Vector{X: 5000}, 100),
 		), test.ShouldBeNil)
 	})
 }
