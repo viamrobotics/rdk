@@ -14,6 +14,7 @@ import (
 	"github.com/tidwall/sjson"
 	"github.com/urfave/cli/v3"
 	apppb "go.viam.com/api/app/v1"
+	"go.viam.com/utils"
 )
 
 //go:embed python_reload/run.sh
@@ -149,45 +150,68 @@ func setReloadFromSource(manifestPath string, enable bool) error {
 	return os.WriteFile(manifestPath, raw, info.Mode().Perm())
 }
 
-// pythonSourcePlatforms are the platforms run.sh can run on.
-var pythonSourcePlatforms = []string{"linux/amd64", "linux/arm64", "darwin/arm64"}
-
-// pythonReloadPackageVersions returns the package versions the app resolves for a cloud reload
-// whose reload_time is reloadUnixTS: reload-{partID}-{unix}-{os}-{arch}. A machine that has not
-// reported its platform gets the bare version and one per Unix platform, so whichever the app
-// resolves exists.
-func pythonReloadPackageVersions(partID string, reloadUnixTS int64, platform string) []string {
-	base := getReloadVersion(reloadVersionPrefix, partID, reloadUnixTS, "")
-	platformVersion := func(p string) string { return base + "-" + strings.ReplaceAll(p, "/", "-") }
-	if platform != "" {
-		return []string{platformVersion(platform)}
-	}
-	versions := []string{base}
-	for _, p := range pythonSourcePlatforms {
-		versions = append(versions, platformVersion(p))
-	}
-	return versions
+// hasOwnRunScript reports whether the module already has a run.sh, which a source reload would
+// otherwise replace with its own.
+func hasOwnRunScript(manifestPath string) bool {
+	return fileExists(filepath.Join(filepath.Dir(manifestPath), pythonReloadRunName))
 }
 
-// uploadPythonSourceReload uploads the source archive as the module package the machine downloads
-// for a cloud reload at reloadUnixTS, to the primary org of the part's location.
-func (c *viamClient) uploadPythonSourceReload(
-	ctx context.Context, part *apppb.RobotPart, partID string, manifest *ModuleManifest, platform, archivePath string, reloadUnixTS int64,
+// moduleSourceReload archives the module source with run.sh and uploads it as the package a cloud
+// reload at reloadUnixTS downloads. It stands in for moduleCloudReload's build.
+func (c *viamClient) moduleSourceReload(
+	ctx context.Context,
+	manifestPath string,
+	manifest *ModuleManifest,
+	part *apppb.RobotPart,
+	partID, platform string,
+	pm *ProgressManager,
+	reloadUnixTS int64,
 ) error {
+	if platform == "" {
+		return errors.New("unable to determine platform for part")
+	}
+	if err := pm.Start("prepare"); err != nil {
+		return err
+	}
+	fail := func(step, message string, err error) error {
+		_ = pm.FailWithMessage(step, message)                       //nolint:errcheck
+		_ = pm.FailWithMessage("prepare", "Preparing for build...") //nolint:errcheck
+		return err
+	}
+
+	if err := pm.Start("archive"); err != nil {
+		return err
+	}
+	archivePath, tmpDir, err := c.packagePythonSourceReload(manifestPath)
+	if err != nil {
+		return fail("archive", "Archive creation failed", err)
+	}
+	defer utils.UncheckedErrorFunc(func() error { return os.RemoveAll(tmpDir) })
+	if err := pm.Complete("archive"); err != nil {
+		return err
+	}
+
+	if err := pm.Start("upload-source"); err != nil {
+		return err
+	}
 	orgID, err := c.getOrgIDForPart(ctx, part)
 	if err != nil {
-		return err
+		return fail("upload-source", "Upload failed", err)
 	}
 	moduleID, err := parseModuleID(manifest.ModuleID)
 	if err != nil {
+		return fail("upload-source", "Upload failed", err)
+	}
+	// The app resolves a cloud reload to reload-{partID}-{unix}-{os}-{arch} using the machine's
+	// reported platform.
+	version := getReloadVersion(reloadVersionPrefix, partID, reloadUnixTS, "") + "-" + strings.ReplaceAll(platform, "/", "-")
+	if _, err := c.uploadPackageWithProgress(
+		ctx, orgID, moduleID.name, version, string(PackageTypeModule), archivePath, nil, io.Discard,
+	); err != nil {
+		return fail("upload-source", "Upload failed", errors.Wrapf(err, "uploading package version %s", version))
+	}
+	if err := pm.Complete("upload-source"); err != nil {
 		return err
 	}
-	for _, version := range pythonReloadPackageVersions(partID, reloadUnixTS, platform) {
-		if _, err := c.uploadPackageWithProgress(
-			ctx, orgID, moduleID.name, version, string(PackageTypeModule), archivePath, nil, io.Discard,
-		); err != nil {
-			return errors.Wrapf(err, "uploading package version %s", version)
-		}
-	}
-	return nil
+	return pm.Complete("prepare")
 }

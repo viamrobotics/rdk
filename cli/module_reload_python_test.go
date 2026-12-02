@@ -76,15 +76,6 @@ func TestPackagePythonSourceReload(t *testing.T) {
 		test.That(t, string(raw), test.ShouldEqual, pythonTemplateManifest)
 	})
 
-	t.Run("run.sh on disk is replaced", func(t *testing.T) {
-		manifestPath := writePythonModule(t)
-		writeFile(t, filepath.Join(filepath.Dir(manifestPath), pythonReloadRunName), "old")
-		archivePath, tmpDir, err := vc.packagePythonSourceReload(manifestPath)
-		test.That(t, err, test.ShouldBeNil)
-		t.Cleanup(func() { os.RemoveAll(tmpDir) })
-		test.That(t, archiveEntries(t, archivePath)[pythonReloadRunName].content, test.ShouldEqual, string(pythonReloadRun))
-	})
-
 	t.Run("pyproject.toml satisfies the dependency requirement", func(t *testing.T) {
 		manifestPath := writePythonModule(t)
 		dir := filepath.Dir(manifestPath)
@@ -177,15 +168,11 @@ func TestOfferReloadFromSourceNonInteractive(t *testing.T) {
 	test.That(t, string(raw), test.ShouldEqual, pythonTemplateManifest)
 }
 
-func TestPythonReloadPackageVersions(t *testing.T) {
-	test.That(t, pythonReloadPackageVersions("part-1", 1710763200, "linux/arm64"), test.ShouldResemble,
-		[]string{"reload-part-1-1710763200-linux-arm64"})
-	test.That(t, pythonReloadPackageVersions("part-1", 1710763200, ""), test.ShouldResemble, []string{
-		"reload-part-1-1710763200",
-		"reload-part-1-1710763200-linux-amd64",
-		"reload-part-1-1710763200-linux-arm64",
-		"reload-part-1-1710763200-darwin-arm64",
-	})
+func TestHasOwnRunScript(t *testing.T) {
+	manifestPath := writePythonModule(t)
+	test.That(t, hasOwnRunScript(manifestPath), test.ShouldBeFalse)
+	writeFile(t, filepath.Join(filepath.Dir(manifestPath), pythonReloadRunName), "exec python src/main.py")
+	test.That(t, hasOwnRunScript(manifestPath), test.ShouldBeTrue)
 }
 
 // fakePackageClient records CreatePackage uploads.
