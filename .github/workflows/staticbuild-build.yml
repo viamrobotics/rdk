@@ -23,8 +23,8 @@ on:
         value: ${{ jobs.static.outputs.date }}
 
 env:
-  # Empty without the secret; Go treats an empty GOPROXY as unset and uses its default proxy.
-  GOPROXY: ${{ secrets.ARTIFACTORY_GOLANG_KEY && format('https://{0}:{1}@viam.jfrog.io/artifactory/api/go/golang', vars.ARTIFACTORY_GOLANG_USER, secrets.ARTIFACTORY_GOLANG_KEY) || '' }}
+  # Empty unless both the user and key are set; Go treats an empty GOPROXY as unset and uses its default proxy.
+  GOPROXY: ${{ vars.ARTIFACTORY_GOLANG_USER && secrets.ARTIFACTORY_GOLANG_KEY && format('https://{0}:{1}@viam.jfrog.io/artifactory/api/go/golang', vars.ARTIFACTORY_GOLANG_USER, secrets.ARTIFACTORY_GOLANG_KEY) || '' }}
 
 jobs:
   static:
@@ -90,6 +90,8 @@ jobs:
     - uses: actions/setup-go@v7
       with:
         go-version-file: go.mod
+        cache: false
+    - uses: viamrobotics/rdk/.github/actions/go-cache@main
 
     - name: Authorize GCP Upload
       uses: google-github-actions/auth@v2
@@ -212,9 +214,14 @@ jobs:
         # Fork PRs only reach pull_request_target runs behind the 'safe to test' label (see pullrequest-trusted.yml).
         allow-unsafe-pr-checkout: true
 
+    # No Go caching in this job. The go-cache action uses actions/cache@v6, which
+    # fails on the image's old node (see "override nodejs"), and setup-go's
+    # built-in cache would spend repository cache quota on entries no other job
+    # can restore.
     - uses: actions/setup-go@v5
       with:
         go-version-file: go.mod
+        cache: false
 
     - name: Clean and Fix Permissions
       run: |
@@ -255,6 +262,8 @@ jobs:
     - uses: actions/setup-go@v5
       with:
         go-version-file: go.mod
+        cache: false
+    - uses: viamrobotics/rdk/.github/actions/go-cache@main
 
     - name: Install dependencies
       run: |
@@ -368,6 +377,8 @@ jobs:
     - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
       with:
         go-version-file: go.mod
+        cache: false
+    - uses: viamrobotics/rdk/.github/actions/go-cache@main
 
     # jsign (Authenticode signing) runs on the JVM
     # actions/setup-java@v6.1.0

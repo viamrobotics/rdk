@@ -23,8 +23,8 @@ on:
 
 env:
   MONGODB_TEST_OUTPUT_URI: ${{ secrets.MONGODB_TEST_OUTPUT_URI }}
-  # Empty without the secret; Go treats an empty GOPROXY as unset and uses its default proxy.
-  GOPROXY: ${{ secrets.ARTIFACTORY_GOLANG_KEY && format('https://{0}:{1}@viam.jfrog.io/artifactory/api/go/golang', vars.ARTIFACTORY_GOLANG_USER, secrets.ARTIFACTORY_GOLANG_KEY) || '' }}
+  # Empty unless both the user and key are set; Go treats an empty GOPROXY as unset and uses its default proxy.
+  GOPROXY: ${{ vars.ARTIFACTORY_GOLANG_USER && secrets.ARTIFACTORY_GOLANG_KEY && format('https://{0}:{1}@viam.jfrog.io/artifactory/api/go/golang', vars.ARTIFACTORY_GOLANG_USER, secrets.ARTIFACTORY_GOLANG_KEY) || '' }}
 
 jobs:
   check-changes:
@@ -46,6 +46,8 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: false
+      - uses: viamrobotics/rdk/.github/actions/go-cache@main
 
       - name: Determine which test suites can be skipped
         id: check
@@ -302,6 +304,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: false
+      - uses: viamrobotics/rdk/.github/actions/go-cache@main
 
       - name: Run go unit tests
         env:
@@ -355,6 +359,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: false
+      - uses: viamrobotics/rdk/.github/actions/go-cache@main
 
       # Use this action just to save and restore the golangci-lint cache. The
       # binary is actually installed by mise in the previous step and executed
@@ -408,6 +414,8 @@ jobs:
     - uses: actions/setup-go@v7
       with:
         go-version-file: go.mod
+        cache: false
+    - uses: viamrobotics/rdk/.github/actions/go-cache@main
 
     - name: Setup MinGW-w64
       id: msys2
@@ -539,6 +547,8 @@ jobs:
     - uses: actions/setup-go@v7
       with:
         go-version-file: go.mod
+        cache: false
+    - uses: viamrobotics/rdk/.github/actions/go-cache@main
     - name: Install dependencies
       run: |
         brew update
@@ -606,10 +616,12 @@ jobs:
       - uses: docker/setup-buildx-action@v3
 
       - name: Prepare cache dirs
+        id: cachedirs
         run: |
           mkdir -p "$HOME/arm32-cache/gomod"
           mkdir -p "$HOME/arm32-cache/gobuild"
           mkdir -p "$HOME/arm32-cache/mise-data"
+          echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
 
       - name: Restore go cache
         id: gocache
@@ -618,9 +630,11 @@ jobs:
           path: |
             ~/arm32-cache/gomod
             ~/arm32-cache/gobuild
-          key: go-arm32-${{ hashFiles('**/go.sum') }}
+          # Go never evicts from the module cache, so the month forces a clean
+          # start once a month to keep the entry from growing without bound.
+          key: go-arm32-${{ steps.cachedirs.outputs.month }}-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            go-arm32-
+            go-arm32-${{ steps.cachedirs.outputs.month }}-
 
       - name: Restore mise cache
         id: misecache
