@@ -787,6 +787,11 @@ func (svc *webService) initRPCOptions(listenerTCPAddr *net.TCPAddr, options webo
 	unaryInterceptors = append(unaryInterceptors, metadata.ViamClientToServerMetadataUnaryServerInterceptor)
 	streamInterceptors = append(streamInterceptors, metadata.ViamClientToServerMetadataStreamServerInterceptor)
 
+	// Innermost, so a stream's first message reaches it as the handler's typed request. Only this
+	// server marks direct-proxy calls: module calls come from local resources.
+	unaryInterceptors = append(unaryInterceptors, svc.directProxyUnaryInterceptor)
+	streamInterceptors = append(streamInterceptors, svc.directProxyStreamInterceptor)
+
 	rpcOpts = append(
 		rpcOpts,
 		rpc.WithUnknownServiceHandler(svc.foreignServiceHandler),
@@ -993,6 +998,12 @@ func (svc *webService) foreignServiceHandler(srv interface{}, stream googlegrpc.
 	// To have the spans of custom API calls attributed with resource names, tag it here directly.
 	if span := trace.FromContext(stream.Context()); span.IsRecording() {
 		span.SetAttributes(attribute.String("viam.resource.name", fqName.Name))
+	}
+
+	if call := grpc.DirectProxyCallFromContext(stream.Context()); call != nil {
+		if remote, err := svc.r.RemoteBySimpleNameAndAPI(fqName.Name, subType.API); err == nil {
+			call.Set(remote, grpc.IdentityFromContext(stream.Context()))
+		}
 	}
 
 	if fqName.ContainsRemoteNames() {
