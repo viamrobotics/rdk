@@ -1634,7 +1634,7 @@ func reloadModuleActionInner(
 	// Compute reload time once, used for both the package version and config reload_time
 	reloadTime := time.Now().UTC()
 
-	// Python modules can opt in to shipping their source over the shell service instead of
+	// Python modules can opt in to uploading their source as the reload package instead of
 	// building, locally or in the cloud. Asked before progress output starts so the prompt renders.
 	sourceReload := false
 	if !args.Local && args.File == "" && !args.NoBuild {
@@ -1654,6 +1654,9 @@ func reloadModuleActionInner(
 	if sourceReload {
 		cloudBuild = false
 	}
+	// The machine downloads the reload package from the registry rather than receiving it over
+	// the shell service.
+	cloudReload := cloudBuild || sourceReload
 
 	// The git revision of the source being reloaded, stamped onto the reload version so the
 	// running module can be traced back to a commit. Empty when the source isn't in a git repo.
@@ -1668,7 +1671,17 @@ func reloadModuleActionInner(
 	// Define all steps upfront (build + reload) with clear parent/child relationships.
 	// Cloud builds skip download/shell/upload since the machine downloads directly from cloud.
 	var allSteps []*Step
-	if cloudBuild {
+	switch {
+	case sourceReload:
+		allSteps = []*Step{
+			{ID: "reload", Message: "Reloading to part...", CompletedMsg: "Reloaded to part", IndentLevel: 0},
+			{ID: "archive", Message: "Creating source code archive...", CompletedMsg: "Source code archive created", IndentLevel: 1},
+			{ID: "upload", Message: "Uploading source package...", CompletedMsg: "Source package uploaded", IndentLevel: 1},
+			{ID: "configure", Message: "Configuring module...", CompletedMsg: "Module configured", IndentLevel: 1},
+			{ID: "wait", Message: "Waiting for machine to apply reload...", CompletedMsg: "Machine applied reload", IndentLevel: 1},
+			{ID: "resource", Message: "Adding resource...", CompletedMsg: "Resource added", IndentLevel: 1},
+		}
+	case cloudBuild:
 		allSteps = []*Step{
 			{ID: "prepare", Message: "Preparing for build...", CompletedMsg: "Prepared for build", IndentLevel: 0},
 			{ID: "archive", Message: "Creating source code archive...", CompletedMsg: "Source code archive created", IndentLevel: 1},
@@ -1681,7 +1694,7 @@ func reloadModuleActionInner(
 			{ID: "wait", Message: "Waiting for machine to apply reload...", CompletedMsg: "Machine applied reload", IndentLevel: 1},
 			{ID: "resource", Message: "Adding resource...", CompletedMsg: "Resource added", IndentLevel: 1},
 		}
-	} else {
+	default:
 		allSteps = []*Step{
 			{ID: "prepare", Message: "Preparing for build...", CompletedMsg: "Prepared for build", IndentLevel: 0},
 			{ID: "register", Message: "Ensuring module is registered...", CompletedMsg: "Module is registered", IndentLevel: 1},
@@ -1739,14 +1752,35 @@ func reloadModuleActionInner(
 		// source remains the full path in buildPath.
 		manifest.Build.Path = filepath.Base(args.File)
 	case sourceReload:
-		var tmpDir string
-		buildPath, tmpDir, err = vc.packagePythonSourceReload(args.Module)
+		if err := pm.Start("reload"); err != nil {
+			return err
+		}
+		if err := pm.Start("archive"); err != nil {
+			return err
+		}
+		archivePath, tmpDir, err := vc.packagePythonSourceReload(args.Module)
 		if err != nil {
+			_ = pm.Fail("archive", err)                              //nolint:errcheck
+			_ = pm.FailWithMessage("reload", "Reloading to part...") //nolint:errcheck
 			return err
 		}
 		defer goutils.UncheckedErrorFunc(func() error { return os.RemoveAll(tmpDir) })
-		// Destination and reload_path on the robot use this basename.
-		manifest.Build.Path = pythonReloadArchiveName
+		if err := pm.Complete("archive"); err != nil {
+			return err
+		}
+		if err := pm.Start("upload"); err != nil {
+			return err
+		}
+		// The package version and the config's reload_time both come from reloadTime, which is how
+		// the app resolves the package this machine downloads.
+		if err := vc.uploadPythonSourceReload(ctx, part.Part, partID, manifest, platform, archivePath, reloadTime.Unix()); err != nil {
+			_ = pm.Fail("upload", err)                               //nolint:errcheck
+			_ = pm.FailWithMessage("reload", "Reloading to part...") //nolint:errcheck
+			return err
+		}
+		if err := pm.Complete("upload"); err != nil {
+			return err
+		}
 	case !args.NoBuild:
 		if manifest == nil {
 			return fmt.Errorf(`manifest not found at "%s". manifest required for build`, args.Module)
@@ -1801,13 +1835,16 @@ func reloadModuleActionInner(
 	}
 	defer closeMachine()
 
-	// For cloud builds, the machine downloads the package directly from the cloud.
+	// For cloud reloads, the machine downloads the package directly from the cloud.
 	// Skip the shell copy and go straight to configure.
-	if cloudBuild {
+	switch {
+	case sourceReload:
+		// "reload" was started before the source upload.
+	case cloudBuild:
 		if err := pm.Start("reload"); err != nil {
 			return err
 		}
-	} else if !args.Local {
+	case !args.Local:
 		if manifest == nil || manifest.Build == nil || buildPath == "" {
 			return errors.New(
 				"remote reloading requires a meta.json with the 'build.path' field set. " +
@@ -1893,16 +1930,13 @@ func reloadModuleActionInner(
 			if errors.Is(err, errLoggedOut) {
 				return err
 			}
-			if sourceReload {
-				return fmt.Errorf("all %d copy attempts failed. Rerun the reload to try again", attemptCount)
-			}
 			return fmt.Errorf("all %d copy attempts failed. You can retry the copy later, "+
 				"skipping the build step with: viam module reload --no-build --part-id %s", attemptCount, partID)
 		}
 		if err := pm.Complete("upload"); err != nil {
 			return err
 		}
-	} else {
+	default:
 		// For local builds, start the "Reloading to part..." parent step right before configure
 		if err := pm.Start("reload"); err != nil {
 			return err
@@ -1914,7 +1948,7 @@ func reloadModuleActionInner(
 	}
 	var newPart *apppb.RobotPart
 	newPart, needsRestart, err = configureModule(
-		ctx, cmd, vc, manifest, part.Part, args.Local, cloudBuild, reloadUser(vc.conf), args.Annotation, reloadTime.Unix(), dest,
+		ctx, cmd, vc, manifest, part.Part, args.Local, cloudReload, reloadUser(vc.conf), args.Annotation, reloadTime.Unix(), dest,
 	)
 	// if the module has been configured, the cached response we have may no longer accurately reflect
 	// the update, so we set the updated `part.Part`

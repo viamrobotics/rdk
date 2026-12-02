@@ -1,14 +1,22 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/tidwall/gjson"
+	packagespb "go.viam.com/api/app/packages/v1"
+	apppb "go.viam.com/api/app/v1"
 	"go.viam.com/test"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/types/known/structpb"
 
+	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/testutils/inject"
 )
 
@@ -167,4 +175,121 @@ func TestOfferReloadFromSourceNonInteractive(t *testing.T) {
 	raw, err := os.ReadFile(manifestPath)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, string(raw), test.ShouldEqual, pythonTemplateManifest)
+}
+
+func TestPythonReloadPackageVersions(t *testing.T) {
+	test.That(t, pythonReloadPackageVersions("part-1", 1710763200, "linux/arm64"), test.ShouldResemble,
+		[]string{"reload-part-1-1710763200-linux-arm64"})
+	test.That(t, pythonReloadPackageVersions("part-1", 1710763200, ""), test.ShouldResemble, []string{
+		"reload-part-1-1710763200",
+		"reload-part-1-1710763200-linux-amd64",
+		"reload-part-1-1710763200-linux-arm64",
+		"reload-part-1-1710763200-darwin-arm64",
+	})
+}
+
+// fakePackageClient records CreatePackage uploads.
+type fakePackageClient struct {
+	packagespb.PackageServiceClient
+	uploads  []*packagespb.PackageInfo
+	contents map[string][]byte
+}
+
+func (f *fakePackageClient) CreatePackage(
+	ctx context.Context, _ ...grpc.CallOption,
+) (packagespb.PackageService_CreatePackageClient, error) {
+	return &fakeCreatePackageStream{ctx: ctx, parent: f}, nil
+}
+
+type fakeCreatePackageStream struct {
+	grpc.ClientStream
+	ctx    context.Context
+	parent *fakePackageClient
+	info   *packagespb.PackageInfo
+	buf    []byte
+}
+
+func (s *fakeCreatePackageStream) Context() context.Context { return s.ctx }
+func (s *fakeCreatePackageStream) CloseSend() error         { return nil }
+
+func (s *fakeCreatePackageStream) Send(req *packagespb.CreatePackageRequest) error {
+	if info := req.GetInfo(); info != nil {
+		s.info = info
+	}
+	s.buf = append(s.buf, req.GetContents()...)
+	return nil
+}
+
+func (s *fakeCreatePackageStream) CloseAndRecv() (*packagespb.CreatePackageResponse, error) {
+	s.parent.uploads = append(s.parent.uploads, s.info)
+	if s.parent.contents == nil {
+		s.parent.contents = map[string][]byte{}
+	}
+	s.parent.contents[s.info.GetVersion()] = s.buf
+	return &packagespb.CreatePackageResponse{Id: s.info.GetName(), Version: s.info.GetVersion()}, nil
+}
+
+func TestReloadFromSourceUploadsPackage(t *testing.T) {
+	stubModuleReloadWait(t)
+	logger := logging.NewTestLogger(t)
+
+	manifestPath := writePythonModule(t)
+	test.That(t, setReloadFromSource(manifestPath, true), test.ShouldBeNil)
+
+	confStruct, err := structpb.NewStruct(map[string]any{"modules": []any{}})
+	test.That(t, err, test.ShouldBeNil)
+	userInfo, err := structpb.NewStruct(map[string]any{"version": "0.90.0", "platform": "linux/arm64"})
+	test.That(t, err, test.ShouldBeNil)
+
+	var capturedConfig string
+	client := mockAppServiceClientWithRobotPart(confStruct, userInfo)
+	client.UpdateRobotPartFunc = func(ctx context.Context, req *apppb.UpdateRobotPartRequest,
+		opts ...grpc.CallOption,
+	) (*apppb.UpdateRobotPartResponse, error) {
+		capturedConfig = req.GetRobotConfigJson()
+		return &apppb.UpdateRobotPartResponse{Part: &apppb.RobotPart{}}, nil
+	}
+	client.GetRobotFunc = func(ctx context.Context, req *apppb.GetRobotRequest,
+		opts ...grpc.CallOption,
+	) (*apppb.GetRobotResponse, error) {
+		return &apppb.GetRobotResponse{Robot: &apppb.Robot{Location: "loc-1"}}, nil
+	}
+	client.GetLocationFunc = func(ctx context.Context, req *apppb.GetLocationRequest,
+		opts ...grpc.CallOption,
+	) (*apppb.GetLocationResponse, error) {
+		return &apppb.GetLocationResponse{Location: &apppb.Location{
+			PrimaryOrgIdentity: &apppb.OrganizationIdentity{Id: "org-1"},
+		}}, nil
+	}
+
+	cmd, vc, _, _ := setup(client, nil, &inject.BuildServiceClient{}, map[string]any{
+		moduleFlagPath:        manifestPath,
+		generalFlagPartID:     "part-123",
+		generalFlagNoProgress: true,
+	}, "token")
+	pkgs := &fakePackageClient{}
+	vc.packageClient = pkgs
+
+	err = reloadModuleActionInner(context.Background(), cmd, vc, parseStructFromCtx[reloadModuleArgs](cmd), logger, true)
+	test.That(t, err, test.ShouldBeNil)
+
+	test.That(t, pkgs.uploads, test.ShouldHaveLength, 1)
+	info := pkgs.uploads[0]
+	test.That(t, info.GetOrganizationId(), test.ShouldEqual, "org-1")
+	test.That(t, info.GetName(), test.ShouldEqual, "mod")
+	test.That(t, info.GetType(), test.ShouldEqual, packagespb.PackageType_PACKAGE_TYPE_MODULE)
+
+	modules := gjson.Get(capturedConfig, "modules").Array()
+	test.That(t, modules, test.ShouldHaveLength, 1)
+	test.That(t, modules[0].Get("reload_enabled").Bool(), test.ShouldBeTrue)
+	test.That(t, modules[0].Get("reload_path").Exists(), test.ShouldBeFalse)
+	reloadTime, err := time.Parse(time.RFC3339, modules[0].Get("reload_time").String())
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, info.GetVersion(), test.ShouldEqual,
+		fmt.Sprintf("reload-part-123-%d-linux-arm64", reloadTime.Unix()))
+
+	archivePath := filepath.Join(t.TempDir(), "uploaded.tar.gz")
+	test.That(t, os.WriteFile(archivePath, pkgs.contents[info.GetVersion()], 0o600), test.ShouldBeNil)
+	meta := archiveEntries(t, archivePath)["meta.json"].content
+	test.That(t, gjson.Get(meta, "entrypoint").String(), test.ShouldEqual, pythonReloadRunName)
 }
