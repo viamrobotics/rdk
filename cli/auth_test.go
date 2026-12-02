@@ -592,3 +592,23 @@ func TestPrepareDialRefreshesBetweenCopyRetries(t *testing.T) {
 	test.That(t, rd, test.ShouldResemble, tfs.SingleFileNestedData)
 	test.That(t, len(errOut.messages), test.ShouldEqual, 0)
 }
+
+func TestLoginWithAPIKeyActionPrintsNothing(t *testing.T) {
+	useTempCLICache(t)
+	asc := &inject.AppServiceClient{
+		ListOrganizationsFunc: func(ctx context.Context, in *apppb.ListOrganizationsRequest,
+			opts ...grpc.CallOption,
+		) (*apppb.ListOrganizationsResponse, error) {
+			return &apppb.ListOrganizationsResponse{}, nil
+		},
+	}
+	cCtx, ac, out, errOut := setup(asc, nil, nil, nil, "")
+	args := loginWithAPIKeyArgs{KeyID: testKeyID, Key: testKeyCrypto}
+	test.That(t, ac.loginWithAPIKeyAction(context.Background(), cCtx, args), test.ShouldBeNil)
+	test.That(t, out.messages, test.ShouldBeEmpty)
+	test.That(t, errOut.messages, test.ShouldBeEmpty)
+
+	saved, err := os.ReadFile(utils.GetCLICachePath())
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, string(saved), test.ShouldContainSubstring, testKeyID)
+}
