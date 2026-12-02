@@ -1,11 +1,10 @@
 #!/bin/sh
-# Runs a Python module from source. Uses uv from PATH when present and otherwise installs a
-# pinned uv into VIAM_MODULE_DATA, then installs dependencies from pyproject.toml or
-# requirements.txt into a venv there so it is reused across reloads, and runs src/main.py.
+# Runs a Python module from source. Uses uv from PATH, or one installed into VIAM_MODULE_DATA
+# (installing the latest uv there on first run), then installs dependencies from pyproject.toml
+# or requirements.txt into a venv there so it is reused across reloads, and runs src/main.py.
 set -e
 cd "$(dirname "$0")"
 
-UV_VERSION="0.12.23"
 DEFAULT_PYTHON_VERSION="3.13"
 
 DATA="${VIAM_MODULE_DATA:?VIAM_MODULE_DATA is not set}"
@@ -18,9 +17,9 @@ if command -v uv >/dev/null 2>&1; then
     UV="$(command -v uv)"
 else
     UV="$DATA/bin/uv"
-    if ! "$UV" --version 2>/dev/null | grep -q "^uv $UV_VERSION"; then
-        echo "Installing uv $UV_VERSION..."
-        INSTALLER="https://astral.sh/uv/$UV_VERSION/install.sh"
+    if [ ! -x "$UV" ]; then
+        echo "Installing uv..."
+        INSTALLER="https://astral.sh/uv/install.sh"
         if command -v curl >/dev/null 2>&1; then
             curl -LsSf "$INSTALLER" | UV_UNMANAGED_INSTALL="$DATA/bin" sh
         elif command -v wget >/dev/null 2>&1; then
