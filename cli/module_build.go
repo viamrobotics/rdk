@@ -1740,7 +1740,7 @@ func reloadModuleActionInner(
 		manifest.Build.Path = filepath.Base(args.File)
 	case sourceReload:
 		var tmpDir string
-		buildPath, tmpDir, err = vc.packagePythonSourceReload(cmd, args.Module)
+		buildPath, tmpDir, err = vc.packagePythonSourceReload(args.Module)
 		if err != nil {
 			return err
 		}

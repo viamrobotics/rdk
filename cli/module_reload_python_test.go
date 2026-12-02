@@ -41,39 +41,40 @@ func writePythonModule(t *testing.T) string {
 }
 
 func TestPackagePythonSourceReload(t *testing.T) {
-	cCtx, vc, _, _ := setup(&inject.AppServiceClient{}, nil, &inject.BuildServiceClient{}, map[string]any{}, "token")
+	//nolint:dogsled
+	_, vc, _, _ := setup(&inject.AppServiceClient{}, nil, &inject.BuildServiceClient{}, map[string]any{}, "token")
 
-	t.Run("packages source with reload scripts and rewritten manifest", func(t *testing.T) {
+	t.Run("packages source with run.sh and rewritten manifest", func(t *testing.T) {
 		manifestPath := writePythonModule(t)
-		archivePath, tmpDir, err := vc.packagePythonSourceReload(cCtx, manifestPath)
+		archivePath, tmpDir, err := vc.packagePythonSourceReload(manifestPath)
 		test.That(t, err, test.ShouldBeNil)
 		t.Cleanup(func() { os.RemoveAll(tmpDir) })
 		test.That(t, filepath.Base(archivePath), test.ShouldEqual, pythonReloadArchiveName)
 
 		entries := archiveEntries(t, archivePath)
 		test.That(t, sortedKeys(entries), test.ShouldResemble, []string{
-			".user_first_run", "build.sh", "meta.json", pythonReloadFirstRunName, pythonReloadRunName,
-			"requirements.txt", "setup_once.sh", "src/main.py",
+			"build.sh", "meta.json", "requirements.txt", pythonReloadRunName, "setup_once.sh", "src/main.py",
 		})
-		test.That(t, entries[pythonReloadFirstRunName].content, test.ShouldEqual, string(pythonReloadFirstRun))
-		test.That(t, entries[pythonReloadFirstRunName].mode, test.ShouldEqual, int64(0o755))
+		test.That(t, entries[pythonReloadRunName].content, test.ShouldEqual, string(pythonReloadRun))
 		test.That(t, entries[pythonReloadRunName].mode, test.ShouldEqual, int64(0o755))
-		test.That(t, entries[".user_first_run"].content, test.ShouldEqual, "setup_once.sh")
 
 		meta := entries["meta.json"].content
 		test.That(t, gjson.Get(meta, "entrypoint").String(), test.ShouldEqual, pythonReloadRunName)
-		test.That(t, gjson.Get(meta, "first_run").String(), test.ShouldEqual, pythonReloadFirstRunName)
+		test.That(t, gjson.Get(meta, "first_run").String(), test.ShouldEqual, "setup_once.sh")
 		test.That(t, gjson.Get(meta, "custom_field").String(), test.ShouldEqual, "kept")
+
+		raw, err := os.ReadFile(manifestPath)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, string(raw), test.ShouldEqual, pythonTemplateManifest)
 	})
 
-	t.Run("missing first_run script is not chained", func(t *testing.T) {
+	t.Run("run.sh on disk is replaced", func(t *testing.T) {
 		manifestPath := writePythonModule(t)
-		test.That(t, os.Remove(filepath.Join(filepath.Dir(manifestPath), "setup_once.sh")), test.ShouldBeNil)
-		archivePath, tmpDir, err := vc.packagePythonSourceReload(cCtx, manifestPath)
+		writeFile(t, filepath.Join(filepath.Dir(manifestPath), pythonReloadRunName), "old")
+		archivePath, tmpDir, err := vc.packagePythonSourceReload(manifestPath)
 		test.That(t, err, test.ShouldBeNil)
 		t.Cleanup(func() { os.RemoveAll(tmpDir) })
-		_, ok := archiveEntries(t, archivePath)[".user_first_run"]
-		test.That(t, ok, test.ShouldBeFalse)
+		test.That(t, archiveEntries(t, archivePath)[pythonReloadRunName].content, test.ShouldEqual, string(pythonReloadRun))
 	})
 
 	t.Run("pyproject.toml satisfies the dependency requirement", func(t *testing.T) {
@@ -81,7 +82,7 @@ func TestPackagePythonSourceReload(t *testing.T) {
 		dir := filepath.Dir(manifestPath)
 		test.That(t, os.Remove(filepath.Join(dir, "requirements.txt")), test.ShouldBeNil)
 		writeFile(t, filepath.Join(dir, "pyproject.toml"), "[project]\nname = \"mod\"\n")
-		_, tmpDir, err := vc.packagePythonSourceReload(cCtx, manifestPath)
+		_, tmpDir, err := vc.packagePythonSourceReload(manifestPath)
 		test.That(t, err, test.ShouldBeNil)
 		t.Cleanup(func() { os.RemoveAll(tmpDir) })
 	})
@@ -89,7 +90,7 @@ func TestPackagePythonSourceReload(t *testing.T) {
 	t.Run("requires dependencies file", func(t *testing.T) {
 		manifestPath := writePythonModule(t)
 		test.That(t, os.Remove(filepath.Join(filepath.Dir(manifestPath), "requirements.txt")), test.ShouldBeNil)
-		_, _, err := vc.packagePythonSourceReload(cCtx, manifestPath)
+		_, _, err := vc.packagePythonSourceReload(manifestPath)
 		test.That(t, err, test.ShouldNotBeNil)
 		test.That(t, err.Error(), test.ShouldContainSubstring, "requirements.txt or pyproject.toml")
 	})
@@ -97,7 +98,7 @@ func TestPackagePythonSourceReload(t *testing.T) {
 	t.Run("requires src/main.py", func(t *testing.T) {
 		manifestPath := writePythonModule(t)
 		test.That(t, os.Remove(filepath.Join(filepath.Dir(manifestPath), "src", "main.py")), test.ShouldBeNil)
-		_, _, err := vc.packagePythonSourceReload(cCtx, manifestPath)
+		_, _, err := vc.packagePythonSourceReload(manifestPath)
 		test.That(t, err, test.ShouldNotBeNil)
 		test.That(t, err.Error(), test.ShouldContainSubstring, "src/main.py")
 	})

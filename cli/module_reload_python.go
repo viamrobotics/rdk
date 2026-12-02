@@ -8,22 +8,17 @@ import (
 
 	"github.com/charmbracelet/huh"
 	"github.com/pkg/errors"
-	"github.com/tidwall/gjson"
-	"github.com/tidwall/pretty"
+		"github.com/tidwall/pretty"
 	"github.com/tidwall/sjson"
 	"github.com/urfave/cli/v3"
 )
-
-//go:embed python_reload/first_run.sh
-var pythonReloadFirstRun []byte
 
 //go:embed python_reload/run.sh
 var pythonReloadRun []byte
 
 const (
-	pythonReloadFirstRunName = "reload_first_run.sh"
-	pythonReloadRunName      = "reload_run.sh"
-	pythonReloadArchiveName  = "python-source.tar.gz"
+	pythonReloadRunName     = "run.sh"
+	pythonReloadArchiveName = "python-source.tar.gz"
 )
 
 // pythonReloadIgnores keep local environments and build output out of the source archive even
@@ -41,10 +36,10 @@ func reloadsFromSource(manifest *ModuleManifest) bool {
 		manifest.Build.ReloadFromSource != nil && *manifest.Build.ReloadFromSource
 }
 
-// packagePythonSourceReload writes a tarball of the module's source, plus scripts that install
-// its dependencies with uv and run src/main.py, to a new temp directory. The caller removes the
-// returned directory when done.
-func (c *viamClient) packagePythonSourceReload(cmd *cli.Command, manifestPath string) (archivePath, tmpDir string, err error) {
+// packagePythonSourceReload writes a tarball of the module's source to a new temp directory, with
+// a run.sh that installs dependencies with uv and runs src/main.py, and a meta.json whose
+// entrypoint is that run.sh. The caller removes the returned directory when done.
+func (c *viamClient) packagePythonSourceReload(manifestPath string) (archivePath, tmpDir string, err error) {
 	moduleDir := filepath.Dir(manifestPath)
 	if !fileExists(filepath.Join(moduleDir, "src", "main.py")) {
 		return "", "", errors.Errorf("reload_from_source requires src/main.py in %s", moduleDir)
@@ -58,28 +53,14 @@ func (c *viamClient) packagePythonSourceReload(cmd *cli.Command, manifestPath st
 	if err != nil {
 		return "", "", err
 	}
-	userFirstRun := gjson.GetBytes(rawManifest, "first_run").String()
 	rawManifest, err = sjson.SetBytes(rawManifest, "entrypoint", pythonReloadRunName)
-	if err != nil {
-		return "", "", err
-	}
-	rawManifest, err = sjson.SetBytes(rawManifest, "first_run", pythonReloadFirstRunName)
 	if err != nil {
 		return "", "", err
 	}
 
 	injected := []injectedFile{
 		{name: defaultManifestFilename, content: rawManifest},
-		{name: pythonReloadFirstRunName, content: pythonReloadFirstRun, mode: 0o755},
 		{name: pythonReloadRunName, content: pythonReloadRun, mode: 0o755},
-	}
-	if userFirstRun != "" {
-		if fileExists(filepath.Join(moduleDir, userFirstRun)) {
-			// reload_first_run.sh runs the module's own first_run script after installing dependencies.
-			injected = append(injected, injectedFile{name: ".user_first_run", content: []byte(userFirstRun)})
-		} else {
-			warningf(cmd.Root().ErrWriter, "first_run script %q declared in meta.json was not found; it will not run", userFirstRun)
-		}
 	}
 
 	tmpDir, err = os.MkdirTemp("", "viam-python-reload-*")
