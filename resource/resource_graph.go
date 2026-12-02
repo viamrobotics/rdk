@@ -229,24 +229,30 @@ func (ix simpleNameIndex) delete(name Name, node *GraphNode) {
 // both count: a local from either wins, otherwise the remote matches from both are merged and the usual
 // ambiguity rule applies, so a composite can't silently mask an equally-valid remote.
 func (ix simpleNameIndex) find(name string, api API) (*GraphNode, error) {
+	node, _, err := ix.findWithRemote(name, api)
+	return node, err
+}
+
+// findWithRemote is find that also returns the remote the node belongs to, or "" for a local node.
+func (ix simpleNameIndex) findWithRemote(name string, api API) (*GraphNode, string, error) {
 	direct := ix.primary.get(name, api)
 	composite := ix.composite.get(name, api)
 	if direct == nil && composite == nil {
-		return nil, &NodeNotFoundError{name, api}
+		return nil, "", &NodeNotFoundError{name, api}
 	}
 	if local := localNode(direct, composite); local != nil {
-		return local, nil
+		return local, "", nil
 	}
 	remotes := mergeRemoteNodes(direct, composite)
 	switch len(remotes) {
 	case 1:
-		for _, result := range remotes {
-			return result, nil
+		for remote, result := range remotes {
+			return result, remote, nil
 		}
 	case 0:
-		return nil, &NodeNotFoundError{name, api}
+		return nil, "", &NodeNotFoundError{name, api}
 	}
-	return nil, &MultipleMatchingRemoteNodesError{
+	return nil, "", &MultipleMatchingRemoteNodesError{
 		Name:    name,
 		API:     api,
 		Remotes: slices.Collect(maps.Keys(remotes)),
@@ -591,6 +597,16 @@ func (g *Graph) NodeBySimpleNameAndAPI(name string, api API) (*GraphNode, error)
 		return nil, &NodeNotFoundError{Name: name, API: api}
 	}
 	return node, nil
+}
+
+// RemoteBySimpleNameAndAPI resolves a simple name and API exactly as [Graph.NodeBySimpleNameAndAPI]
+// does and returns the remote the resolved node belongs to, e.g. "remote1" or, for a resource of a
+// nested remote, "remote1:remote2". It returns "" for a local node.
+func (g *Graph) RemoteBySimpleNameAndAPI(name string, api API) (string, error) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	_, remote, err := g.nodes.simpleNames.findWithRemote(name, api)
+	return remote, err
 }
 
 // ReindexComposite refreshes a node's composite index entries to match its model's current API set. Reads

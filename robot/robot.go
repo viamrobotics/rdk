@@ -206,6 +206,10 @@ type LocalRobot interface {
 	// name collisions.
 	FindBySimpleNameAndAPI(string, resource.API) (resource.Resource, error)
 
+	// RemoteBySimpleNameAndAPI resolves a resource exactly as FindBySimpleNameAndAPI does and returns
+	// the name of the configured remote whose connection serves it, or "" for a local resource.
+	RemoteBySimpleNameAndAPI(string, resource.API) (string, error)
+
 	// WriteTraceMessages writes trace spans to any configured exporters.
 	WriteTraceMessages(context.Context, []*otlpv1.ResourceSpans) error
 
