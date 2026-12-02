@@ -12,6 +12,10 @@ const (
 	// emailClaim is the auth metadata claim carrying the caller's e-mail. It is used only
 	// for human-readable logging, never for authorization (e-mails are PII and mutable).
 	emailClaim = "email"
+
+	// authTypeAPIKeyID and authTypeAppUserID match the user_permissions user types.
+	authTypeAPIKeyID  = "api-key-id"
+	authTypeAppUserID = "app-user-id"
 )
 
 // Identity is the authorization-relevant identity of a connected client.
@@ -40,9 +44,9 @@ func (id Identity) AuthType() string {
 	case !id.Authenticated():
 		return "unauthenticated"
 	case id.AppUserID != "":
-		return "app-user-id"
+		return authTypeAppUserID
 	default:
-		return "api-key-id"
+		return authTypeAPIKeyID
 	}
 }
 

@@ -51,9 +51,10 @@ type peerState struct {
 	streamState *state.StreamState
 	senders     []*webrtc.RTPSender
 
-	// authIdentity is the identity of the user that added the stream, used to remove
-	// streams whose users lose AddStream permissions on a user_permissions change.
-	authIdentity rdkgrpc.Identity
+	// authCaller is the caller that added the stream, including any labeled proxy
+	// callers, used to remove streams whose callers lose AddStream permissions on a
+	// user_permissions change.
+	authCaller rdkgrpc.Caller
 }
 
 // Server implements the gRPC video streaming service.
@@ -112,14 +113,14 @@ func NewServer(
 // RemoveUnauthorizedStreams removes all video subscriptions whose subscribing user is
 // not allowed (per the given callback) to add a stream of that name, detaching the
 // video tracks from the subscriber's peer connection.
-func (server *Server) RemoveUnauthorizedStreams(allowed func(id rdkgrpc.Identity, name string) bool) {
+func (server *Server) RemoveUnauthorizedStreams(allowed func(caller rdkgrpc.Caller, name string) bool) {
 	server.mu.Lock()
 	defer server.mu.Unlock()
 	for pc, nameToPeerState := range server.activePeerStreams {
 		// Deleting the current key while ranging over a map is safe in Go: deleted
 		// entries are simply not produced by the remaining iterations.
 		for name, ps := range nameToPeerState {
-			if allowed(ps.authIdentity, name) {
+			if allowed(ps.authCaller, name) {
 				continue
 			}
 			server.logger.Warnw("removing active video stream after user_permissions change",
@@ -252,7 +253,13 @@ func (server *Server) AddStream(ctx context.Context, req *streampb.AddStreamRequ
 	ps, ok := nameToPeerState[req.Name]
 	// if the active peer stream doesn't have a peerState, add one containing the stream in question
 	if !ok {
-		ps = &peerState{streamState: streamStateToAdd, authIdentity: rdkgrpc.IdentityFromContext(ctx)}
+		// An invalid caller was already handled when AddStream was authorized; it stays
+		// marked invalid and fails any later re-evaluation.
+		authCaller, err := rdkgrpc.CallerFromContext(ctx)
+		if err != nil {
+			server.logger.Debugw("invalid proxy caller metadata on AddStream", "name", req.Name, "error", err)
+		}
+		ps = &peerState{streamState: streamStateToAdd, authCaller: authCaller}
 		nameToPeerState[req.Name] = ps
 	}
 
