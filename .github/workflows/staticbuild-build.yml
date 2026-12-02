@@ -214,11 +214,14 @@ jobs:
         # Fork PRs only reach pull_request_target runs behind the 'safe to test' label (see pullrequest-trusted.yml).
         allow-unsafe-pr-checkout: true
 
+    # No Go caching in this job. The go-cache action uses actions/cache@v6, which
+    # fails on the image's old node (see "override nodejs"), and setup-go's
+    # built-in cache would spend repository cache quota on entries no other job
+    # can restore.
     - uses: actions/setup-go@v5
       with:
         go-version-file: go.mod
         cache: false
-    - uses: viamrobotics/rdk/.github/actions/go-cache@main
 
     - name: Clean and Fix Permissions
       run: |
