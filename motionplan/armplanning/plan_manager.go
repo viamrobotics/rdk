@@ -211,7 +211,7 @@ func (pm *planManager) planToDirectJoints(
 }
 
 // planSingleGoal plans from start to goalInWorld. framedGoal is the request's goal in the frames the
-// caller gave; those frames decide which joints may move.
+// caller gave; it is used to determine the kinematics chain.
 func (pm *planManager) planSingleGoal(
 	ctx context.Context,
 	start *referenceframe.LinearInputs,
