@@ -8,8 +8,8 @@ on:
         required: false
 
 env:
-  # Empty without the secret; Go treats an empty GOPROXY as unset and uses its default proxy.
-  GOPROXY: ${{ secrets.ARTIFACTORY_GOLANG_KEY && format('https://{0}:{1}@viam.jfrog.io/artifactory/api/go/golang', vars.ARTIFACTORY_GOLANG_USER, secrets.ARTIFACTORY_GOLANG_KEY) || '' }}
+  # Empty unless both the user and key are set; Go treats an empty GOPROXY as unset and uses its default proxy.
+  GOPROXY: ${{ vars.ARTIFACTORY_GOLANG_USER && secrets.ARTIFACTORY_GOLANG_KEY && format('https://{0}:{1}@viam.jfrog.io/artifactory/api/go/golang', vars.ARTIFACTORY_GOLANG_USER, secrets.ARTIFACTORY_GOLANG_KEY) || '' }}
 
 jobs:
   license_finder:
@@ -38,11 +38,13 @@ jobs:
       with:
         cache_key_prefix: "mise-v1-licensefinder"
 
-    # The license checker needs to fetch all our go dependencies. This action
-    # lets us pull them from cache in most cases.
+    # The license checker needs to fetch all our go dependencies. The go-cache
+    # action lets us pull them from cache in most cases.
     - uses: actions/setup-go@v7
       with:
         go-version-file: go.mod
+        cache: false
+    - uses: viamrobotics/rdk/.github/actions/go-cache@main
 
 
     - name: Run license finder

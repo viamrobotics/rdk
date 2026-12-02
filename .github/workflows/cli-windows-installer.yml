@@ -20,8 +20,8 @@ on:
         required: false
 
 env:
-  # Empty without the secret; Go treats an empty GOPROXY as unset and uses its default proxy.
-  GOPROXY: ${{ secrets.ARTIFACTORY_GOLANG_KEY && format('https://{0}:{1}@viam.jfrog.io/artifactory/api/go/golang', vars.ARTIFACTORY_GOLANG_USER, secrets.ARTIFACTORY_GOLANG_KEY) || '' }}
+  # Empty unless both the user and key are set; Go treats an empty GOPROXY as unset and uses its default proxy.
+  GOPROXY: ${{ vars.ARTIFACTORY_GOLANG_USER && secrets.ARTIFACTORY_GOLANG_KEY && format('https://{0}:{1}@viam.jfrog.io/artifactory/api/go/golang', vars.ARTIFACTORY_GOLANG_USER, secrets.ARTIFACTORY_GOLANG_KEY) || '' }}
 
 jobs:
   build:
@@ -71,6 +71,9 @@ jobs:
         if: steps.download_binary.outcome != 'success'
         with:
           go-version-file: go.mod
+          cache: false
+      - uses: viamrobotics/rdk/.github/actions/go-cache@main
+        if: steps.download_binary.outcome != 'success'
 
       - name: Build viam.exe (fallback when no artifact)
         if: steps.download_binary.outcome != 'success'
