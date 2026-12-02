@@ -526,7 +526,7 @@ func planRequestWithStore(t *testing.T, req motion.MoveReq, transforms ...*commo
 	ms, teardown := setupMotionServiceFromConfig(t, "../data/moving_arm.json")
 	defer teardown()
 	ms.(*builtIn).worldStateStores = []worldstatestore.Service{newStore(t, transforms...)}
-	_, err := ms.(*builtIn).plan(context.Background(), req, logging.NewTestLogger(t))
+	_, _, err := ms.(*builtIn).plan(context.Background(), req, logging.NewTestLogger(t))
 	return err
 }
 
@@ -670,7 +670,7 @@ func TestMoveWithConfiguredWorldStateStore(t *testing.T) {
 			referenceframe.World, spatialmath.NewPoseFromPoint(r3.Vector{X: -600, Y: -400, Z: 460}),
 		),
 	}
-	_, err = ms.(*builtIn).plan(ctx, moveReq, logging.NewTestLogger(t))
+	_, _, err = ms.(*builtIn).plan(ctx, moveReq, logging.NewTestLogger(t))
 	test.That(t, err, test.ShouldBeNil)
 
 	// Adding a slab between the arm and its goal through the store's DoCommand makes the same move
@@ -688,7 +688,7 @@ func TestMoveWithConfiguredWorldStateStore(t *testing.T) {
 		},
 	}})
 	test.That(t, err, test.ShouldBeNil)
-	_, err = ms.(*builtIn).plan(ctx, moveReq, logging.NewTestLogger(t))
+	_, _, err = ms.(*builtIn).plan(ctx, moveReq, logging.NewTestLogger(t))
 	test.That(t, err, test.ShouldNotBeNil)
 }
 
@@ -744,6 +744,6 @@ func TestMoveWithStoreConfiguredTransforms(t *testing.T) {
 			referenceframe.World, spatialmath.NewPoseFromPoint(r3.Vector{X: -600, Y: -400, Z: 460}),
 		),
 	}
-	_, err = ms.(*builtIn).plan(context.Background(), moveReq, logging.NewTestLogger(t))
+	_, _, err = ms.(*builtIn).plan(context.Background(), moveReq, logging.NewTestLogger(t))
 	test.That(t, err, test.ShouldNotBeNil)
 }
