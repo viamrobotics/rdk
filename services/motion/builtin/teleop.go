@@ -289,11 +289,21 @@ func (tp *teleopPipeline) executeTeleop(ctx context.Context, ms *builtIn, traj m
 		return nil
 	}
 
+	// Only command the components registered with this pipeline. The trajectory also holds every
+	// other component in the frame system at its pipeline-start inputs (planning context); sending
+	// those would drive unrelated arms back to that snapshot on every cycle.
+	tp.componentsMu.RLock()
+	registered := make(map[string]bool, len(tp.components))
+	for name := range tp.components {
+		registered[name] = true
+	}
+	tp.componentsMu.RUnlock()
+
 	// Group inputs per component across all trajectory steps (skip step 0 = start position).
 	perComponent := make(map[string][][]referenceframe.Input)
 	for i := 1; i < len(traj); i++ {
 		for name, inputs := range traj[i] {
-			if len(inputs) == 0 {
+			if len(inputs) == 0 || !registered[name] {
 				continue
 			}
 			perComponent[name] = append(perComponent[name], inputs)
