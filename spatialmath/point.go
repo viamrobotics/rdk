@@ -156,9 +156,10 @@ func pointVsBoxCollision(pt r3.Vector, b *box, collisionBufferMM float64) (bool,
 // the penetration depth of the point within the box.  If the returned float is positive it represents the separation distance between the
 // point and the box, which are not in collision.
 func pointVsBoxDistance(pt r3.Vector, b *box) float64 {
-	distance := b.closestPoint(pt).Sub(pt).Norm()
-	if distance > 0 {
-		return distance
+	// Test inside/outside in the box's local frame, where it is exact. Rebuilding the closest point in world
+	// coordinates leaves round-off of ~1e-15 for rotated boxes, which made inside points look outside.
+	if dSq := b.pointDistanceSq(pt); dSq > 0 {
+		return math.Sqrt(dSq)
 	}
 	return -b.pointPenetrationDepth(pt)
 }
