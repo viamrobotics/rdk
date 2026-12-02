@@ -142,7 +142,7 @@ type PlanSegmentContext struct {
 }
 
 // NewPlanSegmentContext returns a new PlanSegmentContext for moving from start to goal. Goals may
-// be in any frame; each is located in world at start, so a goal in a frame that moves with the
+// be in any frame; we determine goal in world at start, so a goal in a frame that moves with the
 // plan, like `PoseInFrame("gripper", {X: 100})`, is not a moving target.
 func NewPlanSegmentContext(ctx context.Context, pc *PlanContext, start *referenceframe.LinearInputs,
 	goal referenceframe.FrameSystemPoses,
@@ -157,7 +157,7 @@ func NewPlanSegmentContext(ctx context.Context, pc *PlanContext, start *referenc
 // newPlanSegmentContext plans toward goalInWorld. goal is the same goal in the frames the caller
 // gave; those frames decide which joints may move.
 func newPlanSegmentContext(ctx context.Context, pc *PlanContext, start *referenceframe.LinearInputs,
-	goal, goalInWorld referenceframe.FrameSystemPoses,
+	framedGoal, goalInWorld referenceframe.FrameSystemPoses,
 ) (*PlanSegmentContext, error) {
 	_, span := trace.StartSpan(ctx, "NewPlanSegmentContext")
 	defer span.End()
@@ -173,7 +173,7 @@ func newPlanSegmentContext(ctx context.Context, pc *PlanContext, start *referenc
 		return nil, err
 	}
 
-	psc.motionChains, err = motionChainsFromPlanState(pc.fs, goal)
+	psc.motionChains, err = motionChainsFromPlanState(pc.fs, framedGoal)
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +191,7 @@ func newPlanSegmentContext(ctx context.Context, pc *PlanContext, start *referenc
 		pc.planOpts.CollisionBufferMM,
 		pc.request.Constraints,
 		psc.startPoses,
-		goal,
+		framedGoal,
 		pc.fs,
 		movingRobotGeometries, staticRobotGeometries,
 		movingFrameNames,
