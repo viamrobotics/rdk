@@ -383,6 +383,8 @@ func PlanMotion(ctx context.Context, parentLogger logging.Logger, request *PlanR
 		return nil, meta, errors.New("must populate start state configuration")
 	}
 
+	// Replace the frames with degrees of freedom with a static frame/geometry calculated at its current inputs.
+	// This removes the DoF from the frame system/linear inputs.
 	planRequest, frozen, err := frozenRequest(request)
 	if err != nil {
 		return nil, meta, err
@@ -406,6 +408,8 @@ func PlanMotion(ctx context.Context, parentLogger logging.Logger, request *PlanR
 
 	meta.GoalsProcessed = goalsProcessed
 
+	// Because we replaced the frozen frame with one that has no DoF, that frame is not included in the output trajectory.
+	// It's convenient for callers to continue to see the frozen frame in the output, hence we add it back in to each entry we return.
 	t, err := motionplan.NewSimplePlanFromTrajectory(withFrozenInputs(trajAsInps, frozen), request.FrameSystem)
 	if err != nil {
 		return nil, meta, err
