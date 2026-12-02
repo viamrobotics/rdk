@@ -216,8 +216,8 @@ func (c *Config) shouldWritePlan(start time.Time, err error) bool {
 	return false
 }
 
-// Validate here adds a dependency on the internal framesystem service, and on the world state
-// store services that are named.
+// Validate here adds a dependency on the internal framesystem service, and optional dependencies
+// on the world state store services that are named.
 func (c *Config) Validate(path string) ([]string, []string, error) {
 	if c.LogPlannerErrors && c.PlanFilePath == "" {
 		return nil, nil, fmt.Errorf("need a plan_file_path if you sent log_planner_errors to %v", c.LogPlannerErrors)
@@ -240,7 +240,10 @@ func (c *Config) Validate(path string) ([]string, []string, error) {
 		return nil, nil, fmt.Errorf("max_cable_twist_degs must be positive (0 selects the default), got %v", c.MaxCableTwistDegs)
 	}
 
-	deps := []string{framesystem.InternalServiceName.String()}
+	// The stores are optional dependencies, so the motion service starts without a store that is
+	// not there and is reconfigured when it appears. Until then it refuses moves, and says which
+	// store is missing, where as a required dependency the whole service would be unavailable.
+	var stores []string
 	for idx, name := range c.WorldStateStores {
 		if name == "" {
 			return nil, nil, fmt.Errorf("world_state_stores[%d] is empty", idx)
@@ -248,9 +251,9 @@ func (c *Config) Validate(path string) ([]string, []string, error) {
 		if slices.Contains(c.WorldStateStores[:idx], name) {
 			return nil, nil, fmt.Errorf("world_state_stores names %q more than once", name)
 		}
-		deps = append(deps, worldstatestore.Named(name).String())
+		stores = append(stores, worldstatestore.Named(name).String())
 	}
-	return deps, nil, nil
+	return []string{framesystem.InternalServiceName.String()}, stores, nil
 }
 
 type builtIn struct {
@@ -261,10 +264,13 @@ type builtIn struct {
 	movementSensors map[string]movementsensor.MovementSensor
 	slamServices    map[string]slam.Service
 	visionServices  map[string]vision.Service
-	// worldStateStores are the configured world state stores, in the order the config lists them.
-	worldStateStores []worldstatestore.Service
-	components       map[string]resource.Resource
-	logger           logging.Logger
+	// worldStateStores are the configured world state stores that are available, in the order the
+	// config lists them. missingWorldStateStores names the ones that are not. A move is refused
+	// while any is missing.
+	worldStateStores        []worldstatestore.Service
+	missingWorldStateStores []string
+	components              map[string]resource.Resource
+	logger                  logging.Logger
 
 	// Teleop pipeline. Protected by teleopMu (separate from mu to simplify lock ordering).
 	teleopMu       sync.RWMutex
@@ -344,16 +350,24 @@ func (ms *builtIn) BuiltInReconfigure(
 	ms.components = components
 
 	worldStateStores := make([]worldstatestore.Service, 0, len(config.WorldStateStores))
+	var available, missing []string
 	for _, name := range config.WorldStateStores {
 		store, ok := worldStateStoresByName[name]
 		if !ok {
-			return fmt.Errorf("world state store %q, named in world_state_stores, not found in dependencies", name)
+			missing = append(missing, name)
+			continue
 		}
+		available = append(available, name)
 		worldStateStores = append(worldStateStores, store)
 	}
 	ms.worldStateStores = worldStateStores
-	if len(worldStateStores) > 0 {
-		ms.logger.CInfow(ctx, "Moves will plan around the world state stores", "stores", config.WorldStateStores)
+	ms.missingWorldStateStores = missing
+	if len(available) > 0 {
+		ms.logger.CInfow(ctx, "Moves will plan around the world state stores", "stores", available)
+	}
+	if len(missing) > 0 {
+		ms.logger.CWarnw(ctx, "Some configured world state stores are not available. Moves will be refused until they are.",
+			"missing", missing)
 	}
 
 	return nil
@@ -606,7 +620,10 @@ func (ms *builtIn) plan(
 	if err != nil {
 		return nil, nil, err
 	}
-	req.WorldState = ms.withStoreWorldState(ctx, req.WorldState, frameSys)
+	req.WorldState, err = ms.withStoreWorldState(ctx, req.WorldState, frameSys)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	// build maps of relevant components and inputs from initial inputs
 	fsInputs, err := ms.fsService.CurrentInputs(ctx)

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
+	"time"
 
 	commonpb "go.viam.com/api/common/v1"
 	"google.golang.org/protobuf/proto"
@@ -28,8 +30,11 @@ import (
 // part of the robot rather than as an obstacle, and with stored geometry in that role it failed
 // to find paths that it finds when the same geometry is an obstacle.
 //
-// A problem with a store never fails a `Move`. Whatever cannot be used is logged and skipped,
-// because planning with the obstacles that could be read is better than refusing to move.
+// A `Move` is refused if it cannot be planned around everything the configured stores hold: a
+// store is unavailable or cannot be read, or one of its obstacles cannot be placed. Naming a
+// store in the config is a statement that its obstacles matter, and a move planned as though
+// they were not there could drive the arm through one. What costs no obstacle, such as a frame
+// whose name is already taken, is logged and skipped.
 //
 // A builtin store in this process is read directly, as one snapshot. Any other store is read
 // through the world state store API, one transform at a time.
@@ -42,6 +47,10 @@ import (
 // the transform's pose. The frame with the transform's own name sits on top of that one, and is
 // what things are parented to. The frames made here for stored transforms are paired the same way.
 const originSuffix = "_origin"
+
+// storeReadTimeout bounds reading one store through the world state store API. It is a variable
+// so that tests can shorten it.
+var storeReadTimeout = 5 * time.Second
 
 // storeLink is one transform read from a world state store.
 type storeLink struct {
@@ -56,18 +65,29 @@ type storeLink struct {
 // are added to `frameSys`, which is the move's own, built from the robot and the request.
 // Obstacles are returned in a world state that also has the request's. The request's world state
 // is never modified, and is returned as it came if the stores add no obstacles.
+//
+// It returns an error, which refuses the move, if any obstacle the stores hold would be left out.
 func (ms *builtIn) withStoreWorldState(
 	ctx context.Context, request *referenceframe.WorldState, frameSys *referenceframe.FrameSystem,
-) *referenceframe.WorldState {
+) (*referenceframe.WorldState, error) {
+	if len(ms.missingWorldStateStores) > 0 {
+		return nil, fmt.Errorf("refusing to plan without the obstacles of world state stores that are configured but not available: %s",
+			strings.Join(ms.missingWorldStateStores, ", "))
+	}
 	if len(ms.worldStateStores) == 0 {
-		return request
+		return request, nil
 	}
 
 	// Every store is read before anything is placed, so that a transform can be parented to one
 	// from a store that is listed after its own.
 	var links []storeLink
 	for _, store := range ms.worldStateStores {
-		links = append(links, ms.readStore(ctx, store)...)
+		storeLinks, err := ms.readStore(ctx, store)
+		if err != nil {
+			return nil, fmt.Errorf("refusing to plan without the obstacles of world state store %q, which could not be read: %w",
+				store.Name().Name, err)
+		}
+		links = append(links, storeLinks...)
 	}
 	numFrames := ms.addStoreFrames(ctx, links, frameSys)
 
@@ -84,9 +104,8 @@ func (ms *builtIn) withStoreWorldState(
 			continue
 		}
 		if frameSys.Frame(link.Parent()) == nil {
-			ms.logger.CWarnw(ctx, "Skipping a world state store obstacle whose parent frame does not exist",
-				"store", entry.store, "obstacle", link.Name(), "parent", link.Parent())
-			continue
+			return nil, fmt.Errorf("refusing to plan without obstacle %q of world state store %q, whose parent frame %q does not exist",
+				link.Name(), entry.store, link.Parent())
 		}
 
 		// The transform's pose is baked into the geometry. The planner later moves it from the
@@ -103,16 +122,14 @@ func (ms *builtIn) withStoreWorldState(
 	numObstacles := len(obstacles) - len(request.Obstacles())
 	ms.logger.CDebugw(ctx, "Read the world state stores for a move", "numObstacles", numObstacles, "numFrames", numFrames)
 	if numObstacles == 0 {
-		return request
+		return request, nil
 	}
 
 	merged, err := referenceframe.NewWorldState(obstacles, request.Transforms())
 	if err != nil {
-		// The labels were made unique above, so this is not expected.
-		ms.logger.CWarnw(ctx, "Failed to add the world state stores' obstacles. Planning without them.", "err", err)
-		return request
+		return nil, fmt.Errorf("refusing to plan without the obstacles of the world state stores, which could not be added: %w", err)
 	}
-	return merged
+	return merged, nil
 }
 
 // addStoreFrames adds a frame to the frame system for each stored transform that needs one, and
@@ -180,6 +197,7 @@ func (ms *builtIn) addStoreFrames(ctx context.Context, links []storeLink, frameS
 		pending = remaining
 	}
 	for _, entry := range pending {
+		// An obstacle parented to this transform has no frame to be in, and that refuses the move.
 		ms.logger.CWarnw(ctx, "Not making a frame for a world state store transform whose parent frame does not exist",
 			"store", entry.store, "transform", entry.link.Name(), "parent", entry.link.Parent())
 	}
@@ -194,18 +212,20 @@ type transformSnapshotter interface {
 }
 
 // readStore returns the transforms of one store as links. The link of a transform that is marked
-// visual only has no geometry.
-func (ms *builtIn) readStore(ctx context.Context, store worldstatestore.Service) []storeLink {
+// visual only has no geometry. Any transform that cannot be read or converted is an error: it
+// might be an obstacle.
+func (ms *builtIn) readStore(ctx context.Context, store worldstatestore.Service) ([]storeLink, error) {
 	storeName := store.Name().Name
-	transforms := ms.storeTransforms(ctx, store)
+	transforms, err := storeTransforms(ctx, store)
+	if err != nil {
+		return nil, err
+	}
 
 	ret := make([]storeLink, 0, len(transforms))
 	for _, transform := range transforms {
 		link, err := referenceframe.LinkInFrameFromTransformProtobuf(withGeometryCenter(transform))
 		if err != nil {
-			ms.logger.CWarnw(ctx, "Skipping a malformed transform from a world state store",
-				"store", storeName, "uuid", fmt.Sprintf("%q", transform.GetUuid()), "err", err)
-			continue
+			return nil, fmt.Errorf("transform %q is malformed: %w", transform.GetUuid(), err)
 		}
 		visualOnly := ms.isVisualOnly(ctx, storeName, transform)
 		if visualOnly {
@@ -213,41 +233,40 @@ func (ms *builtIn) readStore(ctx context.Context, store worldstatestore.Service)
 		}
 		ret = append(ret, storeLink{store: storeName, link: link, visualOnly: visualOnly})
 	}
-	return ret
+	return ret, nil
 }
 
-// storeTransforms returns what one store holds. The transforms may be the store's own, so they
-// are read and never modified.
-func (ms *builtIn) storeTransforms(ctx context.Context, store worldstatestore.Service) []*commonpb.Transform {
+// storeTransforms returns everything one store holds, or an error if any of it could not be
+// read. The transforms may be the store's own, so they are read and never modified.
+func storeTransforms(ctx context.Context, store worldstatestore.Service) ([]*commonpb.Transform, error) {
 	// A store in this process that offers a snapshot is read in one step: no copies, and no
 	// chance of seeing half of a change. That is the builtin store.
 	if snapshotter, ok := store.(transformSnapshotter); ok {
-		return snapshotter.Snapshot()
+		return snapshotter.Snapshot(), nil
 	}
 
 	// Any other store, such as one in a module or on a remote, only has the world state store
-	// API, where every call is a round trip and the transforms can change between calls.
-	storeName := store.Name().Name
+	// API, where every call is a round trip and the transforms can change between calls. The
+	// whole read is bounded, so that a store which does not answer fails the move promptly.
+	ctx, cancel := context.WithTimeout(ctx, storeReadTimeout)
+	defer cancel()
 	uuids, err := store.ListUUIDs(ctx, nil)
 	if err != nil {
-		ms.logger.CWarnw(ctx, "Failed to list a world state store's transforms. Planning without it.",
-			"store", storeName, "err", err)
-		return nil
+		return nil, fmt.Errorf("listing its transforms: %w", err)
 	}
 
 	ret := make([]*commonpb.Transform, 0, len(uuids))
 	for _, uuid := range uuids {
 		transform, err := store.GetTransform(ctx, uuid, nil)
 		if err != nil {
-			ms.logger.CWarnw(ctx, "Failed to get a transform from a world state store. Skipping it.",
-				"store", storeName, "uuid", fmt.Sprintf("%q", uuid), "err", err)
-			continue
+			return nil, fmt.Errorf("getting transform %q, after %d of %d: %w", uuid, len(ret), len(uuids), err)
 		}
-		if transform != nil {
-			ret = append(ret, transform)
+		if transform == nil {
+			return nil, fmt.Errorf("getting transform %q: the store listed it but returned nothing", uuid)
 		}
+		ret = append(ret, transform)
 	}
-	return ret
+	return ret, nil
 }
 
 // isVisualOnly reports whether a transform's metadata marks it as not to be planned around. Only
