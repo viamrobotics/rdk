@@ -210,12 +210,12 @@ func (pm *planManager) planToDirectJoints(
 	return finalSteps.steps[1:], nil
 }
 
-// planSingleGoal plans from start to goalInWorld. goal is the request's goal in the frames the
+// planSingleGoal plans from start to goalInWorld. framedGoal is the request's goal in the frames the
 // caller gave; those frames decide which joints may move.
 func (pm *planManager) planSingleGoal(
 	ctx context.Context,
 	start *referenceframe.LinearInputs,
-	goal, goalInWorld referenceframe.FrameSystemPoses,
+	framedGoal, goalInWorld referenceframe.FrameSystemPoses,
 	cbirrtAllowed bool,
 ) ([]*referenceframe.LinearInputs, error) {
 	ctx, span := trace.StartSpan(ctx, "planSingleGoal")
@@ -223,7 +223,7 @@ func (pm *planManager) planSingleGoal(
 	pm.logger.Debug("start configuration", logging.FloatArrayFormat{"", start.GetLinearizedInputs()})
 	pm.logger.Debug("going to", goalInWorld)
 
-	psc, err := newPlanSegmentContext(ctx, pm.pc, start, goal, goalInWorld)
+	psc, err := newPlanSegmentContext(ctx, pm.pc, start, framedGoal, goalInWorld)
 	if err != nil {
 		return nil, err
 	}
@@ -380,9 +380,6 @@ func (pm *planManager) generateWaypoints(
 	_, span := trace.StartSpan(ctx, "generateWaypoints")
 	defer span.End()
 
-	// A goal in a frame is ambiguous: it may be observed in that frame, or parented to it and move
-	// with it. We take observed, located in world at startCfg, so that "move the gripper 10cm
-	// forward" names a fixed target rather than one that recedes as the gripper moves.
 	goal, err := translateGoalsToWorldPosition(pm.request.FrameSystem, startCfg, goal)
 	if err != nil {
 		return nil, false, err
