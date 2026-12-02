@@ -68,10 +68,6 @@ func (pm *planManager) planMultiWaypoint(ctx context.Context) ([]*referenceframe
 	}
 
 	linearTraj := []*referenceframe.LinearInputs{pm.request.StartState.LinearConfiguration()}
-	start, err := pm.request.StartState.ComputePoses(ctx, pm.request.FrameSystem)
-	if err != nil {
-		return nil, 0, err
-	}
 
 	pm.pc.planMeta.SubgoalsPerGoal = make([]int, len(pm.request.Goals))
 	for i, g := range pm.request.Goals {
@@ -100,7 +96,7 @@ func (pm *planManager) planMultiWaypoint(ctx context.Context) ([]*referenceframe
 			}
 			linearTraj = append(linearTraj, newTraj...)
 		} else {
-			subGoals, cbirrtAllowed, err := pm.generateWaypoints(ctx, start, to)
+			subGoals, cbirrtAllowed, err := pm.generateWaypoints(ctx, linearTraj[len(linearTraj)-1], to)
 			if err != nil {
 				return linearTraj, i, err
 			}
@@ -108,8 +104,7 @@ func (pm *planManager) planMultiWaypoint(ctx context.Context) ([]*referenceframe
 
 			if len(subGoals) > 1 {
 				pm.logger.Debugf("\t generateWaypoint turned into %d subGoals cbirrtAllowed: %v", len(subGoals), cbirrtAllowed)
-				pm.logger.Debugf("\t start: %v\n", start)
-				pm.logger.Debugf("\t to   : %v\n", to)
+				pm.logger.Debugf("\t to: %v\n", to)
 				for _, sg := range subGoals {
 					pm.logger.Debugf("\t\t sg: %v", sg)
 				}
@@ -117,7 +112,7 @@ func (pm *planManager) planMultiWaypoint(ctx context.Context) ([]*referenceframe
 
 			for subGoalIdx, sg := range subGoals {
 				singleGoalStart := time.Now()
-				newTraj, err := pm.planSingleGoal(ctx, linearTraj[len(linearTraj)-1], sg, cbirrtAllowed)
+				newTraj, err := pm.planSingleGoal(ctx, linearTraj[len(linearTraj)-1], to, sg, cbirrtAllowed)
 				if err != nil {
 					pm.logger.Infof("\t subgoal %d failed after %v with: %v", subGoalIdx, time.Since(singleGoalStart), err)
 					return linearTraj, i, err
@@ -126,7 +121,6 @@ func (pm *planManager) planMultiWaypoint(ctx context.Context) ([]*referenceframe
 				linearTraj = append(linearTraj, newTraj...)
 			}
 		}
-		start = to
 	}
 
 	return linearTraj, len(pm.request.Goals), nil
@@ -216,24 +210,26 @@ func (pm *planManager) planToDirectJoints(
 	return finalSteps.steps[1:], nil
 }
 
+// planSingleGoal plans from start to goalInWorld. goal is the request's goal in the frames the
+// caller gave; those frames decide which joints may move.
 func (pm *planManager) planSingleGoal(
 	ctx context.Context,
 	start *referenceframe.LinearInputs,
-	goal referenceframe.FrameSystemPoses,
+	goal, goalInWorld referenceframe.FrameSystemPoses,
 	cbirrtAllowed bool,
 ) ([]*referenceframe.LinearInputs, error) {
 	ctx, span := trace.StartSpan(ctx, "planSingleGoal")
 	defer span.End()
 	pm.logger.Debug("start configuration", logging.FloatArrayFormat{"", start.GetLinearizedInputs()})
-	pm.logger.Debug("going to", goal)
+	pm.logger.Debug("going to", goalInWorld)
 
-	psc, err := NewPlanSegmentContext(ctx, pm.pc, start, goal)
+	psc, err := newPlanSegmentContext(ctx, pm.pc, start, goal, goalInWorld)
 	if err != nil {
 		return nil, err
 	}
 	psc.rejectedSolutions = pm.rejectedSolutions
 
-	for x := range goal {
+	for x := range goalInWorld {
 		pm.logger.Debugf("start (%s) from %v", x, psc.startPoses[x])
 	}
 
@@ -376,14 +372,28 @@ func (pm *planManager) planSingleGoal(
 	return steps, nil
 }
 
-// generateWaypoints will return the list of atomic waypoints that correspond to a specific goal in a plan request.
-// bool is if cbirrt is allowed
-func (pm *planManager) generateWaypoints(ctx context.Context, start, goal referenceframe.FrameSystemPoses,
+// generateWaypoints returns the waypoints, in world, from the poses at startCfg to goal. bool is if
+// cbirrt is allowed.
+func (pm *planManager) generateWaypoints(
+	ctx context.Context, startCfg *referenceframe.LinearInputs, goal referenceframe.FrameSystemPoses,
 ) ([]referenceframe.FrameSystemPoses, bool, error) {
 	_, span := trace.StartSpan(ctx, "generateWaypoints")
 	defer span.End()
+
+	// A goal in a frame is ambiguous: it may be observed in that frame, or parented to it and move
+	// with it. We take observed, located in world at startCfg, so that "move the gripper 10cm
+	// forward" names a fixed target rather than one that recedes as the gripper moves.
+	goal, err := translateGoalsToWorldPosition(pm.request.FrameSystem, startCfg, goal)
+	if err != nil {
+		return nil, false, err
+	}
 	if len(pm.request.Constraints.LinearConstraint) == 0 {
 		return []referenceframe.FrameSystemPoses{goal}, true, nil
+	}
+
+	start, err := startCfg.ComputePoses(pm.request.FrameSystem)
+	if err != nil {
+		return nil, false, err
 	}
 
 	tighestConstraint := 10.0
@@ -419,9 +429,6 @@ func (pm *planManager) generateWaypoints(ctx context.Context, start, goal refere
 		to := referenceframe.FrameSystemPoses{}
 
 		for frameName, pif := range goal {
-			if start[frameName].Parent() != pif.Parent() {
-				return nil, false, fmt.Errorf("frame mismatch %v %v", start[frameName].Parent(), pif.Parent())
-			}
 			toPose := spatialmath.Interpolate(start[frameName].Pose(), pif.Pose(), by)
 
 			// Dan: We copy the PoseCloud over to each intermediate (and final goal) waypoint. We do
