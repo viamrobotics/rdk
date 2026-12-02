@@ -201,25 +201,27 @@ func tryParseCapsuleFromCollisions(collisions []collision) (spatialmath.Geometry
 	// Check sphere positions: they should be at ±(cylLength/2) along the cylinder's Z-axis
 	// relative to the cylinder's origin
 	expectedOffset := cylLength / 2
-	cylPt := cylOrigin.Point()
-	s1Pt := sphere1Origin.Point()
-	s2Pt := sphere2Origin.Point()
 
-	// Calculate offsets from cylinder center
-	s1Offset := s1Pt.Sub(cylPt)
-	s2Offset := s2Pt.Sub(cylPt)
+	// Express the sphere offsets in the cylinder's frame, so that capsules whose axis is not the link's Z axis
+	// are recognized too.
+	s1Offset := spatialmath.PoseBetween(cylOrigin, sphere1Origin).Point()
+	s2Offset := spatialmath.PoseBetween(cylOrigin, sphere2Origin).Point()
+
+	// URDF origins are written with %f (micrometers, microradians), so a rotated capsule's sphere offsets
+	// carry round-off that is far larger than the radius tolerance.
+	const offsetTolerance = 1e-2 // mm
 
 	// For a valid capsule, the spheres should be on opposite ends along the Z-axis
 	// One should be at +expectedOffset and one at -expectedOffset (in Z)
 	// and both should have ~0 offset in X and Y
-	if math.Abs(s1Offset.X) > tolerance || math.Abs(s1Offset.Y) > tolerance ||
-		math.Abs(s2Offset.X) > tolerance || math.Abs(s2Offset.Y) > tolerance {
+	if math.Abs(s1Offset.X) > offsetTolerance || math.Abs(s1Offset.Y) > offsetTolerance ||
+		math.Abs(s2Offset.X) > offsetTolerance || math.Abs(s2Offset.Y) > offsetTolerance {
 		return nil, nil
 	}
 
 	// Check Z offsets match expected positions (one positive, one negative)
-	if !((math.Abs(s1Offset.Z-expectedOffset) < tolerance && math.Abs(s2Offset.Z+expectedOffset) < tolerance) ||
-		(math.Abs(s1Offset.Z+expectedOffset) < tolerance && math.Abs(s2Offset.Z-expectedOffset) < tolerance)) {
+	if !((math.Abs(s1Offset.Z-expectedOffset) < offsetTolerance && math.Abs(s2Offset.Z+expectedOffset) < offsetTolerance) ||
+		(math.Abs(s1Offset.Z+expectedOffset) < offsetTolerance && math.Abs(s2Offset.Z-expectedOffset) < offsetTolerance)) {
 		return nil, nil
 	}
 
