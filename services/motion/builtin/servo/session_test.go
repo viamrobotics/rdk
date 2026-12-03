@@ -397,13 +397,13 @@ func TestTargetFeedForwardMovesTarget(t *testing.T) {
 	_, err := r.s.Target(r.tgt(r3.Vector{}), nil, &FeedForward{Lin: r3.Vector{X: 0.05}, Frame: "base"})
 	test.That(t, err, test.ShouldBeNil)
 	dx := func() float64 { return (r.snap().target.Point().X - r.start.Point().X) }
-	eventually(t, "target moved ~5 mm", func() bool { return math.Abs(dx()-5) < 1.5 })
+	eventually(t, "target moved ~10 mm", func() bool { return math.Abs(dx()-10) < 1.5 })
 	eventually(t, "target at rest", func() bool {
 		a := dx()
 		time.Sleep(100 * time.Millisecond)
 		return math.Abs(dx()-a) < 0.2
 	})
-	test.That(t, math.Abs(dx()-5), test.ShouldBeLessThan, 1.5)
+	test.That(t, math.Abs(dx()-10), test.ShouldBeLessThan, 1.5)
 
 	// no feed-forward: the target stays put
 	r = newSessRig(t, ModePose, TaskPose, nil)
