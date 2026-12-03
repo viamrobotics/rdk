@@ -183,3 +183,63 @@ func BenchmarkSmoothPlans1(b *testing.B) {
 		test.That(b, len(nodes), test.ShouldEqual, 5)
 	}
 }
+
+// TestPinningBystanderKeepsOutgoingSegmentValid: a bystander outside the goal's motion chain
+// steps aside so the mover can reach the goal. Pinning the bystander at an interior waypoint
+// must not leave the segment out of that waypoint colliding.
+func TestPinningBystanderKeepsOutgoingSegmentValid(t *testing.T) {
+	ctx := context.Background()
+	logger := logging.NewTestLogger(t)
+
+	cube := func(label string) spatialmath.Geometry {
+		box, err := spatialmath.NewBox(spatialmath.NewZeroPose(), r3.Vector{X: 20, Y: 20, Z: 20}, label)
+		test.That(t, err, test.ShouldBeNil)
+		return box
+	}
+	limit := referenceframe.Limit{Min: -1000, Max: 1000}
+
+	fs := referenceframe.NewEmptyFrameSystem("bystander")
+	mover, err := referenceframe.NewTranslationalFrameWithGeometry("mover", r3.Vector{X: 1}, limit, cube("mover"))
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, fs.AddFrame(mover, fs.World()), test.ShouldBeNil)
+	bystanderBase, err := referenceframe.NewStaticFrame("bystanderBase", spatialmath.NewPoseFromPoint(r3.Vector{X: 100}))
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, fs.AddFrame(bystanderBase, fs.World()), test.ShouldBeNil)
+	bystander, err := referenceframe.NewTranslationalFrameWithGeometry("bystander", r3.Vector{Y: 1}, limit, cube("bystander"))
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, fs.AddFrame(bystander, bystanderBase), test.ShouldBeNil)
+
+	config := func(moverX, bystanderY float64) *referenceframe.LinearInputs {
+		return referenceframe.FrameSystemInputs{"mover": {moverX}, "bystander": {bystanderY}}.ToLinearInputs()
+	}
+	start := config(70, 0)
+	bystanderAside := config(70, 30)
+	goal := config(100, 30)
+
+	req := &PlanRequest{
+		FrameSystem: fs,
+		Goals: []*PlanState{{poses: referenceframe.FrameSystemPoses{
+			"mover": referenceframe.NewPoseInFrame(referenceframe.World, spatialmath.NewPoseFromPoint(r3.Vector{X: 100})),
+		}}},
+		StartState:     &PlanState{structuredConfiguration: referenceframe.FrameSystemInputs{"mover": {70}, "bystander": {0}}},
+		PlannerOptions: NewBasicPlannerOptions(),
+	}
+	pc, err := NewPlanContext(ctx, logger, req, &PlanMeta{})
+	test.That(t, err, test.ShouldBeNil)
+	goalPoses, err := req.Goals[0].ComputePoses(ctx, fs)
+	test.That(t, err, test.ShouldBeNil)
+	psc, err := NewPlanSegmentContext(ctx, pc, start, goalPoses)
+	test.That(t, err, test.ShouldBeNil)
+
+	path := []*referenceframe.LinearInputs{start, bystanderAside, goal}
+	for i := 1; i < len(path); i++ {
+		test.That(t, psc.CheckPath(ctx, path[i-1], path[i], true, nil), test.ShouldBeNil)
+	}
+	// Both moving at once, the mover reaches the bystander before it has cleared.
+	test.That(t, psc.CheckPath(ctx, start, goal, true, nil), test.ShouldNotBeNil)
+
+	path = tryOnlyMovingComponentsThatNeedToMove(ctx, psc, path)
+	for i := 1; i < len(path); i++ {
+		test.That(t, psc.CheckPath(ctx, path[i-1], path[i], true, nil), test.ShouldBeNil)
+	}
+}
