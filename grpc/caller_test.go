@@ -2,6 +2,7 @@ package grpc
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"go.viam.com/test"
@@ -35,6 +36,21 @@ func TestCallerFromContext(t *testing.T) {
 			ProxyCallers: []Identity{{AppUserID: "u1"}, {Entity: "k1"}},
 		})
 		test.That(t, caller.ProxyCallerLabels(), test.ShouldResemble, []string{"app-user-id/u1", "api-key-id/k1"})
+	})
+
+	t.Run("chain length limit", func(t *testing.T) {
+		labels := make([]string, MaxProxyCallerChain+1)
+		for i := range labels {
+			labels[i] = fmt.Sprintf("api-key-id/hop%d", i)
+		}
+		caller, err := CallerFromContext(incomingWithProxyCallers(labels[:MaxProxyCallerChain]...))
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, caller.ProxyCallers, test.ShouldHaveLength, MaxProxyCallerChain)
+
+		caller, err = CallerFromContext(incomingWithProxyCallers(labels...))
+		test.That(t, err, test.ShouldNotBeNil)
+		test.That(t, caller.InvalidProxyCallers, test.ShouldBeTrue)
+		test.That(t, caller.ProxyCallers, test.ShouldBeEmpty)
 	})
 
 	for _, label := range []string{"api-key-id", "api-key-id/", "default/x", "unknown/x", ""} {
