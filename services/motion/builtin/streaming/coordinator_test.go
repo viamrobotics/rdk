@@ -278,3 +278,95 @@ func TestRunEndsOnArmError(t *testing.T) {
 		t.Fatal("Run did not return after the arm RPC failed")
 	}
 }
+
+func TestRunKeepsTrajectoryBackAfterPauseInTargets(t *testing.T) {
+	inj, rec := newFakeStreamingArm()
+	jpCh := make(chan []referenceframe.Input)
+	opts := runTestOptions()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- Run(
+			context.Background(), logging.NewTestLogger(t), inj, opts, jpCh,
+			[]referenceframe.Input{0}, diagnostics.New(0), ignoredAcks(t),
+		)
+	}()
+	lastSent := func() time.Duration {
+		batches := rec.get()
+		if len(batches) == 0 {
+			return 0
+		}
+		last := batches[len(batches)-1]
+		return last[len(last)-1].Time
+	}
+
+	jpCh <- []referenceframe.Input{0.05}
+	time.Sleep(time.Second)
+	beforeSecondTarget := lastSent()
+
+	secondTargetSent := time.Now()
+	jpCh <- []referenceframe.Input{1}
+	time.Sleep(200 * time.Millisecond)
+	sent := lastSent() - beforeSecondTarget
+	elapsed := time.Since(secondTargetSent)
+
+	test.That(t, sent, test.ShouldBeGreaterThan, time.Duration(0))
+	test.That(t, sent, test.ShouldBeLessThan, elapsed+2*opts.ArmSideTargetRunway)
+
+	close(jpCh)
+	select {
+	case err := <-errCh:
+		test.That(t, err, test.ShouldBeNil)
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not finish after jpCh was closed")
+	}
+}
+
+func TestRunHoldsArmWhileTrajexHasNothingToSample(t *testing.T) {
+	inj, rec := newFakeStreamingArm()
+	jpCh := make(chan []referenceframe.Input)
+	opts := runTestOptions()
+	diag := diagnostics.New(0)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- Run(
+			context.Background(), logging.NewTestLogger(t), inj, opts, jpCh,
+			[]referenceframe.Input{0.2}, diag, ignoredAcks(t),
+		)
+	}()
+
+	time.Sleep(300 * time.Millisecond)
+	idle := rec.get()
+	test.That(t, len(idle), test.ShouldBeGreaterThan, 3)
+	test.That(t, idle[0][0].Time, test.ShouldEqual, time.Duration(0))
+	for _, batch := range idle {
+		for _, p := range batch {
+			test.That(t, p.Positions, test.ShouldResemble, []referenceframe.Input{0.2})
+			test.That(t, p.Constraints.Velocities, test.ShouldResemble, []float64{0})
+		}
+	}
+
+	jpCh <- []referenceframe.Input{0.3}
+	time.Sleep(time.Second)
+	jpCh <- []referenceframe.Input{0.25}
+	time.Sleep(300 * time.Millisecond)
+	close(jpCh)
+	select {
+	case err := <-errCh:
+		test.That(t, err, test.ShouldBeNil)
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not finish after jpCh was closed")
+	}
+
+	prevTime := time.Duration(-1)
+	prevPos := 0.2
+	var last arm.TrajectoryPoint
+	for _, batch := range rec.get() {
+		for _, p := range batch {
+			test.That(t, p.Time, test.ShouldBeGreaterThan, prevTime)
+			test.That(t, math.Abs(p.Positions[0]-prevPos), test.ShouldBeLessThan, 0.02)
+			prevTime, prevPos, last = p.Time, p.Positions[0], p
+		}
+	}
+	test.That(t, last.Positions[0], test.ShouldAlmostEqual, 0.25, 1e-2)
+	test.That(t, diag.Stats().HoldPoints, test.ShouldBeGreaterThan, 20)
+}

@@ -66,6 +66,13 @@ func (t *SingleSessionDiagnostics) RecordTrajexRunway(runway time.Duration) {
 	t.mu.Unlock()
 }
 
+// RecordHoldPoints records points sent to hold the arm at rest while trajex had nothing to sample.
+func (t *SingleSessionDiagnostics) RecordHoldPoints(n int) {
+	t.mu.Lock()
+	t.stats.holdPoints += int64(n)
+	t.mu.Unlock()
+}
+
 // LatestTrajexRunway returns the most recent reading passed to RecordTrajexRunway, or zero if
 // there has been none. Unlike LastWindowDetails it does not depend on the retained window.
 func (t *SingleSessionDiagnostics) LatestTrajexRunway() time.Duration {
@@ -209,5 +216,6 @@ func (t *SingleSessionDiagnostics) Stats() SingleSessionStats {
 		CommandedStops:                 t.stats.commandedStops,
 		SumPeakJointDegPerSec:          t.stats.sumPeakDegPerSec,
 		SumPeakJointDegPerSec2:         t.stats.sumPeakDegPerSec2,
+		HoldPoints:                     t.stats.holdPoints,
 	}
 }

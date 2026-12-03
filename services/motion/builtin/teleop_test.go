@@ -293,7 +293,7 @@ func TestTeleopStreamedExecutor(t *testing.T) {
 	})
 }
 
-func TestTeleopStreamedFallsBackToUnary(t *testing.T) {
+func TestTeleopFailedStreamDoesNotFallBackToUnary(t *testing.T) {
 	ms, a, teardown := setupTeleopTest(t)
 	defer teardown()
 	ctx := context.Background()
@@ -319,18 +319,20 @@ func TestTeleopStreamedFallsBackToUnary(t *testing.T) {
 	test.That(t, info["open"], test.ShouldBeFalse)
 	test.That(t, fake.snapshot().runs, test.ShouldEqual, 1)
 
-	// From here on the unary path drives the arm; the fake arm teleports, so its joints change.
-	execsAtFallback := teleopStatus(t, ms)["exec_count"].(int64)
-	waitFor(t, "a unary move to run after fallback", func() bool {
+	// Later trajectories are refused with an error; the fake arm teleports on a unary move, so
+	// unchanged joints show none was sent.
+	execsAtFailure := teleopStatus(t, ms)["exec_count"].(int64)
+	waitFor(t, "a trajectory to be refused after the failure", func() bool {
 		seq++
 		teleopMove(t, ms, offsetPose(pose, float64(seq)), seq)
-		return teleopStatus(t, ms)["exec_count"].(int64) > execsAtFallback
+		st := teleopStatus(t, ms)
+		errText, _ := st["error"].(string)
+		return st["exec_count"].(int64) > execsAtFailure && errText != ""
 	})
-	waitFor(t, "arm to have moved via unary path", func() bool {
-		after, err := a.JointPositions(ctx, nil)
-		test.That(t, err, test.ShouldBeNil)
-		return referenceframe.InputsL2Distance(after, initial) > 0
-	})
+	test.That(t, teleopStatus(t, ms)["error"], test.ShouldContainSubstring, "no unary fallback")
+	after, err := a.JointPositions(ctx, nil)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, after, test.ShouldResemble, initial)
 
 	teleopStop(t, ms)
 }
@@ -386,13 +388,13 @@ func TestTeleopStreamJointLimits(t *testing.T) {
 	vel, acc, err := TeleopStreamConfig{}.jointLimits(published)
 	test.That(t, err, test.ShouldBeNil)
 	shouldBe(degs(vel), 180*teleopStreamLimitMargin, 90*teleopStreamLimitMargin)
-	shouldBe(degs(acc), 1000*teleopStreamLimitMargin, 400*teleopStreamLimitMargin)
+	shouldBe(degs(acc), 1000*teleopStreamAccLimitMargin, 400*teleopStreamAccLimitMargin)
 
 	// A configured value lowers a joint's limit but never raises it past the arm's.
 	vel, acc, err = TeleopStreamConfig{MaxVelDegsPerSec: 100, MaxAccDegsPerSec2: 5000}.jointLimits(published)
 	test.That(t, err, test.ShouldBeNil)
 	shouldBe(degs(vel), 100, 90*teleopStreamLimitMargin)
-	shouldBe(degs(acc), 1000*teleopStreamLimitMargin, 400*teleopStreamLimitMargin)
+	shouldBe(degs(acc), 1000*teleopStreamAccLimitMargin, 400*teleopStreamAccLimitMargin)
 
 	// Per-joint values take precedence over the scalar and must match the joint count.
 	vel, _, err = TeleopStreamConfig{MaxVelDegsPerSec: 100, MaxVelDegsPerSecJoints: []float64{20, 30}}.jointLimits(published)
@@ -412,7 +414,7 @@ func TestTeleopStreamJointLimits(t *testing.T) {
 	test.That(t, err, test.ShouldBeError, errTeleopNoStreamLimits)
 }
 
-func TestTeleopArmWithoutLimitsUsesUnary(t *testing.T) {
+func TestTeleopArmWithoutLimitsIsRefused(t *testing.T) {
 	ms, a, teardown := setupTeleopTest(t)
 	defer teardown()
 	ctx := context.Background()
@@ -428,17 +430,19 @@ func TestTeleopArmWithoutLimitsUsesUnary(t *testing.T) {
 
 	pose := teleopStart(t, ms)
 	seq := 0
-	waitFor(t, "arm to have moved via unary path", func() bool {
+	waitFor(t, "the arm to be refused", func() bool {
 		seq++
 		teleopMove(t, ms, offsetPose(pose, float64(seq)), seq)
-		after, err := a.JointPositions(ctx, nil)
-		test.That(t, err, test.ShouldBeNil)
-		return referenceframe.InputsL2Distance(after, initial) > 0
+		errText, _ := teleopStatus(t, ms)["error"].(string)
+		return errText != ""
 	})
+	test.That(t, teleopStatus(t, ms)["error"], test.ShouldContainSubstring, "no unary fallback")
 	info := armStreamStatus(t, ms)
-	test.That(t, info["fallback_unary"], test.ShouldBeTrue)
 	test.That(t, info["fallback_reason"], test.ShouldContainSubstring, "publishes no joint velocity")
 	test.That(t, fake.snapshot().runs, test.ShouldEqual, 0)
+	after, err := a.JointPositions(ctx, nil)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, after, test.ShouldResemble, initial)
 
 	teleopStop(t, ms)
 }

@@ -53,6 +53,9 @@ const (
 	// limits the trajectory is generated under. The generator's sampled output runs slightly over
 	// the limits it is given, and an arm rejects a stream for any point over its own.
 	teleopStreamLimitMargin = 0.95
+	// Experiment: trajex was seen sending up to 16% more acceleration than the limit it was
+	// given, which the xArm rejects. Ask for less so its overshoot stays under the arm's limit.
+	teleopStreamAccLimitMargin = 0.80
 	// defaultTeleopStreamMaxLeadMs bounds how far the commanded trajectory may run ahead of the
 	// arm. While the not-yet-sent trajectory inside trajex is longer than this, newly planned
 	// trajectories are skipped (and the planning head left in place), so the next plan heads
@@ -206,7 +209,7 @@ func (c TeleopStreamConfig) jointLimits(armLimits []referenceframe.Limit) (vel, 
 		if cfgVel != nil {
 			vel[i] = min(vel[i], cfgVel[i])
 		}
-		acc[i] = armAcc[i] * teleopStreamLimitMargin
+		acc[i] = armAcc[i] * teleopStreamAccLimitMargin
 		if cfgAcc != nil {
 			acc[i] = min(acc[i], cfgAcc[i])
 		}
@@ -700,7 +703,10 @@ func (tp *teleopPipeline) executeTeleop(ctx context.Context, ms *builtIn, traj m
 			sent, err := tp.executeStreamed(ctx, name, armComp, steps)
 			switch {
 			case errors.Is(err, errTeleopStreamFallback):
-				// Streaming is not available for this arm; the unary path below takes it.
+				// Experiment build: never fall back to unary, so every run measures trajex.
+				errs = append(errs, fmt.Errorf("teleop stream for %q has failed and this build has no unary fallback; "+
+					"stop and restart teleop: %w", name, err))
+				continue
 			case err != nil:
 				errs = append(errs, fmt.Errorf("teleop stream for %q: %w", name, err))
 				continue
@@ -1231,6 +1237,7 @@ type teleopFTDCStats struct {
 	SendToArmLatencyMaxMs    float64
 
 	SampledPVATs           int64
+	HoldPoints             int64
 	CommandedStops         int64
 	SumPeakJointDegPerSec  float64
 	SumPeakJointDegPerSec2 float64
@@ -1287,6 +1294,7 @@ func (ms *builtIn) Stats() any {
 		out.TrajexRunwayReadings += st.TrajexRunwayReadings
 		out.TrajexRunwayReadingsAtZero += st.TrajexRunwayReadingsAtZero
 		out.SampledPVATs += st.SampledPVATs
+		out.HoldPoints += st.HoldPoints
 		out.CommandedStops += st.CommandedStops
 		out.SumPeakJointDegPerSec += st.SumPeakJointDegPerSec
 		out.SumPeakJointDegPerSec2 += st.SumPeakJointDegPerSec2

@@ -44,6 +44,8 @@ type SingleSessionStats struct {
 	// Sums over sampled points of the fastest joint's speed and acceleration, for means.
 	SumPeakJointDegPerSec  float64 `json:"sum_peak_joint_deg_per_sec"`
 	SumPeakJointDegPerSec2 float64 `json:"sum_peak_joint_deg_per_sec2"`
+	// HoldPoints counts points sent to hold the arm at rest while trajex had nothing to sample.
+	HoldPoints int64 `json:"hold_points"`
 }
 
 // singleSessionStats is the whole-session accumulators backing Stats(); never pruned.
@@ -65,6 +67,7 @@ type singleSessionStats struct {
 	lastPVATMoving         bool
 	sumPeakDegPerSec       float64
 	sumPeakDegPerSec2      float64
+	holdPoints             int64
 }
 
 func (s *singleSessionStats) recordJointPositionTargetReceived() {

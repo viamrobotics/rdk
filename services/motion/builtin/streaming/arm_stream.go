@@ -15,7 +15,7 @@ type armStream struct {
 
 	// These are used to estimate how much runway the arm has buffered on its side.
 	timeInTrajectoryClockOfLastSentPVAT time.Duration
-	timeFirstBatchWasSent               time.Time
+	wallTimeAtTrajectoryClockZero       time.Time
 
 	// State for the underlying RPC stream.
 	batchesCh   chan []arm.TrajectoryPoint
@@ -26,6 +26,14 @@ type armStream struct {
 	err error
 
 	diagnostics *diagnostics.SingleSessionDiagnostics
+
+	// Experiment: hold points keep the stream from running dry while trajex has nothing to
+	// sample. Each run of them pushes later trajex points back by holdOffset.
+	lastPositions  []float64
+	sentAny        bool
+	sentTrajex     bool
+	lastTrajexTime time.Duration
+	holdOffset     time.Duration
 }
 
 // newArmStream constructs an armStream and starts its RPC stream to the arm.
@@ -64,7 +72,7 @@ func (s *armStream) send(ctx context.Context, pvats []pvat) error {
 	batch := make([]arm.TrajectoryPoint, 0, len(pvats))
 	for _, p := range pvats {
 		batch = append(batch, arm.TrajectoryPoint{
-			Time:      p.time,
+			Time:      p.time + s.holdOffset,
 			Positions: append([]referenceframe.Input(nil), p.positions...),
 			Constraints: &arm.KinematicConstraints{
 				Velocities:    append([]float64(nil), p.velocities...),
@@ -73,13 +81,56 @@ func (s *armStream) send(ctx context.Context, pvats []pvat) error {
 		})
 	}
 
-	// The arm ran out of trajectory before this batch: it has been idle since, so its position
-	// on the trajectory clock stopped advancing. Move the clock's origin forward by the idle
-	// time, or the estimated runway stays negative for the rest of the stream and every later
-	// top-up sends all the trajectory there is instead of a runway's worth.
-	if idle := -s.currentEstimatedRunwayInArm(); idle > 0 {
-		s.timeFirstBatchWasSent = s.timeFirstBatchWasSent.Add(idle)
+	if err := s.sendBatch(ctx, batch); err != nil {
+		return err
 	}
+	last := pvats[len(pvats)-1]
+	s.sentTrajex = true
+	s.lastTrajexTime = last.time
+	s.lastPositions = append([]float64(nil), last.positions...)
+	return nil
+}
+
+// hold sends points that keep the arm at rest at the last position sent, covering at least d.
+func (s *armStream) hold(ctx context.Context, d, interval time.Duration) error {
+	if len(s.lastPositions) == 0 || interval <= 0 {
+		return nil
+	}
+	n := int((d + interval - 1) / interval)
+	if n < 1 {
+		n = 1
+	}
+	zeros := make([]float64, len(s.lastPositions))
+	t := s.timeInTrajectoryClockOfLastSentPVAT
+	batch := make([]arm.TrajectoryPoint, 0, n)
+	for i := 0; i < n; i++ {
+		if s.sentAny || i > 0 {
+			t += interval
+		}
+		batch = append(batch, arm.TrajectoryPoint{
+			Time:      t,
+			Positions: append([]referenceframe.Input(nil), s.lastPositions...),
+			Constraints: &arm.KinematicConstraints{
+				Velocities:    append([]float64(nil), zeros...),
+				Accelerations: append([]float64(nil), zeros...),
+			},
+		})
+	}
+	if err := s.sendBatch(ctx, batch); err != nil {
+		return err
+	}
+	s.diagnostics.RecordHoldPoints(n)
+	if s.sentTrajex {
+		s.holdOffset = t - s.lastTrajexTime
+	} else {
+		s.holdOffset = t + interval
+	}
+	return nil
+}
+
+func (s *armStream) sendBatch(ctx context.Context, batch []arm.TrajectoryPoint) error {
+	armHasNothingToExecute := s.currentEstimatedRunwayInArm() <= 0
+	previousLastSent := s.timeInTrajectoryClockOfLastSentPVAT
 
 	sendStart := time.Now()
 	select {
@@ -92,9 +143,10 @@ func (s *armStream) send(ctx context.Context, pvats []pvat) error {
 	s.diagnostics.RecordSendToArmLatency(sendStart, time.Since(sendStart))
 
 	s.timeInTrajectoryClockOfLastSentPVAT = batch[len(batch)-1].Time
-	if s.timeFirstBatchWasSent.IsZero() {
-		// First batch was just sent; assume the arm begins executing around now.
-		s.timeFirstBatchWasSent = time.Now()
+	s.sentAny = true
+	if armHasNothingToExecute {
+		// The arm was at the end of what it had been sent; assume it starts on this batch around now.
+		s.wallTimeAtTrajectoryClockZero = time.Now().Add(-previousLastSent)
 	}
 	return nil
 }
@@ -109,12 +161,12 @@ func (s *armStream) close() error {
 
 func (s *armStream) currentEstimatedRunwayInArm() time.Duration {
 	// Nothing sent yet. We can't fall through to below because
-	// time.Since(s.timeFirstBatchWasSent) (i.e., time.Since(0)) would be very large.
-	if s.timeFirstBatchWasSent.IsZero() {
+	// time.Since(s.wallTimeAtTrajectoryClockZero) (i.e., time.Since(0)) would be very large.
+	if s.wallTimeAtTrajectoryClockZero.IsZero() {
 		return 0
 	}
 
-	estimatedArmPositionInTrajectoryClock := time.Since(s.timeFirstBatchWasSent)
+	estimatedArmPositionInTrajectoryClock := time.Since(s.wallTimeAtTrajectoryClockZero)
 
 	return s.timeInTrajectoryClockOfLastSentPVAT - estimatedArmPositionInTrajectoryClock
 }
