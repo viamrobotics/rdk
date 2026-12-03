@@ -29,18 +29,18 @@ type sessRig struct {
 // baseRot is the orientation of the "rot" frame in the base frame (90° about z).
 var baseRot = spatialmath.Quaternion(rotZ(1.5707963267948966))
 
-func newSessRig(t *testing.T, mode Mode, task Task, mutate func(*SessionConfig, *LoopConfig)) *sessRig {
+func newSessRig(t *testing.T, task Task, mutate func(*SessionConfig, *LoopConfig)) *sessRig {
 	t.Helper()
-	return buildSessRig(t, mode, task, mutate, nil, true)
+	return buildSessRig(t, task, mutate, nil, true)
 }
 
 // buildSessRig builds the rig; fixedRead, if set, replaces the perfect-arm read; run false leaves the loop unstarted.
-func buildSessRig(t *testing.T, mode Mode, task Task, mutate func(*SessionConfig, *LoopConfig), fixedRead ReadJoints, run bool) *sessRig {
+func buildSessRig(t *testing.T, task Task, mutate func(*SessionConfig, *LoopConfig), fixedRead ReadJoints, run bool) *sessRig {
 	t.Helper()
 	out := newFakeStreamer()
 	model := loadModel(t, "ur5e")
 	loopCfg := LoopConfig{RateHz: 200, Ramp: 20 * time.Millisecond, Timeout: 200 * time.Millisecond, Task: task}
-	cfg := SessionConfig{Mode: mode}
+	cfg := SessionConfig{}
 	if mutate != nil {
 		mutate(&cfg, &loopCfg)
 	}
@@ -141,15 +141,15 @@ func TestSessionSeq(t *testing.T) {
 		{"zero rejected", []step{{i64(0), false, "seq must be > 0"}}},
 		{"negative rejected", []step{{i64(3), true, ""}, {i64(-1), false, "seq must be > 0"}}},
 	} {
-		for _, mode := range []Mode{ModePose, ModeVelocity} {
-			t.Run(c.name+"/"+string(mode), func(t *testing.T) {
-				r := newSessRig(t, mode, TaskPose, nil)
+		for _, mode := range []string{"pose", "velocity"} {
+			t.Run(c.name+"/"+mode, func(t *testing.T) {
+				r := newSessRig(t, TaskPose, nil)
 				for i, st := range c.steps {
 					before := r.snap()
 					d := float64(i + 1)
 					var rep Reply
 					var err error
-					if mode == ModePose {
+					if mode == "pose" {
 						rep, err = r.s.Target(r.tgt(r3.Vector{X: d}), st.seq, nil)
 					} else {
 						rep, err = r.s.Velocity(r3.Vector{X: 0.001 * d}, r3.Vector{}, "", st.seq)
@@ -161,7 +161,7 @@ func TestSessionSeq(t *testing.T) {
 					}
 					after := r.snap()
 					changed := after.lastUpdate != before.lastUpdate
-					if mode == ModePose {
+					if mode == "pose" {
 						changed = changed && !spatialmath.PoseAlmostEqual(after.target, before.target)
 					} else {
 						changed = changed && after.ff != before.ff
@@ -180,7 +180,7 @@ func TestSessionTargetStepBound(t *testing.T) {
 	for _, c := range []struct {
 		name          string
 		task          Task
-		stepMM        float64 // 0: default 100
+		stepMM        float64 // 0: 100
 		d             r3.Vector
 		rotDeg        float64 // about base z, or about the tool axis for roll
 		roll, wantErr bool
@@ -195,7 +195,12 @@ func TestSessionTargetStepBound(t *testing.T) {
 		{name: "pointing task counts the axis", task: TaskPointing, rotDeg: 31, wantErr: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r := newSessRig(t, ModePose, c.task, func(cfg *SessionConfig, _ *LoopConfig) { cfg.MaxTargetStepMM = c.stepMM })
+			r := newSessRig(t, c.task, func(cfg *SessionConfig, _ *LoopConfig) {
+				cfg.MaxTargetStepMM, cfg.MaxTargetStepDeg = 100, 30
+				if c.stepMM != 0 {
+					cfg.MaxTargetStepMM = c.stepMM
+				}
+			})
 			q := r.start.Orientation().Quaternion()
 			axis := r3.Vector{Z: 1}
 			if c.roll {
@@ -226,24 +231,28 @@ func TestSessionTargetStepBound(t *testing.T) {
 	}
 }
 
-func TestSessionWrongModeAndVelocityLimits(t *testing.T) {
-	p := newSessRig(t, ModePose, TaskPose, nil)
-	_, err := p.s.Velocity(r3.Vector{}, r3.Vector{}, "", nil)
-	errHas(t, err, "wrong mode: session is pose")
-
-	v := newSessRig(t, ModeVelocity, TaskPose, nil)
-	_, err = v.s.Target(p.tgt(r3.Vector{}), nil, nil)
-	errHas(t, err, "wrong mode: session is velocity")
+func TestSessionVelocityLimits(t *testing.T) {
+	v := newSessRig(t, TaskPose, nil)
 	before := v.snap()
-	_, err = v.s.Velocity(r3.Vector{X: 100}, r3.Vector{}, "", nil)
+	_, err := v.s.Velocity(r3.Vector{X: 100}, r3.Vector{}, "", nil)
 	errHas(t, err, "linear 100 m/s exceeds max 0.1 m/s")
 	_, err = v.s.Velocity(r3.Vector{}, r3.Vector{Z: 100}, "", nil)
 	errHas(t, err, "angular 100 rad/s exceeds max")
 	test.That(t, v.snap(), test.ShouldResemble, before)
 }
 
+func TestSessionSwitchesBetweenPoseAndVelocity(t *testing.T) {
+	r := newSessRig(t, TaskPose, nil)
+	_, err := r.s.Target(r.tgt(r3.Vector{X: 20}), nil, nil)
+	test.That(t, err, test.ShouldBeNil)
+	_, err = r.s.Velocity(r3.Vector{Y: 0.01}, r3.Vector{}, "", nil)
+	test.That(t, err, test.ShouldBeNil)
+	_, err = r.s.Target(r.tgt(r3.Vector{}), nil, nil)
+	test.That(t, err, test.ShouldBeNil)
+}
+
 func TestSessionVelocityFrame(t *testing.T) {
-	r := newSessRig(t, ModeVelocity, TaskPose, nil)
+	r := newSessRig(t, TaskPose, nil)
 	rep, err := r.s.Velocity(r3.Vector{X: 0.01}, r3.Vector{Z: 0.1}, "rot", nil) // x of a frame turned 90° about z is base y
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, rep.Applied, test.ShouldBeTrue)
@@ -262,7 +271,7 @@ func TestSessionResolveGetsMeasuredJoints(t *testing.T) {
 	}
 	fixed := func(context.Context) ([]float64, error) { return off, nil }
 	// before any tick: the start joints
-	r := buildSessRig(t, ModePose, TaskPose, nil, fixed, false)
+	r := buildSessRig(t, TaskPose, nil, fixed, false)
 	_, err := r.s.Target(r.tgt(r3.Vector{X: 1}), nil, nil)
 	test.That(t, err, test.ShouldBeNil)
 	r.mu.Lock()
@@ -280,12 +289,12 @@ func TestSessionResolveGetsMeasuredJoints(t *testing.T) {
 
 func newSessRigRead(t *testing.T, read ReadJoints) *sessRig {
 	t.Helper()
-	return buildSessRig(t, ModePose, TaskPose, nil, read, true)
+	return buildSessRig(t, TaskPose, nil, read, true)
 }
 
 func TestSessionRejectsNonFinite(t *testing.T) {
 	nan, inf := math.NaN(), math.Inf(1)
-	p := newSessRig(t, ModePose, TaskPose, nil)
+	p := newSessRig(t, TaskPose, nil)
 	before := p.snap()
 	bad := referenceframe.NewPoseInFrame("base", spatialmath.NewPose(r3.Vector{X: nan}, p.start.Orientation()))
 	_, err := p.s.Target(bad, i64(1), nil)
@@ -297,7 +306,7 @@ func TestSessionRejectsNonFinite(t *testing.T) {
 	test.That(t, p.snap(), test.ShouldResemble, before)
 	test.That(t, p.s.Status().LastSeq, test.ShouldEqual, 0)
 
-	v := newSessRig(t, ModeVelocity, TaskPose, nil)
+	v := newSessRig(t, TaskPose, nil)
 	before = v.snap()
 	_, err = v.s.Velocity(r3.Vector{X: nan}, r3.Vector{}, "", i64(1))
 	errHas(t, err, "not finite")
@@ -309,7 +318,7 @@ func TestSessionRejectsNonFinite(t *testing.T) {
 
 // A command that loses the race with a stop (the loop refuses it) is an error and uses up nothing.
 func TestSessionLostStopRaceCommitsNothing(t *testing.T) {
-	r := newSessRig(t, ModePose, TaskPose, nil)
+	r := newSessRig(t, TaskPose, nil)
 	r.l.BeginStop(StateStopped) // behind the session's back, as the dead-man does
 	_, err := r.s.Target(r.tgt(r3.Vector{X: 5}), i64(1), nil)
 	errHas(t, err, "session stopping")
@@ -319,7 +328,7 @@ func TestSessionLostStopRaceCommitsNothing(t *testing.T) {
 }
 
 func TestSessionTargetConvergesAndReplies(t *testing.T) {
-	r := newSessRig(t, ModePose, TaskPose, nil)
+	r := newSessRig(t, TaskPose, nil)
 	rep, err := r.s.Target(r.tgt(r3.Vector{X: 20}), i64(1), nil)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, rep.Applied, test.ShouldBeTrue)
@@ -334,7 +343,6 @@ func TestSessionTargetConvergesAndReplies(t *testing.T) {
 	})
 	test.That(t, last.Applied, test.ShouldBeTrue)
 	st := r.s.Status()
-	test.That(t, st.Mode, test.ShouldEqual, ModePose)
 	test.That(t, st.LastSeq, test.ShouldEqual, seq)
 	// a stale seq still replies with the current state
 	rep, err = r.s.Target(r.tgt(r3.Vector{X: 20}), i64(1), nil)
@@ -344,7 +352,7 @@ func TestSessionTargetConvergesAndReplies(t *testing.T) {
 }
 
 func TestSessionStopAndCallsAfterTerminal(t *testing.T) {
-	r := newSessRig(t, ModePose, TaskPose, nil)
+	r := newSessRig(t, TaskPose, nil)
 	_, err := r.s.Target(r.tgt(r3.Vector{X: 5}), nil, nil)
 	test.That(t, err, test.ShouldBeNil)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -365,7 +373,7 @@ func TestSessionStopAndCallsAfterTerminal(t *testing.T) {
 }
 
 func TestSessionRejectsCommandsWhileStopping(t *testing.T) {
-	r := newSessRig(t, ModeVelocity, TaskPose, func(_ *SessionConfig, c *LoopConfig) { c.Ramp = time.Second })
+	r := newSessRig(t, TaskPose, func(_ *SessionConfig, c *LoopConfig) { c.Ramp = time.Second })
 	_, err := r.s.Velocity(r3.Vector{X: 0.01}, r3.Vector{}, "", nil)
 	test.That(t, err, test.ShouldBeNil)
 	r.s.BeginStop(StateStopped)
@@ -376,7 +384,7 @@ func TestSessionRejectsCommandsWhileStopping(t *testing.T) {
 }
 
 func TestSessionDeadman(t *testing.T) {
-	r := newSessRig(t, ModePose, TaskPose, nil)
+	r := newSessRig(t, TaskPose, nil)
 	_, err := r.s.Target(r.tgt(r3.Vector{X: 5}), nil, nil)
 	test.That(t, err, test.ShouldBeNil)
 	eventually(t, "dead-man stop", func() bool {
@@ -393,7 +401,7 @@ func TestSessionDeadman(t *testing.T) {
 }
 
 func TestTargetFeedForwardMovesTarget(t *testing.T) {
-	r := newSessRig(t, ModePose, TaskPose, nil)
+	r := newSessRig(t, TaskPose, nil)
 	_, err := r.s.Target(r.tgt(r3.Vector{}), nil, &FeedForward{Lin: r3.Vector{X: 0.05}, Frame: "base"})
 	test.That(t, err, test.ShouldBeNil)
 	dx := func() float64 { return (r.snap().target.Point().X - r.start.Point().X) }
@@ -406,7 +414,7 @@ func TestTargetFeedForwardMovesTarget(t *testing.T) {
 	test.That(t, math.Abs(dx()-10), test.ShouldBeLessThan, 1.5)
 
 	// no feed-forward: the target stays put
-	r = newSessRig(t, ModePose, TaskPose, nil)
+	r = newSessRig(t, TaskPose, nil)
 	_, err = r.s.Target(r.tgt(r3.Vector{}), nil, nil)
 	test.That(t, err, test.ShouldBeNil)
 	time.Sleep(250 * time.Millisecond)
@@ -414,7 +422,7 @@ func TestTargetFeedForwardMovesTarget(t *testing.T) {
 }
 
 func TestTargetFeedForwardOverLimitRejected(t *testing.T) {
-	r := newSessRig(t, ModePose, TaskPose, nil)
+	r := newSessRig(t, TaskPose, nil)
 	before := r.snap()
 	_, err := r.s.Target(r.tgt(r3.Vector{X: 5}), i64(1), &FeedForward{Lin: r3.Vector{X: 100}, Frame: "base"})
 	errHas(t, err, "linear 100 m/s exceeds max")
@@ -425,7 +433,7 @@ func TestTargetFeedForwardOverLimitRejected(t *testing.T) {
 }
 
 func TestTargetFeedForwardNotFinite(t *testing.T) {
-	r := newSessRig(t, ModePose, TaskPose, nil)
+	r := newSessRig(t, TaskPose, nil)
 	before := r.snap()
 	_, err := r.s.Target(r.tgt(r3.Vector{X: 5}), nil, &FeedForward{Lin: r3.Vector{X: math.NaN()}, Frame: "base"})
 	errHas(t, err, "not finite")
@@ -433,7 +441,7 @@ func TestTargetFeedForwardNotFinite(t *testing.T) {
 }
 
 func TestSessionErr(t *testing.T) {
-	r := newSessRig(t, ModePose, TaskPose, nil)
+	r := newSessRig(t, TaskPose, nil)
 	_, err := r.s.Target(r.tgt(r3.Vector{}), nil, nil)
 	test.That(t, err, test.ShouldBeNil)
 	r.out.End(errors.New("stream broke"))
@@ -448,8 +456,31 @@ func TestSessionErr(t *testing.T) {
 	test.That(t, r.s.Status().State, test.ShouldEqual, StateFaulted)
 	test.That(t, r.s.Err(), test.ShouldNotBeNil)
 
-	r = newSessRig(t, ModePose, TaskPose, nil)
+	r = newSessRig(t, TaskPose, nil)
 	_, err = r.s.Stop(context.Background(), StateStopped)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, r.s.Err(), test.ShouldBeNil)
+}
+
+func TestSessionStepBoundsOffByDefault(t *testing.T) {
+	r := newSessRig(t, TaskPose, nil)
+	_, err := r.s.Target(r.tgt(r3.Vector{X: 400}), nil, nil)
+	test.That(t, err, test.ShouldBeNil)
+}
+
+func TestSessionStepBoundAfterVelocityMeasuresFromJog(t *testing.T) {
+	r := newSessRig(t, TaskPose, func(cfg *SessionConfig, _ *LoopConfig) { cfg.MaxTargetStepMM, cfg.MaxTargetStepDeg = 30, 30 })
+	_, err := r.s.Velocity(r3.Vector{X: 0.05}, r3.Vector{}, "", nil) // 50 mm/s; resent so it doesn't expire
+	test.That(t, err, test.ShouldBeNil)
+	eventually(t, "jogged past 40 mm", func() bool {
+		_, _ = r.s.Velocity(r3.Vector{X: 0.05}, r3.Vector{}, "", nil)
+		return r.l.Target().Point().X-r.start.Point().X > 40
+	})
+	_, err = r.s.Velocity(r3.Vector{}, r3.Vector{}, "", nil)
+	test.That(t, err, test.ShouldBeNil)
+	jogged := r.l.Target().Point().Sub(r.start.Point())
+	_, err = r.s.Target(r.tgt(jogged), nil, nil) // near the jog: accepted
+	test.That(t, err, test.ShouldBeNil)
+	_, err = r.s.Target(r.tgt(r3.Vector{}), nil, nil) // back at the start, more than 30 mm from the last target
+	errHas(t, err, "from the last applied target")
 }
