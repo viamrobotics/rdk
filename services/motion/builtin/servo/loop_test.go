@@ -495,3 +495,50 @@ func TestLoopStatusLimitedBy(t *testing.T) {
 	r.ticks(t, 2)
 	test.That(t, r.l.Status().LimitedBy, test.ShouldResemble, []Limit{LimitSingularity})
 }
+
+func TestHoldFor(t *testing.T) {
+	now := time.Unix(1000, 0)
+	for _, c := range []struct {
+		gap, want time.Duration // gap 0: the first update
+	}{
+		{0, maxHold},
+		{5 * time.Millisecond, minHold},
+		{20 * time.Millisecond, minHold},
+		{60 * time.Millisecond, 120 * time.Millisecond},
+		{500 * time.Millisecond, maxHold},
+	} {
+		var last time.Time
+		if c.gap > 0 {
+			last = now.Add(-c.gap)
+		}
+		test.That(t, holdFor(now, last), test.ShouldEqual, c.want)
+	}
+}
+
+func TestLoopSettersShareHold(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	home := offset(t, r.model, r3.Vector{})
+	r.l.SetTarget(home, [6]float64{})
+	test.That(t, r.l.holdAfter, test.ShouldEqual, maxHold)
+	r.clk.Advance(5 * time.Millisecond)
+	r.l.SetVelocity([6]float64{0.01})
+	test.That(t, r.l.holdAfter, test.ShouldEqual, minHold) // measured from the SetTarget, floored
+	r.clk.Advance(500 * time.Millisecond)
+	r.l.SetTarget(home, [6]float64{0.01})
+	test.That(t, r.l.holdAfter, test.ShouldEqual, maxHold) // feed-forward is capped too
+}
+
+func TestLoopVelocityAfterTargetDropsTarget(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	far := offset(t, r.model, r3.Vector{X: 200})
+	r.l.SetTarget(far, [6]float64{})
+	r.ticks(t, 5)
+	r.l.SetVelocity([6]float64{}) // a zero twist: hold where the arm is
+	r.ticks(t, 1)
+	x := targetX(r.l)
+	test.That(t, x, test.ShouldBeLessThan, far.Point().X-10)
+	r.ticks(t, 50)
+	pts := r.out.points()
+	cp, _ := mustFK(t, r.model, pts[len(pts)-1].Positions)
+	test.That(t, cp.X*mmPerM, test.ShouldAlmostEqual, x, 2) // no drift back toward the old target
+}

@@ -45,12 +45,21 @@ const (
 const (
 	defaultLead   = 5 * time.Millisecond // diff-ik DefaultLead
 	minHold       = 100 * time.Millisecond
-	maxTwistHold  = 200 * time.Millisecond
+	maxHold       = 200 * time.Millisecond
 	leashS        = 0.1 // the target may lead FK(q_cmd) by this many seconds at the speed limits
 	maxSolverFail = 3   // consecutive solver failures that fault the loop
 	tolMM, tolDeg = 2.0, 2.0
 	tickWindow    = 100
 )
+
+// holdFor is how long an update's velocity or feed-forward holds: twice the interval since the previous
+// update of either kind, within [minHold, maxHold]; maxHold for the first.
+func holdFor(now, last time.Time) time.Duration {
+	if last.IsZero() {
+		return maxHold
+	}
+	return min(maxHold, max(minHold, 2*now.Sub(last)))
+}
 
 // errDone is returned by Tick once the loop is in a terminal state.
 var errDone = errors.New("servo loop done")
@@ -115,25 +124,27 @@ type Loop struct {
 	q0      []float64        // the start joints, immutable
 	target0 spatialmath.Pose // FK(q0), immutable
 
-	mu         sync.Mutex
-	target     spatialmath.Pose // mm, base frame
-	ff         [6]float64
-	holdAfter  time.Duration
-	lastSet    time.Time // last SetTarget/SetVelocity: ff hold
-	lastVel    time.Time // last SetVelocity
-	lastUpdate time.Time // dead-man
-	lastReach  float64   // rad; pointing leash
-	stopping   bool
-	rampStart  time.Time
-	final      State
-	doneAt     time.Time // first tick that saw the stream end
-	state      State
-	terminal   bool
-	cause      error
-	done       chan struct{}
-	errRing    []float64
-	tickDurs   []time.Duration
-	status     Status
+	mu        sync.Mutex
+	target    spatialmath.Pose // mm, base frame
+	ff        [6]float64
+	holdAfter time.Duration
+	lastSet   time.Time // last SetTarget/SetVelocity: the hold is measured from it
+	velocity  bool      // the last command was SetVelocity
+	// the next advance moves the target to FK(q_cmd): a velocity replaced a pose target
+	resetTarget bool
+	lastUpdate  time.Time // dead-man
+	lastReach   float64   // rad; pointing leash
+	stopping    bool
+	rampStart   time.Time
+	final       State
+	doneAt      time.Time // first tick that saw the stream end
+	state       State
+	terminal    bool
+	cause       error
+	done        chan struct{}
+	errRing     []float64
+	tickDurs    []time.Duration
+	status      Status
 
 	// Tick-goroutine only.
 	qCmd, lastStep []float64
@@ -204,7 +215,7 @@ func NewLoop(model referenceframe.Model, q0 []float64, read ReadJoints, s Solver
 }
 
 // SetTarget sets the target pose (mm, base frame) and feed-forward twist ff (m/s, rad/s); it refreshes
-// the dead-man. The target advances at ff for max(2 x the interval since the last call, 100 ms), then holds.
+// the dead-man. The target advances at ff for holdFor (100-200 ms), then holds.
 func (l *Loop) SetTarget(p spatialmath.Pose, ff [6]float64) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -212,19 +223,18 @@ func (l *Loop) SetTarget(p spatialmath.Pose, ff [6]float64) bool {
 		return false
 	}
 	now := l.clock()
-	l.holdAfter = minHold
-	if !l.lastSet.IsZero() {
-		l.holdAfter = max(minHold, 2*now.Sub(l.lastSet))
-	}
+	l.holdAfter = holdFor(now, l.lastSet)
 	l.lastSet, l.lastUpdate = now, now
 	l.target, l.ff = p, ff
+	l.velocity, l.resetTarget = false, false
 	l.errRing = l.errRing[:0]
 	return true
 }
 
-// SetVelocity advances the current target at v (m/s, rad/s) until min(2 x the interval since the previous
-// SetVelocity, 200 ms) has passed (200 ms for the first), then holds it: a twist expires unless resent.
-// It refreshes the dead-man. Both setters return false, changing nothing, once the loop is stopping or terminal.
+// SetVelocity advances the target at v (m/s, rad/s) for holdFor (100-200 ms), then holds it. The first
+// velocity after a pose target first moves the target to the commanded pose, so the arm doesn't continue
+// to the old one. It refreshes the dead-man. Both setters return false, changing nothing, once the loop is
+// stopping or terminal.
 func (l *Loop) SetVelocity(v [6]float64) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -232,11 +242,12 @@ func (l *Loop) SetVelocity(v [6]float64) bool {
 		return false
 	}
 	now := l.clock()
-	l.holdAfter = maxTwistHold
-	if !l.lastVel.IsZero() {
-		l.holdAfter = min(maxTwistHold, 2*now.Sub(l.lastVel))
+	l.holdAfter = holdFor(now, l.lastSet)
+	if !l.velocity {
+		l.resetTarget = true
 	}
-	l.lastVel, l.lastSet, l.lastUpdate = now, now, now
+	l.velocity = true
+	l.lastSet, l.lastUpdate = now, now
 	l.ff = v
 	return true
 }
@@ -265,6 +276,13 @@ func (l *Loop) beginStopLocked(final State) {
 
 // initialTarget is the pose the loop was built to hold (FK(q0), mm, base frame).
 func (l *Loop) initialTarget() spatialmath.Pose { return l.target0 }
+
+// Target is the current target pose (mm, base frame).
+func (l *Loop) Target() spatialmath.Pose {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.target
+}
 
 func (l *Loop) isStopping() bool {
 	l.mu.Lock()
@@ -516,6 +534,12 @@ func (l *Loop) fault(ctx context.Context, cause error) error {
 //     limit and the advance would grow it (vel . e > 0).
 func (l *Loop) advance(cp r3.Vector, cq quat.Number, ramping bool) (spatialmath.Pose, [6]float64) {
 	var zero [6]float64
+	if l.resetTarget {
+		q := spatialmath.Quaternion(cq)
+		l.target = spatialmath.NewPose(cp.Mul(mmPerM), &q)
+		l.resetTarget = false
+		l.errRing = l.errRing[:0]
+	}
 	vel := l.ff
 	if l.clock().Sub(l.lastSet) > l.holdAfter { // ff holds until lastSet + holdAfter
 		return l.target, zero
