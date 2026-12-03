@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1186,6 +1188,137 @@ func (tp *teleopPipeline) streamStatus() map[string]any {
 		streams[comp.name] = info
 	}
 	return streams
+}
+
+// teleopFTDCStats is what the motion service reports to FTDC about teleop. Every field is a
+// number and the set never changes, as FTDC requires. Per-stream values are combined across the
+// arm streams open at the time: counts are summed, and runways and latencies take the worst arm.
+type teleopFTDCStats struct {
+	Running        int
+	HasError       int
+	PlanCount      int64
+	ExecCount      int64
+	LastInputsMs   float64
+	LastPlanMs     float64
+	LastExecMs     float64
+	LastExecWaitMs float64
+
+	OpenArmStreams      int
+	ArmsOnUnaryFallback int
+	StreamRestarts      int64
+	TrajectoriesSkipped int64
+	TargetsPushed       int64
+
+	TargetsReceived        int64
+	TargetsDroppedByTrajex int64
+	TrajexRunwayNowMs      float64
+
+	ArmRunwayReadings              int64
+	ArmRunwayReadingsAtOrBelowZero int64
+	ArmRunwayMinMs                 float64
+	ArmRunwayMaxMs                 float64
+	TrajexRunwayReadings           int64
+	TrajexRunwayReadingsAtZero     int64
+	TrajexRunwayP50Ms              float64
+	TrajexRunwayP99Ms              float64
+	TrajexRunwayMaxMs              float64
+
+	TrajexExtendLatencyP50Ms float64
+	TrajexExtendLatencyP99Ms float64
+	TrajexExtendLatencyMaxMs float64
+	SendToArmLatencyP50Ms    float64
+	SendToArmLatencyP99Ms    float64
+	SendToArmLatencyMaxMs    float64
+
+	SampledPVATs           int64
+	CommandedStops         int64
+	SumPeakJointDegPerSec  float64
+	SumPeakJointDegPerSec2 float64
+	MaxJointDegPerSec      float64
+	MaxJointDegPerSec2     float64
+	VelLimitDegPerSec      float64
+	AccLimitDegPerSec2     float64
+}
+
+// Stats satisfies ftdc.Statser.
+func (ms *builtIn) Stats() any {
+	var out teleopFTDCStats
+	ms.teleopMu.RLock()
+	tp := ms.teleopPipeline
+	ms.teleopMu.RUnlock()
+	if tp == nil {
+		return out
+	}
+
+	out.Running = 1
+	if errPtr := tp.lastErr.Load(); errPtr != nil && *errPtr != nil {
+		out.HasError = 1
+	}
+	out.PlanCount = tp.planCount.Load()
+	out.ExecCount = tp.execCount.Load()
+	out.LastInputsMs = float64(tp.lastInputsNanos.Load()) / 1e6
+	out.LastPlanMs = float64(tp.lastPlanNanos.Load()) / 1e6
+	out.LastExecMs = float64(tp.lastExecNanos.Load()) / 1e6
+	out.LastExecWaitMs = float64(tp.lastExecWaitNanos.Load()) / 1e6
+
+	first := true
+	for _, comp := range tp.armStates() {
+		comp.mu.Lock()
+		out.StreamRestarts += comp.streamRestarts
+		out.TrajectoriesSkipped += comp.streamSkipped
+		if comp.streamFallbackUnary {
+			out.ArmsOnUnaryFallback++
+		}
+		s := comp.stream
+		comp.mu.Unlock()
+		if s == nil || s.isDone() {
+			continue
+		}
+		if len(s.opts.MoveOptions.MaxVelRadsJoints) == 0 || len(s.opts.MoveOptions.MaxAccRadsJoints) == 0 {
+			continue
+		}
+		st := s.diag.Stats()
+		out.OpenArmStreams++
+		out.TargetsPushed += s.pushed.Load()
+		out.TargetsReceived += st.JointPositionTargetsReceived
+		out.TargetsDroppedByTrajex += st.JointPositionTargetsDroppedDueToTrajexExtendError
+		out.ArmRunwayReadings += st.ArmRunwayReadings
+		out.ArmRunwayReadingsAtOrBelowZero += st.ArmRunwayReadingsAtOrBelowZero
+		out.TrajexRunwayReadings += st.TrajexRunwayReadings
+		out.TrajexRunwayReadingsAtZero += st.TrajexRunwayReadingsAtZero
+		out.SampledPVATs += st.SampledPVATs
+		out.CommandedStops += st.CommandedStops
+		out.SumPeakJointDegPerSec += st.SumPeakJointDegPerSec
+		out.SumPeakJointDegPerSec2 += st.SumPeakJointDegPerSec2
+
+		runwayNow := float64(s.trajexRunway().Microseconds()) / 1e3
+		velLimit := utils.RadToDeg(slices.Min(s.opts.MoveOptions.MaxVelRadsJoints))
+		accLimit := utils.RadToDeg(slices.Min(s.opts.MoveOptions.MaxAccRadsJoints))
+		if first {
+			first = false
+			out.TrajexRunwayNowMs = runwayNow
+			out.ArmRunwayMinMs = st.ArmRunwayMinMs
+			out.VelLimitDegPerSec = velLimit
+			out.AccLimitDegPerSec2 = accLimit
+		}
+		out.TrajexRunwayNowMs = math.Max(out.TrajexRunwayNowMs, runwayNow)
+		out.ArmRunwayMinMs = math.Min(out.ArmRunwayMinMs, st.ArmRunwayMinMs)
+		out.ArmRunwayMaxMs = math.Max(out.ArmRunwayMaxMs, st.ArmRunwayMaxMs)
+		out.TrajexRunwayP50Ms = math.Max(out.TrajexRunwayP50Ms, st.TrajexRunwayP50Ms)
+		out.TrajexRunwayP99Ms = math.Max(out.TrajexRunwayP99Ms, st.TrajexRunwayP99Ms)
+		out.TrajexRunwayMaxMs = math.Max(out.TrajexRunwayMaxMs, st.TrajexRunwayMaxMs)
+		out.TrajexExtendLatencyP50Ms = math.Max(out.TrajexExtendLatencyP50Ms, st.TrajexExtendLatencyP50Ms)
+		out.TrajexExtendLatencyP99Ms = math.Max(out.TrajexExtendLatencyP99Ms, st.TrajexExtendLatencyP99Ms)
+		out.TrajexExtendLatencyMaxMs = math.Max(out.TrajexExtendLatencyMaxMs, st.TrajexExtendLatencyMaxMs)
+		out.SendToArmLatencyP50Ms = math.Max(out.SendToArmLatencyP50Ms, st.SendToArmLatencyP50Ms)
+		out.SendToArmLatencyP99Ms = math.Max(out.SendToArmLatencyP99Ms, st.SendToArmLatencyP99Ms)
+		out.SendToArmLatencyMaxMs = math.Max(out.SendToArmLatencyMaxMs, st.SendToArmLatencyMaxMs)
+		out.MaxJointDegPerSec = math.Max(out.MaxJointDegPerSec, st.MaxJointDegPerSec)
+		out.MaxJointDegPerSec2 = math.Max(out.MaxJointDegPerSec2, st.MaxJointDegPerSec2)
+		out.VelLimitDegPerSec = math.Min(out.VelLimitDegPerSec, velLimit)
+		out.AccLimitDegPerSec2 = math.Min(out.AccLimitDegPerSec2, accLimit)
+	}
+	return out
 }
 
 // addTeleopComponent adds a component to the teleop pipeline, creating the pipeline if needed.

@@ -15,6 +15,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"go.viam.com/rdk/components/arm"
+	"go.viam.com/rdk/ftdc"
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/services/motion"
@@ -469,4 +470,33 @@ func TestTeleopConfigValidate(t *testing.T) {
 	opts = TeleopStreamConfig{MaxTargetsDroppedInARow: 3, ForceRebaseIfExtendLatencyExceedsMs: 5}.streamOptions()
 	test.That(t, opts.MaxTargetsDroppedInARowDueToTrajexExtendError, test.ShouldEqual, 3)
 	test.That(t, opts.ForceRebaseIfExtendLatencyExceeds, test.ShouldEqual, 5*time.Millisecond)
+}
+
+func TestTeleopFTDCStats(t *testing.T) {
+	ms, _, teardown := setupTeleopTest(t)
+	defer teardown()
+
+	var statser ftdc.Statser = ms
+	idle, ok := statser.Stats().(teleopFTDCStats)
+	test.That(t, ok, test.ShouldBeTrue)
+	test.That(t, idle, test.ShouldResemble, teleopFTDCStats{})
+
+	fake := &fakeTeleopArmStreamRunner{}
+	ms.teleopRunArmStream = fake.run
+	pose := teleopStart(t, ms)
+	teleopMove(t, ms, offsetPose(pose, 5), 1)
+	waitFor(t, "first target to reach the arm stream", func() bool {
+		return len(fake.snapshot().targets) > 0
+	})
+
+	running := ms.Stats().(teleopFTDCStats)
+	test.That(t, running.Running, test.ShouldEqual, 1)
+	test.That(t, running.OpenArmStreams, test.ShouldEqual, 1)
+	test.That(t, running.PlanCount, test.ShouldBeGreaterThan, 0)
+	test.That(t, running.TargetsPushed, test.ShouldBeGreaterThan, 0)
+	test.That(t, running.VelLimitDegPerSec, test.ShouldBeGreaterThan, 0)
+	test.That(t, running.AccLimitDegPerSec2, test.ShouldBeGreaterThan, 0)
+
+	teleopStop(t, ms)
+	test.That(t, ms.Stats(), test.ShouldResemble, teleopFTDCStats{})
 }

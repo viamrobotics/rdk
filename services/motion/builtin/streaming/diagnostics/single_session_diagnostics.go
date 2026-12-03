@@ -200,5 +200,14 @@ func (t *SingleSessionDiagnostics) Stats() SingleSessionStats {
 
 		MaxJointDegPerSec:  t.stats.maxJointDegPerSec,
 		MaxJointDegPerSec2: t.stats.maxJointDegPerSec2,
+
+		ArmRunwayReadings:              t.stats.armRunway.count,
+		ArmRunwayReadingsAtOrBelowZero: t.stats.armRunwayAtOrBelowZero,
+		TrajexRunwayReadings:           t.stats.trajexRunway.count,
+		TrajexRunwayReadingsAtZero:     t.stats.trajexRunwayAtZero,
+		SampledPVATs:                   t.stats.sampledPVATs,
+		CommandedStops:                 t.stats.commandedStops,
+		SumPeakJointDegPerSec:          t.stats.sumPeakDegPerSec,
+		SumPeakJointDegPerSec2:         t.stats.sumPeakDegPerSec2,
 	}
 }
