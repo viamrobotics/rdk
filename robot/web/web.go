@@ -211,7 +211,7 @@ func (svc *webService) UpdateUserPermissions(userPerms []config.UserPermission) 
 		if !checked {
 			continue
 		}
-		if newAuth != nil && !newAuth.allowed(ss.id, ss.fullMethod, resourceName) {
+		if newAuth != nil && !newAuth.allowed(ss.caller, ss.fullMethod, resourceName) {
 			ss.revoke()
 		}
 	}
@@ -221,11 +221,11 @@ func (svc *webService) UpdateUserPermissions(userPerms []config.UserPermission) 
 	streamServer := svc.streamServer
 	svc.mu.Unlock()
 	if streamServer != nil {
-		streamServer.RemoveUnauthorizedStreams(func(id grpc.Identity, name string) bool {
+		streamServer.RemoveUnauthorizedStreams(func(caller grpc.Caller, name string) bool {
 			if newAuth == nil {
 				return true
 			}
-			return newAuth.allowed(id, addStreamMethod, name)
+			return newAuth.allowed(caller, addStreamMethod, name)
 		})
 	}
 }
