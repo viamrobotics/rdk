@@ -150,7 +150,6 @@ func tryParseCapsuleFromCollisions(collisions []collision) (spatialmath.Geometry
 		return nil, nil
 	}
 
-	// Find the cylinder and spheres
 	var cyl *collision
 	var spheres []*collision
 	for i := range collisions {
@@ -158,13 +157,13 @@ func tryParseCapsuleFromCollisions(collisions []collision) (spatialmath.Geometry
 		switch {
 		case c.Geometry.Cylinder != nil:
 			if cyl != nil {
-				return nil, nil // more than one cylinder
+				return nil, nil
 			}
 			cyl = c
 		case c.Geometry.Sphere != nil:
 			spheres = append(spheres, c)
 		default:
-			return nil, nil // contains non-cylinder/sphere geometry
+			return nil, nil
 		}
 	}
 
@@ -172,19 +171,16 @@ func tryParseCapsuleFromCollisions(collisions []collision) (spatialmath.Geometry
 		return nil, nil
 	}
 
-	// Get dimensions (convert from meters to mm)
 	cylRadius := utils.MetersToMM(cyl.Geometry.Cylinder.Radius)
 	cylLength := utils.MetersToMM(cyl.Geometry.Cylinder.Length)
 	sphere1Radius := utils.MetersToMM(spheres[0].Geometry.Sphere.Radius)
 	sphere2Radius := utils.MetersToMM(spheres[1].Geometry.Sphere.Radius)
 
-	// Check that all radii match
 	const tolerance = 1e-6
 	if math.Abs(cylRadius-sphere1Radius) > tolerance || math.Abs(cylRadius-sphere2Radius) > tolerance {
 		return nil, nil
 	}
 
-	// Get origins
 	cylOrigin := spatialmath.NewZeroPose()
 	if cyl.Origin != nil {
 		cylOrigin = cyl.Origin.Parse()
@@ -198,12 +194,6 @@ func tryParseCapsuleFromCollisions(collisions []collision) (spatialmath.Geometry
 		sphere2Origin = spheres[1].Origin.Parse()
 	}
 
-	// Check sphere positions: they should be at ±(cylLength/2) along the cylinder's Z-axis
-	// relative to the cylinder's origin
-	expectedOffset := cylLength / 2
-
-	// Express the sphere offsets in the cylinder's frame, so that capsules whose axis is not the link's Z axis
-	// are recognized too.
 	s1Offset := spatialmath.PoseBetween(cylOrigin, sphere1Origin).Point()
 	s2Offset := spatialmath.PoseBetween(cylOrigin, sphere2Origin).Point()
 
@@ -211,22 +201,17 @@ func tryParseCapsuleFromCollisions(collisions []collision) (spatialmath.Geometry
 	// carry round-off that is far larger than the radius tolerance.
 	const offsetTolerance = 1e-2 // mm
 
-	// For a valid capsule, the spheres should be on opposite ends along the Z-axis
-	// One should be at +expectedOffset and one at -expectedOffset (in Z)
-	// and both should have ~0 offset in X and Y
 	if math.Abs(s1Offset.X) > offsetTolerance || math.Abs(s1Offset.Y) > offsetTolerance ||
 		math.Abs(s2Offset.X) > offsetTolerance || math.Abs(s2Offset.Y) > offsetTolerance {
 		return nil, nil
 	}
 
-	// Check Z offsets match expected positions (one positive, one negative)
+	expectedOffset := cylLength / 2
 	if !((math.Abs(s1Offset.Z-expectedOffset) < offsetTolerance && math.Abs(s2Offset.Z+expectedOffset) < offsetTolerance) ||
 		(math.Abs(s1Offset.Z+expectedOffset) < offsetTolerance && math.Abs(s2Offset.Z-expectedOffset) < offsetTolerance)) {
 		return nil, nil
 	}
 
-	// Pattern matches! Create the capsule
-	// Capsule length = cylinder length + 2*radius (total tip-to-tip)
 	capsuleLength := cylLength + 2*cylRadius
 	return spatialmath.NewCapsule(cylOrigin, cylRadius, capsuleLength, "")
 }

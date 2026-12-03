@@ -118,19 +118,19 @@ func TestCapsuleSerialization(t *testing.T) {
 	})
 
 	t.Run("rotated capsule round-trip", func(t *testing.T) {
-		for name, o := range map[string]spatialmath.Orientation{
-			"axis +X":       &spatialmath.OrientationVectorDegrees{OX: 1},
-			"axis -Y":       &spatialmath.OrientationVectorDegrees{OY: -1, Theta: 90},
-			"axis -Z":       &spatialmath.OrientationVectorDegrees{OZ: -1},
-			"oblique axis":  &spatialmath.OrientationVectorDegrees{OX: 1, OY: 2, OZ: 3, Theta: 37},
-			"large capsule": &spatialmath.OrientationVectorDegrees{OX: -2, OY: 1, OZ: 0.5, Theta: 120},
+		for _, tc := range []struct {
+			name   string
+			o      spatialmath.Orientation
+			length float64
+		}{
+			{"axis +X", &spatialmath.OrientationVectorDegrees{OX: 1}, 200},
+			{"axis -Y", &spatialmath.OrientationVectorDegrees{OY: -1, Theta: 90}, 200},
+			{"axis -Z", &spatialmath.OrientationVectorDegrees{OZ: -1}, 200},
+			{"oblique axis", &spatialmath.OrientationVectorDegrees{OX: 1, OY: 2, OZ: 3, Theta: 37}, 200},
+			{"large capsule", &spatialmath.OrientationVectorDegrees{OX: -2, OY: 1, OZ: 0.5, Theta: 120}, 2000},
 		} {
-			t.Run(name, func(t *testing.T) {
-				length := 200.
-				if name == "large capsule" {
-					length = 2000
-				}
-				capsule, err := spatialmath.NewCapsule(spatialmath.NewPose(r3.Vector{X: 10, Y: -20, Z: 30}, o), 20, length, "")
+			t.Run(tc.name, func(t *testing.T) {
+				capsule, err := spatialmath.NewCapsule(spatialmath.NewPose(r3.Vector{X: 10, Y: -20, Z: 30}, tc.o), 20, tc.length, "")
 				test.That(t, err, test.ShouldBeNil)
 
 				collisions, err := newCollisions(capsule)
