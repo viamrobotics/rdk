@@ -191,7 +191,7 @@ func newPlanSegmentContext(ctx context.Context, pc *PlanContext, start *referenc
 		pc.planOpts.CollisionBufferMM,
 		pc.request.Constraints,
 		psc.startPoses,
-		framedGoal,
+		goalInWorld,
 		pc.fs,
 		movingRobotGeometries, staticRobotGeometries,
 		movingFrameNames,
