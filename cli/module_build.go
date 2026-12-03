@@ -1634,8 +1634,9 @@ func reloadModuleActionInner(
 	// Compute reload time once, used for both the package version and config reload_time
 	reloadTime := time.Now().UTC()
 
-	// Python modules can opt in to uploading their source as the reload package instead of
-	// building, locally or in the cloud. Asked before progress output starts so the prompt renders.
+	// Python modules can opt in to reloading their source instead of building it. reload-local
+	// copies the source tarball over the shell service; reload uploads it as the cloud reload
+	// package. Asked before progress output starts so the prompt renders.
 	sourceReload := false
 	if !args.Local && args.File == "" && !args.NoBuild {
 		switch {
@@ -1656,11 +1657,6 @@ func reloadModuleActionInner(
 			}
 		}
 	}
-	// A source reload is a cloud reload whose package is the source itself rather than a build.
-	if sourceReload {
-		cloudBuild = true
-	}
-
 	// The git revision of the source being reloaded, stamped onto the reload version so the
 	// running module can be traced back to a commit. Empty when the source isn't in a git repo.
 	gitRev := readGitRevision(ctx, args.Path)
@@ -1755,6 +1751,15 @@ func reloadModuleActionInner(
 			return errors.New("your meta.json cannot have an empty build step. It is required for 'reload' and 'reload-local' commands")
 		}
 		switch {
+		case !cloudBuild && sourceReload:
+			var tmpDir string
+			buildPath, tmpDir, err = vc.packagePythonSourceReload(args.Module)
+			if err != nil {
+				return err
+			}
+			defer goutils.UncheckedErrorFunc(func() error { return os.RemoveAll(tmpDir) })
+			// Destination and reload_path on the robot use this basename.
+			manifest.Build.Path = pythonReloadArchiveName
 		case !cloudBuild:
 			err = moduleBuildLocalAction(ctx, cmd, manifest, environment)
 			buildPath = manifest.Build.Path
@@ -1897,6 +1902,9 @@ func reloadModuleActionInner(
 			// A logout during refresh is unrecoverable; surface it rather than suggesting a retry.
 			if errors.Is(err, errLoggedOut) {
 				return err
+			}
+			if sourceReload {
+				return fmt.Errorf("all %d copy attempts failed. Rerun the reload to try again", attemptCount)
 			}
 			return fmt.Errorf("all %d copy attempts failed. You can retry the copy later, "+
 				"skipping the build step with: viam module reload --no-build --part-id %s", attemptCount, partID)

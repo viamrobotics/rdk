@@ -181,7 +181,7 @@
         },
         "reload_from_source": {
           "type": "boolean",
-          "description": "Python modules only. When true, 'viam module reload' and 'reload-local' skip the build and upload the module source as the reload package. On the machine, the generated run.sh installs dependencies with uv and runs src/main.py."
+          "description": "Python modules only. When true, 'viam module reload' and 'reload-local' skip the build and send the module source instead: 'reload' uploads it as the cloud reload package, and 'reload-local' copies it to the machine over the shell service. On the machine, the generated run.sh installs dependencies with uv and runs src/main.py."
         }
       }
     }
