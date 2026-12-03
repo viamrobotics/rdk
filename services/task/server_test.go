@@ -75,7 +75,7 @@ func TestServerGetTaskStatus(t *testing.T) {
 		return task.Status{
 			Phase:      task.PhaseRunning,
 			StartedAt:  startedAt,
-			Progress:   &task.Progress{Message: "p", Fraction: 0.1},
+			Progress:   &task.Progress{Message: "p", Fraction: task.Fraction(0.1)},
 			LastResult: &task.Result{Outcome: "done", Output: map[string]interface{}{"x": 1.0}},
 		}, nil
 	}
@@ -84,6 +84,7 @@ func TestServerGetTaskStatus(t *testing.T) {
 	test.That(t, resp.Phase, test.ShouldEqual, pb.Phase_PHASE_RUNNING)
 	test.That(t, resp.StartedAt.AsTime().Equal(startedAt), test.ShouldBeTrue)
 	test.That(t, resp.Progress.Message, test.ShouldEqual, "p")
+	test.That(t, *resp.Progress.Fraction, test.ShouldEqual, 0.1)
 	test.That(t, resp.LastResult.Outcome, test.ShouldEqual, "done")
 	test.That(t, resp.LastResult.Output.AsMap(), test.ShouldResemble, map[string]interface{}{"x": 1.0})
 
@@ -97,5 +98,19 @@ func TestServerGetTaskStatus(t *testing.T) {
 	test.That(t, resp.LastResult, test.ShouldBeNil)
 
 	_, err = server.GetTaskStatus(context.Background(), &pb.GetTaskStatusRequest{Name: "nope"})
+	test.That(t, resource.IsNotFoundError(err), test.ShouldBeTrue)
+}
+
+func TestServerStop(t *testing.T) {
+	server, injectTask := newServer(t)
+	var stopped bool
+	injectTask.StopFunc = func(ctx context.Context, extra map[string]interface{}) error {
+		stopped = true
+		return nil
+	}
+	_, err := server.Stop(context.Background(), &pb.StopRequest{Name: "task1"})
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, stopped, test.ShouldBeTrue)
+	_, err = server.Stop(context.Background(), &pb.StopRequest{Name: "nope"})
 	test.That(t, resource.IsNotFoundError(err), test.ShouldBeTrue)
 }

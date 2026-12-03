@@ -17,7 +17,7 @@ func TestRunnerOneAtATime(t *testing.T) {
 	svc := task.NewFromFunc(task.Named("t"), func(
 		ctx context.Context, input map[string]interface{}, report task.ProgressFunc,
 	) (task.Result, error) {
-		report(task.Progress{Message: "half", Fraction: 0.5})
+		report(task.Progress{Message: "half", Fraction: task.Fraction(0.5)})
 		close(started)
 		select {
 		case <-release:
@@ -44,7 +44,7 @@ func TestRunnerOneAtATime(t *testing.T) {
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, st.Phase, test.ShouldEqual, task.PhaseRunning)
 	test.That(t, st.StartedAt.IsZero(), test.ShouldBeFalse)
-	test.That(t, st.Progress, test.ShouldResemble, &task.Progress{Message: "half", Fraction: 0.5})
+	test.That(t, st.Progress, test.ShouldResemble, &task.Progress{Message: "half", Fraction: task.Fraction(0.5)})
 
 	_, err = svc.Run(context.Background(), nil, nil)
 	test.That(t, errors.Is(err, task.ErrAlreadyRunning), test.ShouldBeTrue)

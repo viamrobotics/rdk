@@ -13,6 +13,7 @@ type Task struct {
 	name              resource.Name
 	RunFunc           func(ctx context.Context, input, extra map[string]interface{}) (task.Result, error)
 	GetTaskStatusFunc func(ctx context.Context, extra map[string]interface{}) (task.Status, error)
+	StopFunc          func(ctx context.Context, extra map[string]interface{}) error
 	DoFunc            func(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, error)
 	CloseFunc         func(ctx context.Context) error
 }
@@ -41,6 +42,14 @@ func (t *Task) GetTaskStatus(ctx context.Context, extra map[string]interface{}) 
 		return t.Service.GetTaskStatus(ctx, extra)
 	}
 	return t.GetTaskStatusFunc(ctx, extra)
+}
+
+// Stop calls the injected StopFunc or the real version.
+func (t *Task) Stop(ctx context.Context, extra map[string]interface{}) error {
+	if t.StopFunc == nil {
+		return t.Service.Stop(ctx, extra)
+	}
+	return t.StopFunc(ctx, extra)
 }
 
 // DoCommand calls the injected DoCommand or the real version.

@@ -29,15 +29,18 @@ const (
 )
 
 type command struct {
-	kind    cmdKind
-	event   string
-	payload map[string]interface{}
-	reply   chan commandResult
+	kind        cmdKind
+	event       string
+	payload     map[string]interface{}
+	expectedSeq *uint64
+	reply       chan commandResult
 }
 
 type commandResult struct {
 	handled bool
 	path    []string
+	seq     uint64
+	err     error
 }
 
 // execution is one run of a state's task.
@@ -100,12 +103,13 @@ type builtIn struct {
 	exec           *execution
 	activeWatchers map[*node]context.CancelFunc
 
-	// Published for readers.
+	// Published for readers. seq is written by loop only, under snapMu.
 	snapMu   sync.RWMutex
 	snap     statemachine.State
 	snapExec *execution
 	history  []statemachine.JobHistory
 	jobID    string
+	seq      uint64
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -189,7 +193,13 @@ func (b *builtIn) loop() {
 		case d := <-b.taskDone:
 			b.handleTaskDone(d)
 		case e := <-b.events:
-			b.handleEvent(e.event, e.payload)
+			// A watcher event already queued when the machine stopped or faulted
+			// must not move it: only Reset or a person's SendEvent may.
+			if b.status != statemachine.StatusRunning {
+				b.logger.Debugw("watcher event dropped: machine is not running", "event", e.event, "status", b.status.String())
+				continue
+			}
+			b.handleEvent(e.event, e.payload, statemachine.SourceWatcher)
 		}
 	}
 }
@@ -197,26 +207,29 @@ func (b *builtIn) loop() {
 func (b *builtIn) handleCommand(c command) commandResult {
 	switch c.kind {
 	case cmdEvent:
-		handled := b.handleEvent(c.event, c.payload)
-		return commandResult{handled: handled, path: b.active.path()}
+		if c.expectedSeq != nil && *c.expectedSeq != b.seq {
+			return commandResult{path: b.active.path(), seq: b.seq, err: statemachine.ErrSeqMismatch}
+		}
+		handled := b.handleEvent(c.event, c.payload, statemachine.SourceEvent)
+		return commandResult{handled: handled, path: b.active.path(), seq: b.seq}
 	case cmdStop:
 		b.stop()
 	case cmdReset:
 		b.reset()
 	}
-	return commandResult{path: b.active.path()}
+	return commandResult{path: b.active.path(), seq: b.seq}
 }
 
 // handleEvent looks an event up from the active state outward and takes the
 // first transition that matches. An unmatched event is dropped.
-func (b *builtIn) handleEvent(event string, payload map[string]interface{}) bool {
+func (b *builtIn) handleEvent(event string, payload map[string]interface{}, source statemachine.TransitionSource) bool {
 	handler, target, ok := lookup(b.active, event)
 	if !ok {
 		b.logger.Debugw("event has no transition in the active state or its ancestors; dropped", "event", event, "state", b.active.pathString())
 		return false
 	}
-	b.logger.Infow("event", "event", event, "state", b.active.pathString(), "target", target)
-	b.takeTransition(handler, target, event, statemachine.SourceEvent, payload, nil)
+	b.logger.Infow("event", "event", event, "state", b.active.pathString(), "target", target, "source", source.String())
+	b.takeTransition(handler, target, event, source, payload, nil)
 	return true
 }
 
@@ -454,11 +467,27 @@ func (b *builtIn) cancelCurrent() bool {
 	}
 }
 
+// pauseWatchers cancels every running watcher. enter starts them again when
+// the machine next moves.
+func (b *builtIn) pauseWatchers() {
+	for n, cancel := range b.activeWatchers {
+		cancel()
+		delete(b.activeWatchers, n)
+	}
+}
+
+// stop holds a running machine where it is. A stopped or faulted machine is
+// left as it is, so Stop never hides a fault.
 func (b *builtIn) stop() {
+	if b.status != statemachine.StatusRunning {
+		b.logger.Infow("stop ignored: machine is not running", "state", b.active.pathString(), "status", b.status.String())
+		return
+	}
 	b.logger.Infow("stop", "state", b.active.pathString())
 	if !b.cancelCurrent() {
 		return
 	}
+	b.pauseWatchers()
 	b.status = statemachine.StatusStopped
 	path := b.active.path()
 	b.record(statemachine.Transition{
@@ -489,6 +518,7 @@ func (b *builtIn) newJob() {
 func (b *builtIn) fault(reason string, result *task.Result) {
 	b.logger.Errorw("state machine faulted", "state", b.active.pathString(), "reason", reason)
 	b.exec = nil
+	b.pauseWatchers()
 	b.status = statemachine.StatusFaulted
 	path := b.active.path()
 	if result == nil {
@@ -506,6 +536,8 @@ func (b *builtIn) fault(reason string, result *task.Result) {
 func (b *builtIn) record(tr statemachine.Transition) {
 	b.snapMu.Lock()
 	defer b.snapMu.Unlock()
+	b.seq++
+	tr.Seq = b.seq
 	n := len(b.history)
 	if n == 0 || b.history[n-1].JobID != b.jobID {
 		b.history = append(b.history, statemachine.JobHistory{JobID: b.jobID, StartedAt: tr.Timestamp})
@@ -531,7 +563,7 @@ func (b *builtIn) publish() {
 	b.snapMu.Lock()
 	defer b.snapMu.Unlock()
 	b.snap = statemachine.State{
-		Path: b.active.path(), Status: b.status, Context: copyMap(b.context), EnteredAt: b.enteredAt, JobID: b.jobID,
+		Path: b.active.path(), Status: b.status, Context: copyMap(b.context), EnteredAt: b.enteredAt, JobID: b.jobID, Seq: b.seq,
 	}
 	b.snapExec = b.exec
 }
@@ -566,12 +598,17 @@ func (b *builtIn) GetState(ctx context.Context, extra map[string]interface{}) (s
 	return st, nil
 }
 
-func (b *builtIn) SendEvent(ctx context.Context, event string, payload, extra map[string]interface{}) (statemachine.EventResult, error) {
-	r, err := b.send(ctx, command{kind: cmdEvent, event: event, payload: payload})
+func (b *builtIn) SendEvent(
+	ctx context.Context, event string, payload map[string]interface{}, expectedSeq *uint64, extra map[string]interface{},
+) (statemachine.EventResult, error) {
+	r, err := b.send(ctx, command{kind: cmdEvent, event: event, payload: payload, expectedSeq: expectedSeq})
 	if err != nil {
 		return statemachine.EventResult{}, err
 	}
-	return statemachine.EventResult{Handled: r.handled, Path: r.path}, nil
+	if r.err != nil {
+		return statemachine.EventResult{}, r.err
+	}
+	return statemachine.EventResult{Handled: r.handled, Path: r.path, Seq: r.seq}, nil
 }
 
 func (b *builtIn) GetHistory(
@@ -595,12 +632,6 @@ func (b *builtIn) GetHistory(
 
 func (b *builtIn) GetDefinition(ctx context.Context, extra map[string]interface{}) (statemachine.Definition, error) {
 	return b.definition, nil
-}
-
-func (b *builtIn) CurrentJobID(ctx context.Context, extra map[string]interface{}) (string, error) {
-	b.snapMu.RLock()
-	defer b.snapMu.RUnlock()
-	return b.jobID, nil
 }
 
 func (b *builtIn) Stop(ctx context.Context, extra map[string]interface{}) error {

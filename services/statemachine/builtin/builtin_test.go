@@ -3,6 +3,7 @@ package builtin
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,7 +37,7 @@ func newControlledTask(name string) *controlledTask {
 		ct.runs.Add(1)
 		ct.lastInput = input
 		ct.started <- struct{}{}
-		report(task.Progress{Message: "working", Fraction: 0.5})
+		report(task.Progress{Message: "working", Fraction: task.Fraction(0.5)})
 		select {
 		case <-ctx.Done():
 			return task.Result{}, ctx.Err()
@@ -156,22 +157,37 @@ func TestFlatMachine(t *testing.T) {
 	test.That(t, st.EnteredAt.IsZero(), test.ShouldBeFalse)
 	test.That(t, st.TaskProgress, test.ShouldBeNil)
 
-	res, err := svc.SendEvent(ctx, "nothing", nil, nil)
+	test.That(t, st.Seq, test.ShouldEqual, uint64(1))
+
+	res, err := svc.SendEvent(ctx, "nothing", nil, nil, nil)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, res.Handled, test.ShouldBeFalse)
 	test.That(t, res.Path, test.ShouldResemble, []string{"idle"})
+	test.That(t, res.Seq, test.ShouldEqual, uint64(1))
 
-	res, err = svc.SendEvent(ctx, "go", map[string]interface{}{"glass": "a"}, nil)
+	// A guarded event from a stale read fails and changes nothing.
+	stale := uint64(0)
+	_, err = svc.SendEvent(ctx, "go", nil, &stale, nil)
+	test.That(t, errors.Is(err, statemachine.ErrSeqMismatch), test.ShouldBeTrue)
+	test.That(t, work.runs.Load(), test.ShouldEqual, 0)
+	st, err = svc.GetState(ctx, nil)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, st.Path, test.ShouldResemble, []string{"idle"})
+	test.That(t, st.Seq, test.ShouldEqual, uint64(1))
+
+	current := st.Seq
+	res, err = svc.SendEvent(ctx, "go", map[string]interface{}{"glass": "a"}, &current, nil)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, res.Handled, test.ShouldBeTrue)
 	test.That(t, res.Path, test.ShouldResemble, []string{"working"})
+	test.That(t, res.Seq, test.ShouldEqual, uint64(2))
 	work.waitStarted(t)
 
 	testutils.WaitForAssertion(t, func(tb testing.TB) {
 		tb.Helper()
 		st, err := svc.GetState(ctx, nil)
 		test.That(tb, err, test.ShouldBeNil)
-		test.That(tb, st.TaskProgress, test.ShouldResemble, &task.Progress{Message: "working", Fraction: 0.5})
+		test.That(tb, st.TaskProgress, test.ShouldResemble, &task.Progress{Message: "working", Fraction: task.Fraction(0.5)})
 	})
 
 	work.finish(t, task.Done(map[string]interface{}{"glass_pose": "p"}))
@@ -180,6 +196,10 @@ func TestFlatMachine(t *testing.T) {
 
 	history := allTransitions(t, svc)
 	test.That(t, history, test.ShouldHaveLength, 3)
+	for i, tr := range history {
+		test.That(t, tr.Seq, test.ShouldEqual, uint64(i+1))
+	}
+	test.That(t, st.Seq, test.ShouldEqual, uint64(3))
 	test.That(t, history[0].From, test.ShouldResemble, []string{})
 	test.That(t, history[0].To, test.ShouldResemble, []string{"idle"})
 	test.That(t, history[0].Trigger, test.ShouldEqual, statemachine.TriggerInitial)
@@ -203,7 +223,7 @@ func TestFlatMachine(t *testing.T) {
 	test.That(t, lastTransition(t, svc).Trigger, test.ShouldEqual, "done")
 
 	// A Go error becomes the outcome "error", which bubbles to the machine-level handler.
-	_, err = svc.SendEvent(ctx, "go", nil, nil)
+	_, err = svc.SendEvent(ctx, "go", nil, nil, nil)
 	test.That(t, err, test.ShouldBeNil)
 	work.waitStarted(t)
 	work.finish(t, task.Result{Outcome: "fail"})
@@ -213,12 +233,14 @@ func TestFlatMachine(t *testing.T) {
 	def, err := svc.GetDefinition(ctx, nil)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, def.Initial, test.ShouldEqual, "idle")
-	test.That(t, def.On, test.ShouldResemble, map[string]string{"error": "faulted"})
+	test.That(t, def.On, test.ShouldResemble, map[string]statemachine.TransitionTarget{"error": stateTarget("faulted")})
 	test.That(t, def.Events, test.ShouldResemble, []string{"ack", "done", "error", "go", "no_glass"})
 	test.That(t, def.States, test.ShouldResemble, []statemachine.StateDefinition{
-		{Path: []string{"faulted"}, On: map[string]string{"ack": "idle"}},
-		{Path: []string{"idle"}, On: map[string]string{"go": "working"}},
-		{Path: []string{"working"}, On: map[string]string{"done": "idle", "no_glass": "idle"}, Task: "work"},
+		{Path: []string{"faulted"}, On: map[string]statemachine.TransitionTarget{"ack": stateTarget("idle")}},
+		{Path: []string{"idle"}, On: map[string]statemachine.TransitionTarget{"go": stateTarget("working")}},
+		{Path: []string{"working"}, On: map[string]statemachine.TransitionTarget{
+			"done": stateTarget("idle"), "no_glass": stateTarget("idle"),
+		}, Task: "work"},
 	})
 
 	status, err := svc.Status(ctx)
@@ -249,18 +271,25 @@ func TestUnhandledErrorFaultsAndResetRecovers(t *testing.T) {
 	test.That(t, st.Path, test.ShouldResemble, []string{"working"})
 
 	// Faulted: nothing runs until Reset or an event with a transition out.
-	res, err := svc.SendEvent(ctx, "go", nil, nil)
+	res, err := svc.SendEvent(ctx, "go", nil, nil, nil)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, res.Handled, test.ShouldBeFalse)
 	test.That(t, work.runs.Load(), test.ShouldEqual, 1)
 
-	jobBefore, err := svc.CurrentJobID(ctx, nil)
+	// Stop never hides a fault: the status and history are untouched.
+	test.That(t, svc.Stop(ctx, nil), test.ShouldBeNil)
+	st, err = svc.GetState(ctx, nil)
 	test.That(t, err, test.ShouldBeNil)
+	test.That(t, st.Status, test.ShouldEqual, statemachine.StatusFaulted)
+	test.That(t, lastTransition(t, svc).Source, test.ShouldEqual, statemachine.SourceFault)
+
+	jobBefore := st.JobID
 	test.That(t, jobBefore, test.ShouldNotBeEmpty)
 	test.That(t, svc.Reset(ctx, nil), test.ShouldBeNil)
 	waitForStatus(t, svc, statemachine.StatusRunning)
-	jobAfter, err := svc.CurrentJobID(ctx, nil)
+	st, err = svc.GetState(ctx, nil)
 	test.That(t, err, test.ShouldBeNil)
+	jobAfter := st.JobID
 	test.That(t, jobAfter, test.ShouldNotBeEmpty)
 	test.That(t, jobAfter, test.ShouldNotEqual, jobBefore)
 	work.waitStarted(t)
@@ -386,7 +415,7 @@ func TestPreemption(t *testing.T) {
 	work.waitStarted(t)
 
 	// The task honors cancellation: the event preempts it and the next state enters.
-	res, err := svc.SendEvent(ctx, "estop", nil, nil)
+	res, err := svc.SendEvent(ctx, "estop", nil, nil, nil)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, res.Handled, test.ShouldBeTrue)
 	test.That(t, res.Path, test.ShouldResemble, []string{"faulted"})
@@ -419,7 +448,7 @@ func TestPreemptionTimeoutFaults(t *testing.T) {
 	ctx := context.Background()
 	// The event must find the task running, or cancellation wins before it starts.
 	<-started
-	res, err := svc.SendEvent(ctx, "stop_it", nil, nil)
+	res, err := svc.SendEvent(ctx, "stop_it", nil, nil, nil)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, res.Handled, test.ShouldBeTrue)
 	test.That(t, res.Path, test.ShouldResemble, []string{"working"})
@@ -453,13 +482,70 @@ func TestStopHoldsUntilEvent(t *testing.T) {
 	test.That(t, st.TaskProgress, test.ShouldBeNil)
 	test.That(t, work.runs.Load(), test.ShouldEqual, 1)
 
-	res, err := svc.SendEvent(ctx, "again", nil, nil)
+	res, err := svc.SendEvent(ctx, "again", nil, nil, nil)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, res.Handled, test.ShouldBeTrue)
 	work.waitStarted(t)
 	waitForStatus(t, svc, statemachine.StatusRunning)
 	work.finish(t, task.Done(nil))
 	waitForPath(t, svc, "idle")
+}
+
+// A stopped machine holds until a person acts: its watchers are paused, so a
+// condition that would otherwise raise an event moves nothing. SendEvent
+// resumes it, and the watchers with it.
+func TestStopPausesWatchers(t *testing.T) {
+	var pressed atomic.Bool
+	button := inject.NewSensor("button")
+	polls := make(chan struct{}, 64)
+	button.ReadingsFunc = func(ctx context.Context, extra map[string]interface{}) (map[string]interface{}, error) {
+		select {
+		case polls <- struct{}{}:
+		default:
+		}
+		return map[string]interface{}{"pressed": pressed.Load()}, nil
+	}
+	work := newControlledTask("work")
+	deps := resource.Dependencies{button.Name(): button, work.Name(): work}
+	cfg := &Config{
+		Initial: "working",
+		Watchers: []WatcherConfig{{
+			Resource: "button", Method: "Readings", Condition: map[string]interface{}{"pressed": true}, Poll: "5ms", Event: "estop",
+		}},
+		On: map[string]string{"estop": "faulted"},
+		States: map[string]*StateConfig{
+			"working": {Task: resourceTask("work"), On: map[string]string{"done": "idle", "again": "working"}},
+			"idle":    {},
+			"faulted": {},
+		},
+	}
+	svc := newMachine(t, cfg, deps)
+	ctx := context.Background()
+	work.waitStarted(t)
+	<-polls
+
+	test.That(t, svc.Stop(ctx, nil), test.ShouldBeNil)
+	waitForStatus(t, svc, statemachine.StatusStopped)
+	for len(polls) > 0 {
+		<-polls
+	}
+	pressed.Store(true)
+	time.Sleep(40 * time.Millisecond)
+	test.That(t, polls, test.ShouldBeEmpty)
+	st, err := svc.GetState(ctx, nil)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, st.Status, test.ShouldEqual, statemachine.StatusStopped)
+	test.That(t, st.Path, test.ShouldResemble, []string{"working"})
+	// A second Stop is a no-op: no transition is recorded.
+	test.That(t, svc.Stop(ctx, nil), test.ShouldBeNil)
+	test.That(t, allTransitions(t, svc), test.ShouldHaveLength, 2)
+
+	// SendEvent resumes the machine; the watcher restarts and sees the button.
+	res, err := svc.SendEvent(ctx, "again", nil, nil, nil)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, res.Handled, test.ShouldBeTrue)
+	waitForPath(t, svc, "faulted")
+	test.That(t, lastTransition(t, svc).Source, test.ShouldEqual, statemachine.SourceWatcher)
 }
 
 // wineBot is the spec's example: two modes sharing one sub-machine, errors
@@ -524,16 +610,29 @@ func TestNestedMachine(t *testing.T) {
 	test.That(t, def.Initial, test.ShouldEqual, "manual")
 	test.That(t, def.States, test.ShouldHaveLength, 12)
 	test.That(t, def.States[0], test.ShouldResemble, statemachine.StateDefinition{
-		Path: []string{"auto"}, Initial: "watching", On: map[string]string{},
+		Path: []string{"auto"}, Initial: "watching", On: map[string]statemachine.TransitionTarget{},
 	})
+	// Targets come back resolved: a sibling by its full path, $done as the
+	// sub-machine that exits, $history as the scope it re-enters.
 	test.That(t, def.States[2], test.ShouldResemble, statemachine.StateDefinition{
-		Path: []string{"auto", "pour", "picking_glass"}, On: map[string]string{"done": "pouring", "no_glass": "$done"}, Task: "pick_glass",
+		Path: []string{"auto", "pour", "picking_glass"},
+		On: map[string]statemachine.TransitionTarget{
+			"done":     stateTarget("auto", "pour", "pouring"),
+			"no_glass": {Kind: statemachine.TargetKindDone, Path: []string{"auto", "pour"}, Name: "$done"},
+		},
+		Task: "pick_glass",
 	})
+	recoverDef := def.States[slices.IndexFunc(def.States, func(s statemachine.StateDefinition) bool { return s.Path[0] == "recover" })]
+	test.That(t, recoverDef.On["done"], test.ShouldResemble, statemachine.TransitionTarget{
+		Kind: statemachine.TargetKindHistory, Path: []string{}, Name: "$history",
+	})
+	test.That(t, recoverDef.On["error"], test.ShouldResemble, stateTarget("faulted"))
+	test.That(t, def.On["estop"], test.ShouldResemble, stateTarget("faulted"))
 	test.That(t, def.Events, test.ShouldContain, "pour_button")
 	test.That(t, def.Events, test.ShouldContain, "set_mode.auto")
 
 	// Manual pour: button -> sub-machine -> $done -> idle.
-	res, err := svc.SendEvent(ctx, "pour_button", nil, nil)
+	res, err := svc.SendEvent(ctx, "pour_button", nil, nil, nil)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, res.Path, test.ShouldResemble, []string{"manual", "pour", "picking_glass"})
 	pick.waitStarted(t)
@@ -546,7 +645,7 @@ func TestNestedMachine(t *testing.T) {
 
 	// no_glass exits the sequence early with the sequence's outcome; nothing in
 	// manual handles no_glass, so the machine faults where it stands.
-	_, err = svc.SendEvent(ctx, "pour_button", nil, nil)
+	_, err = svc.SendEvent(ctx, "pour_button", nil, nil, nil)
 	test.That(t, err, test.ShouldBeNil)
 	pick.waitStarted(t)
 	pick.finish(t, task.Result{Outcome: "no_glass"})
@@ -557,7 +656,7 @@ func TestNestedMachine(t *testing.T) {
 
 	// An event with a transition out leaves the fault; switching modes preempts
 	// whatever child is running.
-	res, err = svc.SendEvent(ctx, "set_mode.auto", nil, nil)
+	res, err = svc.SendEvent(ctx, "set_mode.auto", nil, nil, nil)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, res.Path, test.ShouldResemble, []string{"auto", "watching"})
 	watch.waitStarted(t)
@@ -575,10 +674,10 @@ func TestNestedMachine(t *testing.T) {
 	pick.waitStarted(t)
 
 	// estop from anywhere; ack back to manual's initial state.
-	res, err = svc.SendEvent(ctx, "estop", nil, nil)
+	res, err = svc.SendEvent(ctx, "estop", nil, nil, nil)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, res.Path, test.ShouldResemble, []string{"faulted"})
-	res, err = svc.SendEvent(ctx, "ack", nil, nil)
+	res, err = svc.SendEvent(ctx, "ack", nil, nil, nil)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, res.Path, test.ShouldResemble, []string{"manual", "idle"})
 
@@ -670,8 +769,11 @@ func TestBuiltinTasksAndWatchers(t *testing.T) {
 	// The machine-level watcher fires on the rising edge of its condition, from any state.
 	pressed.Store(true)
 	waitForPath(t, svc, "faulted")
+	estop := lastTransition(t, svc)
+	test.That(t, estop.Trigger, test.ShouldEqual, "estop")
+	test.That(t, estop.Source, test.ShouldEqual, statemachine.SourceWatcher)
 	glasses.Store(0)
-	res, err := svc.SendEvent(ctx, "ack", nil, nil)
+	res, err := svc.SendEvent(ctx, "ack", nil, nil, nil)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, res.Path, test.ShouldResemble, []string{"watching"})
 	// Still pressed: no second event until it is released and pressed again.
@@ -738,4 +840,8 @@ func TestConfigValidation(t *testing.T) {
 	}, logging.NewTestLogger(t))
 	test.That(t, err, test.ShouldNotBeNil)
 	_ = generic.API
+}
+
+func stateTarget(path ...string) statemachine.TransitionTarget {
+	return statemachine.TransitionTarget{Kind: statemachine.TargetKindState, Path: path, Name: path[len(path)-1]}
 }

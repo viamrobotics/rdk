@@ -2,11 +2,14 @@ package statemachine
 
 import (
 	"context"
+	"errors"
 
 	commonpb "go.viam.com/api/common/v1"
 	pb "go.viam.com/api/service/statemachine/v1"
 	taskpb "go.viam.com/api/service/task/v1"
 	"go.viam.com/utils/protoutils"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"go.viam.com/rdk/logging"
@@ -46,6 +49,7 @@ func (server *serviceServer) GetState(ctx context.Context, req *pb.GetStateReque
 		Context:      contextPb,
 		TaskProgress: task.ProgressToProto(st.TaskProgress),
 		JobId:        st.JobID,
+		Seq:          st.Seq,
 	}
 	if !st.EnteredAt.IsZero() {
 		resp.EnteredAt = timestamppb.New(st.EnteredAt)
@@ -59,11 +63,14 @@ func (server *serviceServer) SendEvent(ctx context.Context, req *pb.SendEventReq
 	if err != nil {
 		return nil, err
 	}
-	res, err := svc.SendEvent(ctx, req.Event, req.Payload.AsMap(), req.Extra.AsMap())
+	res, err := svc.SendEvent(ctx, req.Event, req.Payload.AsMap(), req.ExpectedSeq, req.Extra.AsMap())
 	if err != nil {
+		if errors.Is(err, ErrSeqMismatch) {
+			return nil, status.Error(codes.Aborted, err.Error())
+		}
 		return nil, err
 	}
-	return &pb.SendEventResponse{Handled: res.Handled, Path: res.Path}, nil
+	return &pb.SendEventResponse{Handled: res.Handled, Path: res.Path, Seq: res.Seq}, nil
 }
 
 // GetHistory returns the retained transitions grouped by job.
@@ -84,8 +91,8 @@ func (server *serviceServer) GetHistory(ctx context.Context, req *pb.GetHistoryR
 		}
 		for _, tr := range job.Transitions {
 			trPb := &pb.Transition{
-				From: tr.From, To: tr.To, Trigger: tr.Trigger, Timestamp: timestamppb.New(tr.Timestamp),
-				Source: SourceToProto(tr.Source),
+				FromPath: tr.From, ToPath: tr.To, Trigger: tr.Trigger, Timestamp: timestamppb.New(tr.Timestamp),
+				Source: SourceToProto(tr.Source), Seq: tr.Seq,
 			}
 			if tr.TaskResult != nil {
 				output, err := protoutils.StructToStructPb(tr.TaskResult.Output)
@@ -112,21 +119,6 @@ func (server *serviceServer) GetDefinition(ctx context.Context, req *pb.GetDefin
 		return nil, err
 	}
 	return DefinitionToProto(def), nil
-}
-
-// GetCurrentJobId returns the id of the machine's current job.
-//
-//nolint:revive // the generated gRPC interface spells it Id.
-func (server *serviceServer) GetCurrentJobId(ctx context.Context, req *pb.GetCurrentJobIdRequest) (*pb.GetCurrentJobIdResponse, error) {
-	svc, err := server.coll.Resource(req.Name)
-	if err != nil {
-		return nil, err
-	}
-	jobID, err := svc.CurrentJobID(ctx, req.Extra.AsMap())
-	if err != nil {
-		return nil, err
-	}
-	return &pb.GetCurrentJobIdResponse{JobId: jobID}, nil
 }
 
 // Stop holds the machine.

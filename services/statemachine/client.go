@@ -2,10 +2,13 @@ package statemachine
 
 import (
 	"context"
+	"errors"
 
 	pb "go.viam.com/api/service/statemachine/v1"
 	"go.viam.com/utils/protoutils"
 	"go.viam.com/utils/rpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"go.viam.com/rdk/logging"
 	rprotoutils "go.viam.com/rdk/protoutils"
@@ -53,6 +56,7 @@ func (c *client) GetState(ctx context.Context, extra map[string]interface{}) (St
 		Context:      resp.Context.AsMap(),
 		TaskProgress: task.ProgressFromProto(resp.TaskProgress),
 		JobID:        resp.JobId,
+		Seq:          resp.Seq,
 	}
 	if resp.EnteredAt != nil {
 		st.EnteredAt = resp.EnteredAt.AsTime()
@@ -60,7 +64,9 @@ func (c *client) GetState(ctx context.Context, extra map[string]interface{}) (St
 	return st, nil
 }
 
-func (c *client) SendEvent(ctx context.Context, event string, payload, extra map[string]interface{}) (EventResult, error) {
+func (c *client) SendEvent(
+	ctx context.Context, event string, payload map[string]interface{}, expectedSeq *uint64, extra map[string]interface{},
+) (EventResult, error) {
 	payloadPb, err := protoutils.StructToStructPb(payload)
 	if err != nil {
 		return EventResult{}, err
@@ -69,11 +75,16 @@ func (c *client) SendEvent(ctx context.Context, event string, payload, extra map
 	if err != nil {
 		return EventResult{}, err
 	}
-	resp, err := c.client.SendEvent(ctx, &pb.SendEventRequest{Name: c.name, Event: event, Payload: payloadPb, Extra: ext})
+	resp, err := c.client.SendEvent(ctx, &pb.SendEventRequest{
+		Name: c.name, Event: event, Payload: payloadPb, ExpectedSeq: expectedSeq, Extra: ext,
+	})
 	if err != nil {
+		if status.Code(err) == codes.Aborted {
+			return EventResult{}, errors.Join(ErrSeqMismatch, err)
+		}
 		return EventResult{}, err
 	}
-	return EventResult{Handled: resp.Handled, Path: resp.Path}, nil
+	return EventResult{Handled: resp.Handled, Path: resp.Path, Seq: resp.Seq}, nil
 }
 
 func (c *client) GetHistory(ctx context.Context, jobID string, limit int, extra map[string]interface{}) ([]JobHistory, error) {
@@ -93,8 +104,8 @@ func (c *client) GetHistory(ctx context.Context, jobID string, limit int, extra 
 		}
 		for _, tr := range jobPb.Transitions {
 			t := Transition{
-				From: tr.From, To: tr.To, Trigger: tr.Trigger, TaskResult: task.ResultFromProto(tr.TaskResult),
-				Source: SourceFromProto(tr.Source),
+				From: tr.FromPath, To: tr.ToPath, Trigger: tr.Trigger, TaskResult: task.ResultFromProto(tr.TaskResult),
+				Source: SourceFromProto(tr.Source), Seq: tr.Seq,
 			}
 			if tr.Timestamp != nil {
 				t.Timestamp = tr.Timestamp.AsTime()
@@ -116,18 +127,6 @@ func (c *client) GetDefinition(ctx context.Context, extra map[string]interface{}
 		return Definition{}, err
 	}
 	return DefinitionFromProto(resp), nil
-}
-
-func (c *client) CurrentJobID(ctx context.Context, extra map[string]interface{}) (string, error) {
-	ext, err := protoutils.StructToStructPb(extra)
-	if err != nil {
-		return "", err
-	}
-	resp, err := c.client.GetCurrentJobId(ctx, &pb.GetCurrentJobIdRequest{Name: c.name, Extra: ext})
-	if err != nil {
-		return "", err
-	}
-	return resp.JobId, nil
 }
 
 func (c *client) Stop(ctx context.Context, extra map[string]interface{}) error {

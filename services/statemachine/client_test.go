@@ -63,8 +63,9 @@ func TestClient(t *testing.T) {
 			Status:       statemachine.StatusStopped,
 			Context:      map[string]interface{}{"pour_ml": 150.0},
 			EnteredAt:    enteredAt,
-			TaskProgress: &task.Progress{Message: "m", Fraction: 0.5},
+			TaskProgress: &task.Progress{Message: "m", Fraction: task.Fraction(0.5)},
 			JobID:        "job-1",
+			Seq:          7,
 		}, nil
 	}
 	st, err := client.GetState(ctx, map[string]interface{}{"e": 1.0})
@@ -74,7 +75,8 @@ func TestClient(t *testing.T) {
 	test.That(t, st.Status, test.ShouldEqual, statemachine.StatusStopped)
 	test.That(t, st.Context, test.ShouldResemble, map[string]interface{}{"pour_ml": 150.0})
 	test.That(t, st.EnteredAt.Equal(enteredAt), test.ShouldBeTrue)
-	test.That(t, st.TaskProgress, test.ShouldResemble, &task.Progress{Message: "m", Fraction: 0.5})
+	test.That(t, st.TaskProgress, test.ShouldResemble, &task.Progress{Message: "m", Fraction: task.Fraction(0.5)})
+	test.That(t, st.Seq, test.ShouldEqual, uint64(7))
 
 	injectSM.GetStateFunc = func(ctx context.Context, extra map[string]interface{}) (statemachine.State, error) {
 		return statemachine.State{Path: []string{"idle"}}, nil
@@ -85,16 +87,30 @@ func TestClient(t *testing.T) {
 	test.That(t, st.EnteredAt.IsZero(), test.ShouldBeTrue)
 	test.That(t, st.TaskProgress, test.ShouldBeNil)
 
+	var gotSeq *uint64
 	injectSM.SendEventFunc = func(
-		ctx context.Context, event string, payload, extra map[string]interface{},
+		ctx context.Context, event string, payload map[string]interface{}, expectedSeq *uint64, extra map[string]interface{},
 	) (statemachine.EventResult, error) {
 		test.That(t, event, test.ShouldEqual, "pour_button")
 		test.That(t, payload, test.ShouldResemble, map[string]interface{}{"glass": "a"})
-		return statemachine.EventResult{Handled: true, Path: []string{"manual", "pour"}}, nil
+		gotSeq = expectedSeq
+		if expectedSeq != nil && *expectedSeq != 7 {
+			return statemachine.EventResult{}, statemachine.ErrSeqMismatch
+		}
+		return statemachine.EventResult{Handled: true, Path: []string{"manual", "pour"}, Seq: 8}, nil
 	}
-	res, err := client.SendEvent(ctx, "pour_button", map[string]interface{}{"glass": "a"}, nil)
+	res, err := client.SendEvent(ctx, "pour_button", map[string]interface{}{"glass": "a"}, nil, nil)
 	test.That(t, err, test.ShouldBeNil)
-	test.That(t, res, test.ShouldResemble, statemachine.EventResult{Handled: true, Path: []string{"manual", "pour"}})
+	test.That(t, gotSeq, test.ShouldBeNil)
+	test.That(t, res, test.ShouldResemble, statemachine.EventResult{Handled: true, Path: []string{"manual", "pour"}, Seq: 8})
+	seq := uint64(7)
+	res, err = client.SendEvent(ctx, "pour_button", map[string]interface{}{"glass": "a"}, &seq, nil)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, *gotSeq, test.ShouldEqual, uint64(7))
+	test.That(t, res.Seq, test.ShouldEqual, uint64(8))
+	seq = 6
+	_, err = client.SendEvent(ctx, "pour_button", map[string]interface{}{"glass": "a"}, &seq, nil)
+	test.That(t, errors.Is(err, statemachine.ErrSeqMismatch), test.ShouldBeTrue)
 
 	ts := time.Now().UTC().Truncate(time.Millisecond)
 	injectSM.GetHistoryFunc = func(
@@ -103,9 +119,9 @@ func TestClient(t *testing.T) {
 		test.That(t, jobID, test.ShouldEqual, "j")
 		test.That(t, limit, test.ShouldEqual, 3)
 		return []statemachine.JobHistory{{JobID: "j", StartedAt: ts, Transitions: []statemachine.Transition{
-			{From: []string{}, To: []string{"idle"}, Trigger: "initial", Source: statemachine.SourceInitial, Timestamp: ts},
+			{From: []string{}, To: []string{"idle"}, Trigger: "initial", Source: statemachine.SourceInitial, Timestamp: ts, Seq: 1},
 			{
-				From: []string{"idle"}, To: []string{"work"}, Trigger: "go", Source: statemachine.SourceEvent, Timestamp: ts,
+				From: []string{"idle"}, To: []string{"work"}, Trigger: "go", Source: statemachine.SourceWatcher, Timestamp: ts, Seq: 2,
 				TaskResult: &task.Result{Outcome: "done", Output: map[string]interface{}{"k": "v"}},
 			},
 		}}}, nil
@@ -119,7 +135,8 @@ func TestClient(t *testing.T) {
 	test.That(t, history, test.ShouldHaveLength, 2)
 	test.That(t, history[0].Trigger, test.ShouldEqual, "initial")
 	test.That(t, history[0].Source, test.ShouldEqual, statemachine.SourceInitial)
-	test.That(t, history[1].Source, test.ShouldEqual, statemachine.SourceEvent)
+	test.That(t, history[1].Source, test.ShouldEqual, statemachine.SourceWatcher)
+	test.That(t, history[1].Seq, test.ShouldEqual, uint64(2))
 	test.That(t, history[0].TaskResult, test.ShouldBeNil)
 	test.That(t, history[0].Timestamp.Equal(ts), test.ShouldBeTrue)
 	test.That(t, history[1].From, test.ShouldResemble, []string{"idle"})
@@ -128,11 +145,14 @@ func TestClient(t *testing.T) {
 	wantDef := statemachine.Definition{
 		Initial: "idle",
 		States: []statemachine.StateDefinition{
-			{Path: []string{"idle"}, On: map[string]string{"go": "work"}},
-			{Path: []string{"work"}, On: map[string]string{"done": "idle"}, Task: "work", Timeout: 2 * time.Second},
+			{Path: []string{"idle"}, On: map[string]statemachine.TransitionTarget{"go": stateTarget("work")}},
+			{Path: []string{"work"}, On: map[string]statemachine.TransitionTarget{
+				"done": stateTarget("idle"),
+				"back": {Kind: statemachine.TargetKindHistory, Name: "$history"},
+			}, Task: "work", Timeout: 2 * time.Second},
 		},
-		Events: []string{"done", "error", "go"},
-		On:     map[string]string{"error": "idle"},
+		Events: []string{"back", "done", "error", "go"},
+		On:     map[string]statemachine.TransitionTarget{"error": stateTarget("idle")},
 	}
 	injectSM.GetDefinitionFunc = func(ctx context.Context, extra map[string]interface{}) (statemachine.Definition, error) {
 		return wantDef, nil
@@ -140,13 +160,6 @@ func TestClient(t *testing.T) {
 	def, err := client.GetDefinition(ctx, nil)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, def, test.ShouldResemble, wantDef)
-
-	injectSM.CurrentJobIDFunc = func(ctx context.Context, extra map[string]interface{}) (string, error) {
-		return "job-1", nil
-	}
-	jobID, err := client.CurrentJobID(ctx, nil)
-	test.That(t, err, test.ShouldBeNil)
-	test.That(t, jobID, test.ShouldEqual, "job-1")
 
 	var stopped, reset bool
 	injectSM.StopFunc = func(ctx context.Context, extra map[string]interface{}) error { stopped = true; return nil }
@@ -169,4 +182,8 @@ func TestClient(t *testing.T) {
 	status, err := client.Status(ctx)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, status, test.ShouldResemble, map[string]interface{}{})
+}
+
+func stateTarget(path ...string) statemachine.TransitionTarget {
+	return statemachine.TransitionTarget{Kind: statemachine.TargetKindState, Path: path, Name: path[len(path)-1]}
 }

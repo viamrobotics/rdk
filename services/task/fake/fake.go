@@ -71,7 +71,7 @@ func New(name resource.Name, cfg *Config) task.Service {
 			outcome = o
 		}
 		for i := 0; i < steps; i++ {
-			report(task.Progress{Message: "working", Fraction: float64(i) / float64(steps)})
+			report(task.Progress{Message: "working", Fraction: task.Fraction(float64(i) / float64(steps))})
 			select {
 			case <-ctx.Done():
 				return task.Result{}, ctx.Err()

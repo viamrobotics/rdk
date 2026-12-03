@@ -10,12 +10,13 @@ import (
 // StateMachine is an injected state machine service for testing.
 type StateMachine struct {
 	statemachine.Service
-	name              resource.Name
-	GetStateFunc      func(ctx context.Context, extra map[string]interface{}) (statemachine.State, error)
-	SendEventFunc     func(ctx context.Context, event string, payload, extra map[string]interface{}) (statemachine.EventResult, error)
+	name          resource.Name
+	GetStateFunc  func(ctx context.Context, extra map[string]interface{}) (statemachine.State, error)
+	SendEventFunc func(
+		ctx context.Context, event string, payload map[string]interface{}, expectedSeq *uint64, extra map[string]interface{},
+	) (statemachine.EventResult, error)
 	GetHistoryFunc    func(ctx context.Context, jobID string, limit int, extra map[string]interface{}) ([]statemachine.JobHistory, error)
 	GetDefinitionFunc func(ctx context.Context, extra map[string]interface{}) (statemachine.Definition, error)
-	CurrentJobIDFunc  func(ctx context.Context, extra map[string]interface{}) (string, error)
 	StopFunc          func(ctx context.Context, extra map[string]interface{}) error
 	ResetFunc         func(ctx context.Context, extra map[string]interface{}) error
 	DoFunc            func(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, error)
@@ -42,12 +43,12 @@ func (s *StateMachine) GetState(ctx context.Context, extra map[string]interface{
 
 // SendEvent calls the injected SendEventFunc or the real version.
 func (s *StateMachine) SendEvent(
-	ctx context.Context, event string, payload, extra map[string]interface{},
+	ctx context.Context, event string, payload map[string]interface{}, expectedSeq *uint64, extra map[string]interface{},
 ) (statemachine.EventResult, error) {
 	if s.SendEventFunc == nil {
-		return s.Service.SendEvent(ctx, event, payload, extra)
+		return s.Service.SendEvent(ctx, event, payload, expectedSeq, extra)
 	}
-	return s.SendEventFunc(ctx, event, payload, extra)
+	return s.SendEventFunc(ctx, event, payload, expectedSeq, extra)
 }
 
 // GetHistory calls the injected GetHistoryFunc or the real version.
@@ -66,14 +67,6 @@ func (s *StateMachine) GetDefinition(ctx context.Context, extra map[string]inter
 		return s.Service.GetDefinition(ctx, extra)
 	}
 	return s.GetDefinitionFunc(ctx, extra)
-}
-
-// CurrentJobID calls the injected CurrentJobIDFunc or the real version.
-func (s *StateMachine) CurrentJobID(ctx context.Context, extra map[string]interface{}) (string, error) {
-	if s.CurrentJobIDFunc == nil {
-		return s.Service.CurrentJobID(ctx, extra)
-	}
-	return s.CurrentJobIDFunc(ctx, extra)
 }
 
 // Stop calls the injected StopFunc or the real version.

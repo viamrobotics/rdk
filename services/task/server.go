@@ -74,6 +74,18 @@ func (server *serviceServer) GetTaskStatus(ctx context.Context, req *pb.GetTaskS
 	return resp, nil
 }
 
+// Stop cancels the execution in flight, if any.
+func (server *serviceServer) Stop(ctx context.Context, req *pb.StopRequest) (*pb.StopResponse, error) {
+	svc, err := server.coll.Resource(req.Name)
+	if err != nil {
+		return nil, err
+	}
+	if err := svc.Stop(ctx, req.Extra.AsMap()); err != nil {
+		return nil, err
+	}
+	return &pb.StopResponse{}, nil
+}
+
 // GetStatus returns the status of the task resource.
 func (server *serviceServer) GetStatus(ctx context.Context, req *commonpb.GetStatusRequest) (*commonpb.GetStatusResponse, error) {
 	svc, err := server.coll.Resource(req.GetName())

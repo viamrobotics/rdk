@@ -74,8 +74,14 @@ func (p Phase) String() string {
 type Progress struct {
 	// Message is a human readable description of what the task is doing.
 	Message string
-	// Fraction is how complete the task is, in [0, 1]. 0 when unknown.
-	Fraction float64
+	// Fraction is how complete the task is, in [0, 1]. Nil when the task
+	// cannot estimate it, so a UI shows an indeterminate bar rather than 0%.
+	Fraction *float64
+}
+
+// Fraction returns a pointer to f, for building a Progress literal.
+func Fraction(f float64) *float64 {
+	return &f
 }
 
 // Result is the terminal outcome of one execution.
@@ -119,6 +125,11 @@ type Service interface {
 	// GetTaskStatus reports whether the task is running, its progress and its
 	// last result. It never drives lifecycle.
 	GetTaskStatus(ctx context.Context, extra map[string]interface{}) (Status, error)
+	// Stop cancels the execution in flight, if any, exactly as cancelling the
+	// Run call would, and returns once it has stopped. It exists so a client
+	// that did not start the run can still end it. Stop on an idle task
+	// changes nothing.
+	Stop(ctx context.Context, extra map[string]interface{}) error
 }
 
 // Named is a helper for getting the named task's typed resource name.

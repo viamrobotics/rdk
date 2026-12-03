@@ -7,6 +7,7 @@ package statemachine
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	pb "go.viam.com/api/service/statemachine/v1"
@@ -32,18 +33,25 @@ const SubtypeName = "state_machine"
 // API is a variable that identifies the state machine service resource API.
 var API = resource.APINamespaceRDK.WithServiceType(SubtypeName)
 
+// ErrSeqMismatch is returned by SendEvent when expectedSeq is set and the
+// machine has recorded a transition since the read it came from. Nothing
+// changed; the caller re-reads the state and decides again.
+var ErrSeqMismatch = errors.New("state machine has moved since the state was read")
+
 // Status is whether the machine is driving its graph.
 type Status int
 
 const (
 	// StatusRunning means the machine enters states and runs their tasks.
 	StatusRunning Status = iota
-	// StatusStopped means Stop was called: the machine holds its state and
-	// runs nothing until Reset or an event with a transition out.
+	// StatusStopped means Stop was called: the machine holds its state, its
+	// watchers are paused and it runs nothing until Reset or an event sent
+	// through SendEvent with a transition out.
 	StatusStopped
 	// StatusFaulted means a task returned an outcome no state handles, or
-	// would not cancel in time. The machine runs nothing until Reset or an
-	// event with a transition out.
+	// would not cancel in time. The machine holds its state, its watchers are
+	// paused and it runs nothing until Reset or an event sent through
+	// SendEvent with a transition out. Stop does not clear a fault.
 	StatusFaulted
 )
 
@@ -84,7 +92,7 @@ const (
 	SourceInitial
 	// SourceOutcome is a task in the from state returning the trigger as its outcome.
 	SourceOutcome
-	// SourceEvent is SendEvent or a watcher raising the trigger as an event.
+	// SourceEvent is SendEvent raising the trigger as an event.
 	SourceEvent
 	// SourceTimeout is the from state's timeout elapsing.
 	SourceTimeout
@@ -94,6 +102,8 @@ const (
 	SourceReset
 	// SourceFault is the machine faulting in place.
 	SourceFault
+	// SourceWatcher is one of the active state's watchers raising the trigger as an event.
+	SourceWatcher
 )
 
 // String returns the lower case name of the source.
@@ -113,6 +123,8 @@ func (s TransitionSource) String() string {
 		return "reset"
 	case SourceFault:
 		return "fault"
+	case SourceWatcher:
+		return "watcher"
 	case SourceUnspecified:
 		fallthrough
 	default:
@@ -133,6 +145,9 @@ type State struct {
 	TaskProgress *task.Progress
 	// JobID is the current job, read together with the rest of the state.
 	JobID string
+	// Seq is the sequence number of the last recorded transition. It changes
+	// whenever the machine does, so SendEvent can be guarded with it.
+	Seq uint64
 }
 
 // EventResult is the outcome of sending an event.
@@ -141,6 +156,8 @@ type EventResult struct {
 	Handled bool
 	// Path is the active state path after the event was processed.
 	Path []string
+	// Seq is the machine's sequence number after the event was processed.
+	Seq uint64
 }
 
 // Transition is one recorded change of active state.
@@ -154,6 +171,9 @@ type Transition struct {
 	// Source is what kind of thing caused the transition. An outcome name sent
 	// through SendEvent is recorded as SourceEvent.
 	Source TransitionSource
+	// Seq is the machine's sequence number once this transition was recorded.
+	// It increments by one per recorded transition over the machine's lifetime.
+	Seq uint64
 }
 
 // JobHistory is every retained transition of one job, oldest first. A job
@@ -166,6 +186,32 @@ type JobHistory struct {
 	Transitions []Transition
 }
 
+// TargetKind is what a transition's target refers to.
+type TargetKind int
+
+const (
+	// TargetKindUnspecified is a target the server could not resolve.
+	TargetKindUnspecified TargetKind = iota
+	// TargetKindState is a state; Path is its path from the root.
+	TargetKindState
+	// TargetKindHistory is "$history"; Path is the compound state whose last
+	// active child is re-entered.
+	TargetKindHistory
+	// TargetKindDone is "$done"; Path is the compound state that exits, so its
+	// parent handles the trigger.
+	TargetKindDone
+)
+
+// TransitionTarget is where a transition goes, resolved so clients need not
+// know how target names are scoped.
+type TransitionTarget struct {
+	Kind TargetKind
+	// Path is the path from the root of the state Kind refers to.
+	Path []string
+	// Name is the target as written in config, e.g. "pour" or "$done".
+	Name string
+}
+
 // StateDefinition is one state of the machine as configured.
 type StateDefinition struct {
 	// Path is the state's path from the root, e.g. ["auto", "pour", "picking_glass"].
@@ -173,8 +219,8 @@ type StateDefinition struct {
 	// Initial is the child entered first, for a compound state. Empty for a leaf.
 	Initial string
 	// On maps the triggers (task outcomes and event names) the state handles to
-	// target state names as written in config, "$history" and "$done" included.
-	On map[string]string
+	// their resolved targets.
+	On map[string]TransitionTarget
 	// Task is the task the state runs: a task resource's name, or a built-in
 	// task type prefixed with "$" ("$wait_for"). Empty when it runs none.
 	Task string
@@ -192,8 +238,8 @@ type Definition struct {
 	// Events is every trigger any state or the machine handles. Task outcomes
 	// and external events share this namespace.
 	Events []string
-	// On maps the triggers the machine handles at its top level to target state names.
-	On map[string]string
+	// On maps the triggers the machine handles at its top level to their resolved targets.
+	On map[string]TransitionTarget
 }
 
 // Service is a state machine.
@@ -202,18 +248,20 @@ type Service interface {
 	// GetState returns the active state path, the status, the context and the running task's progress.
 	GetState(ctx context.Context, extra map[string]interface{}) (State, error)
 	// SendEvent delivers an external event. An event with no matching transition in the current state
-	// or any ancestor is dropped. Events are never queued.
-	SendEvent(ctx context.Context, event string, payload, extra map[string]interface{}) (EventResult, error)
+	// or any ancestor is dropped. Events are never queued. A non-nil expectedSeq makes the call a
+	// test-and-set: it fails with ErrSeqMismatch, changing nothing, unless it equals the machine's
+	// current Seq, so an event meant for a state the machine has since left does not match the new one.
+	SendEvent(
+		ctx context.Context, event string, payload map[string]interface{}, expectedSeq *uint64, extra map[string]interface{},
+	) (EventResult, error)
 	// GetHistory returns the retained transitions grouped by job, oldest job first. A non-empty jobID
 	// returns only that job; limit > 0 keeps only the most recent limit jobs.
 	GetHistory(ctx context.Context, jobID string, limit int, extra map[string]interface{}) ([]JobHistory, error)
 	// GetDefinition returns the graph as configured.
 	GetDefinition(ctx context.Context, extra map[string]interface{}) (Definition, error)
-	// CurrentJobID identifies the machine's current run. A new job starts each
-	// time the machine enters its initial state from the outside: at startup
-	// and on Reset.
-	CurrentJobID(ctx context.Context, extra map[string]interface{}) (string, error)
-	// Stop cancels the current task and holds the machine in its current state.
+	// Stop cancels the current task, pauses the state's watchers and holds the machine in its
+	// current state until Reset or an event sent through SendEvent with a transition out. Stop on
+	// a stopped or faulted machine changes nothing.
 	Stop(ctx context.Context, extra map[string]interface{}) error
 	// Reset cancels the current task, restores the configured context and re-enters the initial state.
 	Reset(ctx context.Context, extra map[string]interface{}) error
@@ -235,11 +283,66 @@ func NamesFromRobot(r robot.Robot) []string {
 	return robot.NamesByAPI(r, API)
 }
 
+// TargetToProto converts a transition target to its proto message.
+func TargetToProto(t TransitionTarget) *pb.TransitionTarget {
+	out := &pb.TransitionTarget{Path: t.Path, Name: t.Name}
+	switch t.Kind {
+	case TargetKindState:
+		out.Kind = pb.TransitionTargetKind_TRANSITION_TARGET_KIND_STATE
+	case TargetKindHistory:
+		out.Kind = pb.TransitionTargetKind_TRANSITION_TARGET_KIND_HISTORY
+	case TargetKindDone:
+		out.Kind = pb.TransitionTargetKind_TRANSITION_TARGET_KIND_DONE
+	case TargetKindUnspecified:
+		fallthrough
+	default:
+		out.Kind = pb.TransitionTargetKind_TRANSITION_TARGET_KIND_UNSPECIFIED
+	}
+	return out
+}
+
+// TargetFromProto converts a proto transition target message.
+func TargetFromProto(t *pb.TransitionTarget) TransitionTarget {
+	if t == nil {
+		return TransitionTarget{}
+	}
+	out := TransitionTarget{Path: t.Path, Name: t.Name}
+	switch t.Kind {
+	case pb.TransitionTargetKind_TRANSITION_TARGET_KIND_STATE:
+		out.Kind = TargetKindState
+	case pb.TransitionTargetKind_TRANSITION_TARGET_KIND_HISTORY:
+		out.Kind = TargetKindHistory
+	case pb.TransitionTargetKind_TRANSITION_TARGET_KIND_DONE:
+		out.Kind = TargetKindDone
+	case pb.TransitionTargetKind_TRANSITION_TARGET_KIND_UNSPECIFIED:
+		fallthrough
+	default:
+		out.Kind = TargetKindUnspecified
+	}
+	return out
+}
+
+func targetsToProto(on map[string]TransitionTarget) map[string]*pb.TransitionTarget {
+	out := make(map[string]*pb.TransitionTarget, len(on))
+	for k, v := range on {
+		out[k] = TargetToProto(v)
+	}
+	return out
+}
+
+func targetsFromProto(on map[string]*pb.TransitionTarget) map[string]TransitionTarget {
+	out := make(map[string]TransitionTarget, len(on))
+	for k, v := range on {
+		out[k] = TargetFromProto(v)
+	}
+	return out
+}
+
 // DefinitionToProto converts a definition to its proto message.
 func DefinitionToProto(d Definition) *pb.GetDefinitionResponse {
-	resp := &pb.GetDefinitionResponse{Initial: d.Initial, Events: d.Events, On: d.On}
+	resp := &pb.GetDefinitionResponse{Initial: d.Initial, Events: d.Events, On: targetsToProto(d.On)}
 	for _, st := range d.States {
-		stPb := &pb.StateDefinition{Path: st.Path, Initial: st.Initial, On: st.On, Task: st.Task}
+		stPb := &pb.StateDefinition{Path: st.Path, Initial: st.Initial, On: targetsToProto(st.On), Task: st.Task}
 		if st.Timeout > 0 {
 			stPb.Timeout = durationpb.New(st.Timeout)
 		}
@@ -250,10 +353,10 @@ func DefinitionToProto(d Definition) *pb.GetDefinitionResponse {
 
 // DefinitionFromProto converts a proto definition message.
 func DefinitionFromProto(resp *pb.GetDefinitionResponse) Definition {
-	d := Definition{Initial: resp.Initial, Events: resp.Events, On: resp.On}
+	d := Definition{Initial: resp.Initial, Events: resp.Events, On: targetsFromProto(resp.On)}
 	for _, st := range resp.States {
 		d.States = append(d.States, StateDefinition{
-			Path: st.Path, Initial: st.Initial, On: st.On, Task: st.Task, Timeout: st.Timeout.AsDuration(),
+			Path: st.Path, Initial: st.Initial, On: targetsFromProto(st.On), Task: st.Task, Timeout: st.Timeout.AsDuration(),
 		})
 	}
 	return d
@@ -276,6 +379,8 @@ func SourceToProto(s TransitionSource) pb.TransitionSource {
 		return pb.TransitionSource_TRANSITION_SOURCE_RESET
 	case SourceFault:
 		return pb.TransitionSource_TRANSITION_SOURCE_FAULT
+	case SourceWatcher:
+		return pb.TransitionSource_TRANSITION_SOURCE_WATCHER
 	case SourceUnspecified:
 		fallthrough
 	default:
@@ -300,6 +405,8 @@ func SourceFromProto(s pb.TransitionSource) TransitionSource {
 		return SourceReset
 	case pb.TransitionSource_TRANSITION_SOURCE_FAULT:
 		return SourceFault
+	case pb.TransitionSource_TRANSITION_SOURCE_WATCHER:
+		return SourceWatcher
 	case pb.TransitionSource_TRANSITION_SOURCE_UNSPECIFIED:
 		fallthrough
 	default:

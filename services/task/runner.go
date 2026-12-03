@@ -99,6 +99,12 @@ func (r *Runner) GetTaskStatus(ctx context.Context, extra map[string]interface{}
 	return s, nil
 }
 
+// Stop cancels the in-flight execution, if any, and waits for it to return.
+func (r *Runner) Stop(ctx context.Context, extra map[string]interface{}) error {
+	r.Cancel()
+	return nil
+}
+
 // Cancel cancels the in-flight execution, if any, and waits for it to return.
 // Close implementations should call it so a task never outlives its resource.
 func (r *Runner) Cancel() {

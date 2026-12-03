@@ -394,9 +394,41 @@ func mergeOn(base, override map[string]string) map[string]string {
 	return out
 }
 
+// targetsOf resolves every transition handler declares, the way
+// takeTransition will, so a client can draw the edges without knowing how
+// target names are scoped.
+func targetsOf(handler *node) map[string]statemachine.TransitionTarget {
+	out := make(map[string]statemachine.TransitionTarget, len(handler.on))
+	for trigger, target := range handler.on {
+		t := statemachine.TransitionTarget{Name: target}
+		switch target {
+		case TargetDone:
+			exit := handler
+			if handler.isLeaf() {
+				exit = handler.parent
+			}
+			if exit != nil && exit.parent != nil {
+				t.Kind, t.Path = statemachine.TargetKindDone, exit.path()
+			}
+		case TargetHistory:
+			scope := handler.parent
+			if scope == nil {
+				scope = handler
+			}
+			t.Kind, t.Path = statemachine.TargetKindHistory, scope.path()
+		default:
+			if resolved := resolveTarget(handler, target); resolved != nil {
+				t.Kind, t.Path = statemachine.TargetKindState, resolved.path()
+			}
+		}
+		out[trigger] = t
+	}
+	return out
+}
+
 // definitionOf describes the compiled tree for GetDefinition.
 func definitionOf(root *node, initial string) statemachine.Definition {
-	def := statemachine.Definition{Initial: initial, On: mergeOn(nil, root.on)}
+	def := statemachine.Definition{Initial: initial, On: targetsOf(root)}
 	events := map[string]struct{}{}
 	for trigger := range root.on {
 		events[trigger] = struct{}{}
@@ -408,7 +440,7 @@ func definitionOf(root *node, initial string) statemachine.Definition {
 		def.States = append(def.States, statemachine.StateDefinition{
 			Path:    n.path(),
 			Initial: n.initial,
-			On:      mergeOn(nil, n.on),
+			On:      targetsOf(n),
 			Task:    taskName(n.task),
 			Timeout: n.timeout,
 		})

@@ -47,7 +47,7 @@ func TestClient(t *testing.T) {
 	injectTask := inject.NewTask(testTaskName)
 	injectTask.Service = task.NewFromFunc(task.Named(testTaskName),
 		func(ctx context.Context, input map[string]interface{}, report task.ProgressFunc) (task.Result, error) {
-			report(task.Progress{Message: "step 1", Fraction: 0.25})
+			report(task.Progress{Message: "step 1", Fraction: task.Fraction(0.25)})
 			if input["block"] == true {
 				<-ctx.Done()
 				return task.Result{}, ctx.Err()
@@ -107,7 +107,7 @@ func TestClient(t *testing.T) {
 			test.That(tb, err, test.ShouldBeNil)
 			test.That(tb, st.Phase, test.ShouldEqual, task.PhaseRunning)
 			test.That(tb, st.StartedAt.IsZero(), test.ShouldBeFalse)
-			test.That(tb, st.Progress, test.ShouldResemble, &task.Progress{Message: "step 1", Fraction: 0.25})
+			test.That(tb, st.Progress, test.ShouldResemble, &task.Progress{Message: "step 1", Fraction: task.Fraction(0.25)})
 		})
 
 		_, err := client.Run(context.Background(), nil, nil)
@@ -121,6 +121,28 @@ func TestClient(t *testing.T) {
 			test.That(tb, err, test.ShouldBeNil)
 			test.That(tb, st.Phase, test.ShouldEqual, task.PhaseIdle)
 		})
+	})
+
+	t.Run("stop from another client", func(t *testing.T) {
+		resCh := make(chan task.Result, 1)
+		go func() {
+			res, err := client.Run(context.Background(), map[string]interface{}{"block": true}, nil)
+			test.That(t, err, test.ShouldBeNil)
+			resCh <- res
+		}()
+		utilstestutils.WaitForAssertion(t, func(tb testing.TB) {
+			tb.Helper()
+			st, err := client.GetTaskStatus(context.Background(), nil)
+			test.That(tb, err, test.ShouldBeNil)
+			test.That(tb, st.Phase, test.ShouldEqual, task.PhaseRunning)
+		})
+		test.That(t, client.Stop(context.Background(), nil), test.ShouldBeNil)
+		test.That(t, (<-resCh).Outcome, test.ShouldEqual, task.OutcomeCancelled)
+		st, err := client.GetTaskStatus(context.Background(), nil)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, st.Phase, test.ShouldEqual, task.PhaseIdle)
+		// Idle: nothing to stop.
+		test.That(t, client.Stop(context.Background(), nil), test.ShouldBeNil)
 	})
 
 	t.Run("do command", func(t *testing.T) {
