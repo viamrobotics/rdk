@@ -237,14 +237,13 @@ func (ms *builtIn) servoSetup(ctx context.Context, name string) (servoSetup, err
 // servoParams is everything a servo start needs, after parsing and defaults.
 type servoParams struct {
 	arm                   string
-	mode                  servo.Mode
 	opts                  arm.MoveOptions
 	maxAngDegs, timeoutMS float64
 	rampMS                float64
 	stepMM, stepDeg       float64
 	solver                string // "dls" or "solveonce"
 	resyncDeg             float64
-	streamed              bool // owned by a StreamServo call: the DoCommand target/velocity verbs refuse it
+	streamed              bool // owned by a StreamMove call: the DoCommand target/velocity verbs refuse it
 }
 
 // servoStarted is what a start reports back.
@@ -262,10 +261,10 @@ var servoRanges = []struct {
 	loOK        bool // lo is allowed
 }{
 	{"max_angular_vel_degs_per_sec", 45, 0, math.Inf(1), false},
-	{"timeout_ms", 500, 0, 10000, false},
+	{"timeout_ms", 2000, 0, 10000, false},
 	{"ramp_ms", 200, 0, 1000, true},
-	{"max_target_step_mm", 100, 0, math.Inf(1), false},
-	{"max_target_step_deg", 30, 0, math.Inf(1), false},
+	{"max_target_step_mm", 0, 0, math.Inf(1), true},
+	{"max_target_step_deg", 0, 0, math.Inf(1), true},
 }
 
 // parseServoParams reads the servo_start request map into servoParams, applying defaults.
@@ -276,7 +275,6 @@ func parseServoParams(req map[string]interface{}) (servoParams, error) {
 		return p, errors.New("servo_start: component_name must be a string")
 	}
 	p.arm = name
-	p.mode = servo.Mode(fmt.Sprint(req["mode"]))
 	var f [5]float64
 	var err error
 	for i, r := range servoRanges {
@@ -318,9 +316,6 @@ func (p *servoParams) parseExtra(extra map[string]interface{}) error {
 func (p servoParams) validate() error {
 	if p.arm == "" {
 		return errors.New("servo_start: component_name is required")
-	}
-	if p.mode != servo.ModePose && p.mode != servo.ModeVelocity {
-		return errors.New(`servo_start: mode must be "pose" or "velocity"`)
 	}
 	for i, v := range []float64{p.maxAngDegs, p.timeoutMS, p.rampMS, p.stepMM, p.stepDeg} {
 		r := servoRanges[i]
@@ -391,7 +386,7 @@ func (ms *builtIn) servoStart(ctx context.Context, req map[string]interface{}) (
 
 // startServo claims the arm and starts a session from validated params.
 func (ms *builtIn) startServo(ctx context.Context, p servoParams) (servoStarted, error) {
-	name, mode, opts := p.arm, p.mode, p.opts
+	name, opts := p.arm, p.opts
 	maxAng, timeoutMS, rampMS, stepMM, stepDeg := p.maxAngDegs, p.timeoutMS, p.rampMS, p.stepMM, p.stepDeg
 	resyncDeg := p.resyncDeg
 	var solver servo.Solver
@@ -459,6 +454,9 @@ func (ms *builtIn) startServo(ctx context.Context, p servoParams) (servoStarted,
 			rate = min(rate, kp.OperatingFreqHz)
 		}
 	}
+	if math.IsInf(limits.MaxLinear, 1) {
+		return servoStarted{}, errors.New("servo_start: the arm reports no TCP speed limit; set limits.max_tcp_speed")
+	}
 	task := servo.TaskPose
 	if len(dof) < 6 {
 		task = servo.TaskPointing
@@ -512,7 +510,7 @@ func (ms *builtIn) startServo(ctx context.Context, p servoParams) (servoStarted,
 	}
 	id := uuid.NewString()
 	sess := servo.NewSession(id, loop, newResolver(su.fs, name), servo.SessionConfig{
-		Mode: mode, MaxTargetStepMM: stepMM, MaxTargetStepDeg: stepDeg,
+		MaxTargetStepMM: stepMM, MaxTargetStepDeg: stepDeg,
 	})
 	if err := ms.reg.publish(e, servoEntry{
 		id: id, session: sess, cancel: cancel, done: e.done, arm: name, ramp: ramp, config: kinConfig, streamed: p.streamed,
@@ -722,7 +720,7 @@ func (ms *builtIn) servoTarget(_ context.Context, req map[string]interface{}) (m
 		return nil, fmt.Errorf("servo_target: %w", err)
 	}
 	if e.streamed {
-		return nil, fmt.Errorf("servo_target: session %s is owned by a StreamServo call", e.id)
+		return nil, fmt.Errorf("servo_target: session %s is owned by a StreamMove call", e.id)
 	}
 	t, err := obj(req, "target")
 	if err != nil || t == nil {
@@ -764,7 +762,7 @@ func (ms *builtIn) servoVelocity(_ context.Context, req map[string]interface{}) 
 		return nil, fmt.Errorf("servo_velocity: %w", err)
 	}
 	if e.streamed {
-		return nil, fmt.Errorf("servo_velocity: session %s is owned by a StreamServo call", e.id)
+		return nil, fmt.Errorf("servo_velocity: session %s is owned by a StreamMove call", e.id)
 	}
 	lin, err := vec(req, "linear_mm_per_sec", 1e-3)
 	if err != nil {
@@ -813,7 +811,7 @@ func (ms *builtIn) servoStatus(_ context.Context, req map[string]interface{}) (m
 	}
 	ms64 := func(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
 	return map[string]interface{}{
-		"state": string(s.State), "mode": string(s.Mode), "last_seq": s.LastSeq, "err_mm": s.ErrMM, "err_deg": s.ErrDeg,
+		"state": string(s.State), "last_seq": s.LastSeq, "err_mm": s.ErrMM, "err_deg": s.ErrDeg,
 		"q_cmd_deg": toDeg(s.QCmd), "q_meas_deg": toDeg(s.QMeas), "ticks": s.Ticks, "overruns": s.Overruns,
 		"solver_failures": s.SolverFailures, "resyncs": s.Resyncs, "limited": s.Limited, "damping": s.Damping,
 		"last_tick_ms": ms64(s.LastTick), "tick_p99_ms": ms64(s.TickP99), "limits": limitsReply(s.Limits),

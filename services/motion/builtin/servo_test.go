@@ -117,7 +117,7 @@ func doErr(t *testing.T, ms *builtIn, verb string, req map[string]interface{}) e
 
 func startServo(t *testing.T, ms *builtIn, extra map[string]interface{}) string {
 	t.Helper()
-	req := map[string]interface{}{"component_name": "arm", "mode": "pose", "ramp_ms": 100.0}
+	req := map[string]interface{}{"component_name": "arm", "ramp_ms": 100.0, "limits": map[string]interface{}{"max_tcp_speed": 0.25}}
 	for k, v := range extra {
 		req[k] = v
 	}
@@ -161,7 +161,6 @@ func TestServoTargetConverges(t *testing.T) {
 	})
 	test.That(t, r["applied"], test.ShouldBeTrue)
 	st := waitState(t, ms, id, "converged")
-	test.That(t, st["mode"], test.ShouldEqual, "pose")
 	test.That(t, st["last_seq"], test.ShouldEqual, int64(1))
 	test.That(t, len(st["q_meas_deg"].([]float64)), test.ShouldEqual, 6)
 	test.That(t, st["limited_by"], test.ShouldHaveSameTypeAs, []string{})
@@ -175,7 +174,7 @@ func TestServoTargetConverges(t *testing.T) {
 			"session_id": id, "seq": bad, "target": map[string]interface{}{"pose": poseOf(t, a, 30)},
 		})
 	}
-	// an unknown reference frame and a wrong-mode call fail
+	// an unknown reference frame fails
 	doErr(t, ms, DoServoTarget, map[string]interface{}{
 		"session_id": id, "seq": 2.0, "target": map[string]interface{}{"reference_frame": "nope", "pose": poseOf(t, a, 5)},
 	})
@@ -184,7 +183,7 @@ func TestServoTargetConverges(t *testing.T) {
 
 func TestServoVelocity(t *testing.T) {
 	ms, a := newServoService(t, nil, nil)
-	id := startServo(t, ms, map[string]interface{}{"mode": "velocity"})
+	id := startServo(t, ms, map[string]interface{}{})
 	before, err := a.EndPosition(context.Background(), nil)
 	test.That(t, err, test.ShouldBeNil)
 	for i := 0; i < 15; i++ {
@@ -218,10 +217,16 @@ func TestServoStopBySessionAndComponent(t *testing.T) {
 	doErr(t, ms, DoServoStop, map[string]interface{}{})
 }
 
+func TestServoStartRequiresTCPLimit(t *testing.T) {
+	ms, _ := newServoService(t, nil, nil)
+	err := doErr(t, ms, DoServoStart, map[string]interface{}{"component_name": "arm"})
+	test.That(t, err.Error(), test.ShouldContainSubstring, "max_tcp_speed")
+}
+
 func TestServoStartHeldArm(t *testing.T) {
 	ms, _ := newServoService(t, nil, nil)
 	startServo(t, ms, nil)
-	err := doErr(t, ms, DoServoStart, map[string]interface{}{"component_name": "arm", "mode": "pose"})
+	err := doErr(t, ms, DoServoStart, map[string]interface{}{"component_name": "arm"})
 	test.That(t, err.Error(), test.ShouldContainSubstring, `arm "arm" is held by a servo session`)
 	// a TempStream would be refused the same way
 	test.That(t, ms.registerStream("arm", &stream{}), test.ShouldNotBeNil)
@@ -230,12 +235,12 @@ func TestServoStartHeldArm(t *testing.T) {
 func TestServoStartValidation(t *testing.T) {
 	ms, _ := newServoService(t, nil, nil)
 	base := func(k string, v interface{}) map[string]interface{} {
-		return map[string]interface{}{"component_name": "arm", "mode": "pose", k: v}
+		return map[string]interface{}{"component_name": "arm", "limits": map[string]interface{}{"max_tcp_speed": 0.25}, k: v}
 	}
 	for _, req := range []map[string]interface{}{
-		{"mode": "pose"},
-		{"component_name": "nope", "mode": "pose"},
-		{"component_name": "arm", "mode": "wiggle"},
+		{},
+		{"component_name": "nope"},
+		{"component_name": "arm"},
 		base("timeout_ms", 20000.0),
 		base("ramp_ms", 2000.0),
 		base("ramp_ms", -0.5),
@@ -245,7 +250,7 @@ func TestServoStartValidation(t *testing.T) {
 		base("limits", map[string]interface{}{"max_vel_degs_per_sec": -1.0}),
 		base("limits", map[string]interface{}{"max_acc_degs_per_sec2_joints": []interface{}{math.Inf(1), 1.0, 1.0, 1.0, 1.0, 1.0}}),
 		base("limits", map[string]interface{}{"max_tcp_speed": math.NaN()}),
-		base("max_target_step_mm", 0.0),
+		base("max_target_step_mm", -1.0),
 		base("max_target_step_deg", -1.0),
 		base("extra", map[string]interface{}{"solver": "magic"}),
 		base("extra", map[string]interface{}{"resync_deg": 0.0}),
@@ -262,8 +267,8 @@ func TestServoStartValidation(t *testing.T) {
 func TestServoLimitsLooserThanModel(t *testing.T) {
 	ms, _ := newServoService(t, nil, nil)
 	err := doErr(t, ms, DoServoStart, map[string]interface{}{
-		"component_name": "arm", "mode": "pose",
-		"limits": map[string]interface{}{"max_vel_degs_per_sec": 100000.0},
+		"component_name": "arm",
+		"limits":         map[string]interface{}{"max_vel_degs_per_sec": 100000.0},
 	})
 	test.That(t, err.Error(), test.ShouldContainSubstring, "above the model's")
 	// tighter limits are reported back
@@ -294,7 +299,7 @@ func TestServoInputRangeOverrideClamped(t *testing.T) {
 
 func TestServoStartArmCannotStream(t *testing.T) {
 	ms, _ := newServoService(t, func(a *fakearm.Arm) arm.Arm { return noStreamArm{a} }, nil)
-	err := doErr(t, ms, DoServoStart, map[string]interface{}{"component_name": "arm", "mode": "pose"})
+	err := doErr(t, ms, DoServoStart, map[string]interface{}{"component_name": "arm", "limits": map[string]interface{}{"max_tcp_speed": 0.25}})
 	test.That(t, err.Error(), test.ShouldContainSubstring, "MoveThroughJointPositionsStreamed")
 	_, ok := ms.reg.get("arm")
 	test.That(t, ok, test.ShouldBeFalse)
@@ -330,7 +335,7 @@ func TestServoConcurrentStartsOpenOneStream(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			_, err := ms.DoCommand(context.Background(), map[string]interface{}{
-				DoServoStart: map[string]interface{}{"component_name": "arm", "mode": "pose"},
+				DoServoStart: map[string]interface{}{"component_name": "arm", "limits": map[string]interface{}{"max_tcp_speed": 0.25}},
 			})
 			errs <- err
 		}()
@@ -372,7 +377,7 @@ func TestTeleopServoExclusion(t *testing.T) {
 	h, ok := ms.reg.get("arm")
 	test.That(t, ok, test.ShouldBeTrue)
 	test.That(t, h.kind, test.ShouldEqual, holderTeleop)
-	err := doErr(t, ms, DoServoStart, map[string]interface{}{"component_name": "arm", "mode": "pose"})
+	err := doErr(t, ms, DoServoStart, map[string]interface{}{"component_name": "arm"})
 	test.That(t, err.Error(), test.ShouldContainSubstring, "held by teleop")
 	// re-claiming its own arm is a no-op (pipeline exists: uses the cached frame system)
 	test.That(t, ms.addTeleopComponent(context.Background(), teleopReq(t, ms, "arm")), test.ShouldBeNil)
@@ -627,7 +632,7 @@ func pendingStartRefused(t *testing.T, act func(ms *builtIn, a *fakearm.Arm), wa
 	errc := make(chan error, 1)
 	go func() {
 		_, err := ms.DoCommand(context.Background(), map[string]interface{}{
-			DoServoStart: map[string]interface{}{"component_name": "arm", "mode": "pose"},
+			DoServoStart: map[string]interface{}{"component_name": "arm", "limits": map[string]interface{}{"max_tcp_speed": 0.25}},
 		})
 		errc <- err
 	}()
@@ -717,15 +722,16 @@ func TestServoFiveDOFRollOnlyTarget(t *testing.T) {
 func TestRegistryClaimAfterClose(t *testing.T) {
 	ms, _ := newServoService(t, nil, nil)
 	test.That(t, ms.Close(context.Background()), test.ShouldBeNil)
-	err := doErr(t, ms, DoServoStart, map[string]interface{}{"component_name": "arm", "mode": "pose"})
+	err := doErr(t, ms, DoServoStart, map[string]interface{}{"component_name": "arm"})
 	test.That(t, err.Error(), test.ShouldContainSubstring, "closed")
 }
 
 func TestServoStreamedSessionRefusesDoCommandWrites(t *testing.T) {
 	ms, a := newServoService(t, nil, nil)
+	tcp := 0.25
 	started, err := ms.startServo(context.Background(), servoParams{
-		arm: "arm", mode: servo.ModePose, maxAngDegs: 45, timeoutMS: 500, rampMS: 100, stepMM: 100, stepDeg: 30,
-		solver: "dls", streamed: true,
+		arm: "arm", maxAngDegs: 45, timeoutMS: 2000, rampMS: 100, stepMM: 0, stepDeg: 0,
+		solver: "dls", streamed: true, opts: arm.MoveOptions{MaxTCPSpeedMPerSec: &tcp},
 	})
 	test.That(t, err, test.ShouldBeNil)
 	id := started.entry.id
@@ -737,7 +743,7 @@ func TestServoStreamedSessionRefusesDoCommandWrites(t *testing.T) {
 		DoServoVelocity: {"seq": 1.0},
 	} {
 		req["component_name"] = "arm"
-		test.That(t, doErr(t, ms, verb, req).Error(), test.ShouldContainSubstring, "owned by a StreamServo call")
+		test.That(t, doErr(t, ms, verb, req).Error(), test.ShouldContainSubstring, "owned by a StreamMove call")
 	}
 	test.That(t, do(t, ms, DoServoStatus, map[string]interface{}{"session_id": id})["state"], test.ShouldNotBeEmpty)
 }

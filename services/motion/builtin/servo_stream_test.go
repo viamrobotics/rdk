@@ -17,28 +17,27 @@ import (
 	"go.viam.com/rdk/components/arm"
 	fakearm "go.viam.com/rdk/components/arm/fake"
 	viamgrpc "go.viam.com/rdk/grpc"
-	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/resource"
 	"go.viam.com/rdk/services/motion"
 	"go.viam.com/rdk/spatialmath"
 )
 
-// streamRun is a StreamServo call running in a goroutine, with its responses collected.
+// streamRun is a StreamMove call running in a goroutine, with its responses collected.
 type streamRun struct {
 	t       *testing.T
-	updates chan motion.ServoUpdate
+	updates chan motion.StreamMoveUpdate
 	cancel  context.CancelFunc
 	done    chan error
 
 	mu  sync.Mutex
-	got []motion.ServoResponse
+	got []motion.StreamMoveResponse
 }
 
-func runStream(t *testing.T, ms *builtIn, cfg motion.ServoConfig) *streamRun {
+func runStream(t *testing.T, ms *builtIn, cfg motion.StreamMoveConfig) *streamRun {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	r := &streamRun{t: t, updates: make(chan motion.ServoUpdate, 64), cancel: cancel, done: make(chan error, 1)}
-	responses := make(chan motion.ServoResponse, 64)
+	r := &streamRun{t: t, updates: make(chan motion.StreamMoveUpdate, 64), cancel: cancel, done: make(chan error, 1)}
+	responses := make(chan motion.StreamMoveResponse, 64)
 	collected := make(chan struct{})
 	go func() {
 		defer close(collected)
@@ -49,7 +48,7 @@ func runStream(t *testing.T, ms *builtIn, cfg motion.ServoConfig) *streamRun {
 		}
 	}()
 	go func() {
-		err := ms.StreamServo(ctx, "arm", cfg, r.updates, responses, map[string]interface{}{"ramp_ms": 100.0})
+		err := ms.StreamMove(ctx, "arm", cfg, r.updates, responses, map[string]interface{}{"ramp_ms": 100.0})
 		close(responses) // the framework closes it after the call returns
 		<-collected
 		r.done <- err
@@ -60,21 +59,21 @@ func runStream(t *testing.T, ms *builtIn, cfg motion.ServoConfig) *streamRun {
 		case err := <-r.done:
 			r.done <- err
 		case <-time.After(10 * time.Second):
-			t.Error("StreamServo did not return after cancel")
+			t.Error("StreamMove did not return after cancel")
 		}
 	})
 	return r
 }
 
-func (r *streamRun) responses() []motion.ServoResponse {
+func (r *streamRun) responses() []motion.StreamMoveResponse {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append([]motion.ServoResponse(nil), r.got...)
+	return append([]motion.StreamMoveResponse(nil), r.got...)
 }
 
 // statuses are the Status responses so far.
-func (r *streamRun) statuses() []motion.ServoStatus {
-	var out []motion.ServoStatus
+func (r *streamRun) statuses() []motion.StreamMoveStatus {
+	var out []motion.StreamMoveStatus
 	for _, g := range r.responses() {
 		if g.Status != nil {
 			out = append(out, *g.Status)
@@ -84,7 +83,7 @@ func (r *streamRun) statuses() []motion.ServoStatus {
 }
 
 // waitStatus waits for a Status matching pred.
-func (r *streamRun) waitStatus(pred func(motion.ServoStatus) bool) motion.ServoStatus {
+func (r *streamRun) waitStatus(pred func(motion.StreamMoveStatus) bool) motion.StreamMoveStatus {
 	r.t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
@@ -96,7 +95,7 @@ func (r *streamRun) waitStatus(pred func(motion.ServoStatus) bool) motion.ServoS
 		time.Sleep(10 * time.Millisecond)
 	}
 	r.t.Fatalf("no matching Status; got %+v", r.statuses())
-	return motion.ServoStatus{}
+	return motion.StreamMoveStatus{}
 }
 
 // waitStarted waits for the Started response.
@@ -112,23 +111,23 @@ func (r *streamRun) waitStarted() {
 }
 
 // finish waits for the call to return and gives its final Status and error.
-func (r *streamRun) finish() (motion.ServoStatus, error) {
+func (r *streamRun) finish() (motion.StreamMoveStatus, error) {
 	r.t.Helper()
 	var err error
 	select {
 	case err = <-r.done:
 		r.done <- err
 	case <-time.After(15 * time.Second):
-		r.t.Fatal("StreamServo did not return")
+		r.t.Fatal("StreamMove did not return")
 	}
 	ss := r.statuses()
 	test.That(r.t, len(ss), test.ShouldBeGreaterThan, 0)
 	return ss[len(ss)-1], err
 }
 
-func poseCfg() motion.ServoConfig {
-	to := uint32(8000)
-	return motion.ServoConfig{Mode: motion.ServoModePose, TimeoutMs: &to}
+func streamCfg() motion.StreamMoveConfig {
+	to, tcp := uint32(8000), 0.25
+	return motion.StreamMoveConfig{TimeoutMs: &to, Limits: &arm.MoveOptions{MaxTCPSpeedMPerSec: &tcp}}
 }
 
 func endPose(t *testing.T, a arm.Arm) spatialmath.Pose {
@@ -139,23 +138,23 @@ func endPose(t *testing.T, a arm.Arm) spatialmath.Pose {
 }
 
 // worldTarget is the arm's current end pose moved by d, in world (the arm is mounted at world's origin).
-func worldTarget(t *testing.T, a arm.Arm, d r3.Vector) motion.ServoUpdate {
+func worldTarget(t *testing.T, a arm.Arm, d r3.Vector) motion.StreamMoveUpdate {
 	t.Helper()
 	p := endPose(t, a)
-	return motion.ServoUpdate{Target: referenceframe.NewPoseInFrame("world", spatialmath.NewPose(p.Point().Add(d), p.Orientation()))}
+	return motion.StreamMoveUpdate{Pose: spatialmath.NewPose(p.Point().Add(d), p.Orientation()), Frame: "world"}
 }
 
-func TestStreamServoStartedAndAcks(t *testing.T) {
+func TestStreamMoveStartedAndAcks(t *testing.T) {
 	ms, a := newServoService(t, nil, nil)
-	r := runStream(t, ms, poseCfg())
+	r := runStream(t, ms, streamCfg())
 	for _, dx := range []float64{0, 5, 10} {
 		r.updates <- worldTarget(t, a, r3.Vector{X: dx})
 	}
-	r.waitStatus(func(s motion.ServoStatus) bool { return s.Ack != nil && *s.Ack == 3 })
+	r.waitStatus(func(s motion.StreamMoveStatus) bool { return s.Ack != nil && *s.Ack == 3 })
 	close(r.updates)
 	fin, err := r.finish()
 	test.That(t, err, test.ShouldBeNil)
-	test.That(t, fin.State, test.ShouldEqual, motion.ServoStateStopped)
+	test.That(t, fin.State, test.ShouldEqual, motion.StreamMoveStateStopped)
 	test.That(t, fin.Ack, test.ShouldBeNil)
 
 	got := r.responses()
@@ -164,7 +163,7 @@ func TestStreamServoStartedAndAcks(t *testing.T) {
 	test.That(t, len(got[0].Started.Limits.MaxAccRadsJoints), test.ShouldEqual, 6)
 	test.That(t, got[0].Started.RateHz, test.ShouldBeGreaterThan, 0)
 	test.That(t, got[0].Started.TimeoutMs, test.ShouldEqual, 8000)
-	test.That(t, got[0].Started.Limits.MaxTCPSpeedMPerSec, test.ShouldBeNil)
+	test.That(t, got[0].Started.Limits.MaxTCPSpeedMPerSec, test.ShouldResemble, ptr(0.25))
 	var acks []uint64
 	for _, s := range r.statuses() {
 		if s.Ack != nil {
@@ -175,18 +174,20 @@ func TestStreamServoStartedAndAcks(t *testing.T) {
 	test.That(t, acks, test.ShouldResemble, []uint64{1, 2, 3})
 
 	// the arm was released
-	id := do(t, ms, DoServoStart, map[string]interface{}{"component_name": "arm", "mode": "pose"})["session_id"].(string)
+	id := do(t, ms, DoServoStart, map[string]interface{}{"component_name": "arm", "limits": map[string]interface{}{"max_tcp_speed": 0.25}})["session_id"].(string)
 	do(t, ms, DoServoStop, map[string]interface{}{"session_id": id})
 }
 
-func TestStreamServoRejectsBigStep(t *testing.T) {
+func TestStreamMoveRejectsBigStep(t *testing.T) {
 	ms, a := newServoService(t, nil, nil)
-	r := runStream(t, ms, poseCfg())
+	cfg := streamCfg()
+	cfg.MaxTargetStepMM = ptr(100.0)
+	r := runStream(t, ms, cfg)
 	r.updates <- worldTarget(t, a, r3.Vector{X: 500})
-	rej := r.waitStatus(func(s motion.ServoStatus) bool { return s.Ack != nil && *s.Ack == 1 })
+	rej := r.waitStatus(func(s motion.StreamMoveStatus) bool { return s.Ack != nil && *s.Ack == 1 })
 	test.That(t, rej.Rejected, test.ShouldNotBeNil)
 	r.updates <- worldTarget(t, a, r3.Vector{X: 5})
-	ok := r.waitStatus(func(s motion.ServoStatus) bool { return s.Ack != nil && *s.Ack == 2 })
+	ok := r.waitStatus(func(s motion.StreamMoveStatus) bool { return s.Ack != nil && *s.Ack == 2 })
 	test.That(t, ok.Rejected, test.ShouldBeNil)
 	select {
 	case err := <-r.done:
@@ -195,61 +196,62 @@ func TestStreamServoRejectsBigStep(t *testing.T) {
 	}
 }
 
-func TestStreamServoWrongModeEndsStream(t *testing.T) {
+func TestStreamMoveEmptyUpdate(t *testing.T) {
 	ms, _ := newServoService(t, nil, nil)
-	r := runStream(t, ms, poseCfg())
-	r.updates <- motion.ServoUpdate{Velocity: &motion.ServoTwist{LinearMMPerSec: r3.Vector{X: 1}}}
+	r := runStream(t, ms, streamCfg())
+	r.updates <- motion.StreamMoveUpdate{Frame: "world"} // a frame alone is not a command
 	fin, err := r.finish()
 	test.That(t, status.Code(err), test.ShouldEqual, codes.InvalidArgument)
-	test.That(t, fin.State, test.ShouldEqual, motion.ServoStateStopped)
+	test.That(t, fin.State, test.ShouldEqual, motion.StreamMoveStateStopped)
 }
 
-func TestStreamServoMalformedUpdates(t *testing.T) {
-	vel := &motion.ServoTwist{LinearMMPerSec: r3.Vector{X: 1}}
-	for name, c := range map[string]struct {
-		mode motion.ServoMode
-		u    motion.ServoUpdate
-	}{
-		"empty update":               {motion.ServoModePose, motion.ServoUpdate{}},
-		"velocity with feed-forward": {motion.ServoModeVelocity, motion.ServoUpdate{Velocity: vel, FeedForward: vel}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			ms, _ := newServoService(t, nil, nil)
-			cfg := poseCfg()
-			cfg.Mode = c.mode
-			r := runStream(t, ms, cfg)
-			r.updates <- c.u
-			fin, err := r.finish()
-			test.That(t, status.Code(err), test.ShouldEqual, codes.InvalidArgument)
-			test.That(t, fin.State, test.ShouldEqual, motion.ServoStateStopped)
-		})
+func TestStreamMovePoseVelocityPose(t *testing.T) {
+	ms, a := newServoService(t, nil, nil)
+	r := runStream(t, ms, streamCfg())
+	r.waitStarted()
+	start := endPose(t, a)
+	far := spatialmath.NewPose(start.Point().Add(r3.Vector{X: 150}), start.Orientation())
+	r.updates <- motion.StreamMoveUpdate{Pose: far}
+	time.Sleep(100 * time.Millisecond)
+	zero := r3.Vector{}
+	for i := 0; i < 25; i++ { // hold still in velocity for 500 ms
+		r.updates <- motion.StreamMoveUpdate{LinearMMPerSec: &zero}
+		time.Sleep(20 * time.Millisecond)
 	}
+	mid := endPose(t, a)
+	test.That(t, mid.Point().X, test.ShouldBeLessThan, far.Point().X-20) // stopped short; no drift to the old target
+	time.Sleep(300 * time.Millisecond)
+	test.That(t, endPose(t, a).Point().X, test.ShouldAlmostEqual, mid.Point().X, 2)
+	r.updates <- motion.StreamMoveUpdate{Pose: start}
+	close(r.updates) // without this, finish waits for the 8 s dead-man
+	fin, err := r.finish()
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, fin.State, test.ShouldEqual, motion.StreamMoveStateStopped)
 }
 
-func TestStreamServoArmStopFaults(t *testing.T) {
+func TestStreamMoveArmStopFaults(t *testing.T) {
 	ms, sa := newStoppable(t)
-	r := runStream(t, ms, poseCfg())
+	r := runStream(t, ms, streamCfg())
 	r.waitStarted()
 	test.That(t, sa.Stop(context.Background(), nil), test.ShouldBeNil)
 	fin, err := r.finish()
 	test.That(t, err, test.ShouldNotBeNil)
 	test.That(t, err, test.ShouldNotEqual, context.Canceled)
-	test.That(t, fin.State, test.ShouldEqual, motion.ServoStateFaulted)
+	test.That(t, fin.State, test.ShouldEqual, motion.StreamMoveStateFaulted)
 	test.That(t, fin.Ack, test.ShouldBeNil)
 }
 
-func TestStreamServoVelocityEmptyFrameIsWorld(t *testing.T) {
+func TestStreamMoveVelocityEmptyFrameIsWorld(t *testing.T) {
 	mount := spatialmath.NewPose(r3.Vector{}, &spatialmath.OrientationVectorDegrees{OZ: 1, Theta: 90})
 	ms, a := newServoServiceMounted(t, &fakearm.Config{ArmModel: "ur5e"}, servoHome, nil, nil, mount)
-	to := uint32(8000)
-	r := runStream(t, ms, motion.ServoConfig{Mode: motion.ServoModeVelocity, TimeoutMs: &to})
+	r := runStream(t, ms, streamCfg())
 	world := func() r3.Vector { return spatialmath.Compose(mount, endPose(t, a)).Point() }
 	before := world()
 	for i := 0; i < 20; i++ {
-		r.updates <- motion.ServoUpdate{Velocity: &motion.ServoTwist{LinearMMPerSec: r3.Vector{X: 10}}}
+		r.updates <- motion.StreamMoveUpdate{LinearMMPerSec: &r3.Vector{X: 10}}
 		time.Sleep(50 * time.Millisecond)
 	}
-	r.waitStatus(func(s motion.ServoStatus) bool { return s.Ack != nil && *s.Ack == 20 })
+	r.waitStatus(func(s motion.StreamMoveStatus) bool { return s.Ack != nil && *s.Ack == 20 })
 	for _, s := range r.statuses() {
 		test.That(t, s.Rejected, test.ShouldBeNil)
 	}
@@ -258,76 +260,79 @@ func TestStreamServoVelocityEmptyFrameIsWorld(t *testing.T) {
 	test.That(t, math.Abs(d.Y), test.ShouldBeLessThan, 1)
 }
 
-func TestStreamServoDeadMan(t *testing.T) {
+func TestStreamMoveDeadMan(t *testing.T) {
 	ms, a := newServoService(t, nil, nil)
 	to := uint32(200)
-	r := runStream(t, ms, motion.ServoConfig{Mode: motion.ServoModePose, TimeoutMs: &to})
+	cfg := streamCfg()
+	cfg.TimeoutMs = &to
+	r := runStream(t, ms, cfg)
 	r.updates <- worldTarget(t, a, r3.Vector{X: 1})
 	fin, err := r.finish() // the updates channel stays open
 	test.That(t, err, test.ShouldBeNil)
-	test.That(t, fin.State, test.ShouldEqual, motion.ServoStateStoppedTimeout)
+	test.That(t, fin.State, test.ShouldEqual, motion.StreamMoveStateStoppedTimeout)
 }
 
-func TestStreamServoCancel(t *testing.T) {
+func TestStreamMoveCancel(t *testing.T) {
 	ms, a := newServoService(t, nil, nil)
-	r := runStream(t, ms, poseCfg())
+	r := runStream(t, ms, streamCfg())
 	r.updates <- worldTarget(t, a, r3.Vector{X: 5})
-	r.waitStatus(func(s motion.ServoStatus) bool { return s.Ack != nil })
+	r.waitStatus(func(s motion.StreamMoveStatus) bool { return s.Ack != nil })
 	r.cancel()
 	_, err := r.finish()
 	test.That(t, err, test.ShouldEqual, context.Canceled)
 	test.That(t, do(t, ms, DoServoStatus, map[string]interface{}{"component_name": "arm"})["state"], test.ShouldEqual, "stopped")
 }
 
-func TestStreamServoStopPlanEndsSession(t *testing.T) {
+func TestStreamMoveStopPlanEndsSession(t *testing.T) {
 	ms, _ := newServoService(t, nil, nil)
-	r := runStream(t, ms, poseCfg())
+	r := runStream(t, ms, streamCfg())
 	r.waitStarted()
 	test.That(t, ms.StopPlan(context.Background(), motion.StopPlanReq{ComponentName: "arm"}), test.ShouldBeNil)
 	fin, err := r.finish()
 	test.That(t, err, test.ShouldBeNil)
-	test.That(t, fin.State, test.ShouldEqual, motion.ServoStateStopped)
+	test.That(t, fin.State, test.ShouldEqual, motion.StreamMoveStateStopped)
 }
 
-func TestStreamServoBusyArm(t *testing.T) {
+func TestStreamMoveBusyArm(t *testing.T) {
 	ms, _ := newServoService(t, nil, nil)
 	startServo(t, ms, nil)
-	responses := make(chan motion.ServoResponse, 4)
-	err := ms.StreamServo(context.Background(), "arm", poseCfg(), make(chan motion.ServoUpdate), responses, nil)
+	responses := make(chan motion.StreamMoveResponse, 4)
+	err := ms.StreamMove(context.Background(), "arm", streamCfg(), make(chan motion.StreamMoveUpdate), responses, nil)
 	test.That(t, status.Code(err), test.ShouldEqual, codes.FailedPrecondition)
 	test.That(t, len(responses), test.ShouldEqual, 0)
-	err = ms.StreamServo(context.Background(), "nope", poseCfg(), make(chan motion.ServoUpdate), responses, nil)
+	err = ms.StreamMove(context.Background(), "nope", streamCfg(), make(chan motion.StreamMoveUpdate), responses, nil)
 	test.That(t, status.Code(err), test.ShouldEqual, codes.NotFound)
 }
 
-func TestStreamServoDoCommandRefusesStreamedSession(t *testing.T) {
+func TestStreamMoveDoCommandRefusesStreamedSession(t *testing.T) {
 	ms, _ := newServoService(t, nil, nil)
-	r := runStream(t, ms, poseCfg())
+	r := runStream(t, ms, streamCfg())
 	r.waitStarted()
 	err := doErr(t, ms, DoServoTarget, map[string]interface{}{"component_name": "arm", "target": map[string]interface{}{}})
-	test.That(t, err.Error(), test.ShouldContainSubstring, "owned by a StreamServo call")
+	test.That(t, err.Error(), test.ShouldContainSubstring, "owned by a StreamMove call")
 	err = doErr(t, ms, DoServoVelocity, map[string]interface{}{"component_name": "arm"})
-	test.That(t, err.Error(), test.ShouldContainSubstring, "owned by a StreamServo call")
+	test.That(t, err.Error(), test.ShouldContainSubstring, "owned by a StreamMove call")
 	test.That(t, do(t, ms, DoServoStatus, map[string]interface{}{"component_name": "arm"})["state"], test.ShouldNotBeNil)
 }
 
-func TestStreamServoStateChangePushed(t *testing.T) {
+func TestStreamMoveStateChangePushed(t *testing.T) {
 	ms, a := newServoService(t, nil, nil)
-	r := runStream(t, ms, poseCfg())
+	r := runStream(t, ms, streamCfg())
 	r.updates <- worldTarget(t, a, r3.Vector{X: 20})
-	r.waitStatus(func(s motion.ServoStatus) bool { return s.Ack == nil && s.State == motion.ServoStateConverged })
+	r.waitStatus(func(s motion.StreamMoveStatus) bool {
+		return s.Ack == nil && s.State == motion.StreamMoveStateConverged
+	})
 }
 
-func TestStreamServoFeedForward(t *testing.T) {
+func TestStreamMoveFeedForward(t *testing.T) {
 	endX := func(ff bool) float64 {
 		ms, a := newServoService(t, nil, nil)
-		r := runStream(t, ms, poseCfg())
+		r := runStream(t, ms, streamCfg())
 		start := endPose(t, a)
 		for i := 1; i <= 3; i++ {
-			u := motion.ServoUpdate{Target: referenceframe.NewPoseInFrame("world",
-				spatialmath.NewPose(start.Point().Add(r3.Vector{X: float64(i)}), start.Orientation()))}
+			u := motion.StreamMoveUpdate{Pose: spatialmath.NewPose(start.Point().Add(r3.Vector{X: float64(i)}), start.Orientation()), Frame: "world"}
 			if ff {
-				u.FeedForward = &motion.ServoTwist{LinearMMPerSec: r3.Vector{X: 20}}
+				u.LinearMMPerSec = &r3.Vector{X: 20}
 			}
 			r.updates <- u
 			time.Sleep(50 * time.Millisecond)
@@ -339,14 +344,14 @@ func TestStreamServoFeedForward(t *testing.T) {
 	test.That(t, ff-plain, test.ShouldBeGreaterThan, 0.5)
 }
 
-func TestStreamServoLimitedBy(t *testing.T) {
+func TestStreamMoveLimitedBy(t *testing.T) {
 	ms, a := newServoService(t, nil, nil)
-	cfg := poseCfg()
+	cfg := streamCfg()
 	cfg.Limits = &arm.MoveOptions{MaxTCPSpeedMPerSec: ptr(0.02)}
 	r := runStream(t, ms, cfg)
-	has := func(s motion.ServoStatus) bool {
+	has := func(s motion.StreamMoveStatus) bool {
 		for _, l := range s.LimitedBy {
-			if l == motion.ServoLimitTCPSpeed {
+			if l == motion.StreamMoveLimitTCPSpeed {
 				return true
 			}
 		}
@@ -370,32 +375,34 @@ func TestStreamServoLimitedBy(t *testing.T) {
 	t.Fatalf("no Status reported the TCP speed limit; got %+v", r.statuses())
 }
 
-func TestStreamServoEmptyFrameIsWorld(t *testing.T) {
+func TestStreamMoveEmptyFrameIsWorld(t *testing.T) {
 	mount := spatialmath.NewPoseFromPoint(r3.Vector{Y: 200})
 	ms, a := newServoServiceMounted(t, &fakearm.Config{ArmModel: "ur5e"}, servoHome, nil, nil, mount)
-	r := runStream(t, ms, poseCfg())
+	cfg := streamCfg()
+	cfg.MaxTargetStepMM = ptr(100.0)
+	r := runStream(t, ms, cfg)
 	p := endPose(t, a)
 	before := p.Point()
 	same := spatialmath.NewPose(before.Add(r3.Vector{Y: 200}), p.Orientation())
 
-	r.updates <- motion.ServoUpdate{Target: referenceframe.NewPoseInFrame("", same)}
-	s := r.waitStatus(func(s motion.ServoStatus) bool { return s.Ack != nil && *s.Ack == 1 })
+	r.updates <- motion.StreamMoveUpdate{Pose: same}
+	s := r.waitStatus(func(s motion.StreamMoveStatus) bool { return s.Ack != nil && *s.Ack == 1 })
 	test.That(t, s.Rejected, test.ShouldBeNil)
 	time.Sleep(300 * time.Millisecond)
 	test.That(t, endPose(t, a).Point().Sub(before).Norm(), test.ShouldBeLessThan, 1)
 
-	r.updates <- motion.ServoUpdate{Target: referenceframe.NewPoseInFrame("arm_origin", same)}
-	s = r.waitStatus(func(s motion.ServoStatus) bool { return s.Ack != nil && *s.Ack == 2 })
+	r.updates <- motion.StreamMoveUpdate{Pose: same, Frame: "arm_origin"}
+	s = r.waitStatus(func(s motion.StreamMoveStatus) bool { return s.Ack != nil && *s.Ack == 2 })
 	test.That(t, s.Rejected, test.ShouldNotBeNil)
 	test.That(t, *s.Rejected, test.ShouldContainSubstring, "from the last applied target")
 }
 
-func TestStreamServoRejectsBadLimits(t *testing.T) {
+func TestStreamMoveRejectsBadLimits(t *testing.T) {
 	ms, _ := newServoService(t, nil, nil)
-	cfg := poseCfg()
+	cfg := streamCfg()
 	cfg.Limits = &arm.MoveOptions{MaxVelRads: -1}
-	responses := make(chan motion.ServoResponse, 4)
-	err := ms.StreamServo(context.Background(), "arm", cfg, make(chan motion.ServoUpdate), responses, nil)
+	responses := make(chan motion.StreamMoveResponse, 4)
+	err := ms.StreamMove(context.Background(), "arm", cfg, make(chan motion.StreamMoveUpdate), responses, nil)
 	test.That(t, status.Code(err), test.ShouldEqual, codes.InvalidArgument)
 	test.That(t, err.Error(), test.ShouldContainSubstring, "limits.max_vel_degs_per_sec must be finite and >= 0")
 	test.That(t, len(responses), test.ShouldEqual, 0)
@@ -403,11 +410,11 @@ func TestStreamServoRejectsBadLimits(t *testing.T) {
 	test.That(t, held, test.ShouldBeFalse)
 
 	cfg.Limits = &arm.MoveOptions{MaxTCPSpeedMPerSec: ptr(math.NaN())}
-	err = ms.StreamServo(context.Background(), "arm", cfg, make(chan motion.ServoUpdate), responses, nil)
+	err = ms.StreamMove(context.Background(), "arm", cfg, make(chan motion.StreamMoveUpdate), responses, nil)
 	test.That(t, status.Code(err), test.ShouldEqual, codes.InvalidArgument)
 }
 
-func TestStreamServoOverGRPC(t *testing.T) {
+func TestStreamMoveOverGRPC(t *testing.T) {
 	ms, a := newServoService(t, nil, nil)
 	logger := ms.logger
 	//nolint:noctx
@@ -431,13 +438,13 @@ func TestStreamServoOverGRPC(t *testing.T) {
 	client, err := motion.NewClientFromConn(context.Background(), conn, "", ms.Name(), logger)
 	test.That(t, err, test.ShouldBeNil)
 
-	updates := make(chan motion.ServoUpdate)
-	responses := make(chan motion.ServoResponse)
+	updates := make(chan motion.StreamMoveUpdate)
+	responses := make(chan motion.StreamMoveResponse)
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- client.StreamServo(context.Background(), "arm", poseCfg(), updates, responses, map[string]interface{}{"ramp_ms": 100.0})
+		errCh <- client.StreamMove(context.Background(), "arm", streamCfg(), updates, responses, map[string]interface{}{"ramp_ms": 100.0})
 	}()
-	var got []motion.ServoResponse
+	var got []motion.StreamMoveResponse
 	drained := make(chan struct{})
 	go func() {
 		for r := range responses {
@@ -463,5 +470,5 @@ func TestStreamServoOverGRPC(t *testing.T) {
 	test.That(t, acks, test.ShouldResemble, []uint64{1, 2})
 	fin := got[len(got)-1].Status
 	test.That(t, fin.Ack, test.ShouldBeNil)
-	test.That(t, fin.State, test.ShouldEqual, motion.ServoStateStopped)
+	test.That(t, fin.State, test.ShouldEqual, motion.StreamMoveStateStopped)
 }

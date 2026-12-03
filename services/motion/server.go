@@ -311,7 +311,7 @@ func (server *serviceServer) TempStreamArmJointPositions(stream pb.MotionService
 	return implErr
 }
 
-// StreamMove serves one Cartesian servo session for an arm.
+// StreamMove serves one Cartesian streaming session for an arm.
 //
 // The first message must be Init; it names the motion service to use, the arm, the mode and the
 // session options. Every message after it must be an Update that carries a command.
