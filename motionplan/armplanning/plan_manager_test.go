@@ -5,10 +5,13 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/golang/geo/r3"
 	"go.viam.com/test"
 
 	"go.viam.com/rdk/logging"
+	"go.viam.com/rdk/motionplan"
 	"go.viam.com/rdk/referenceframe"
+	"go.viam.com/rdk/spatialmath"
 	"go.viam.com/rdk/utils"
 )
 
@@ -59,4 +62,60 @@ func TestPlanMotionFailsOnDoneContext(t *testing.T) {
 		PlannerOptions: NewBasicPlannerOptions(),
 	})
 	test.That(t, errors.Is(err, context.Canceled), test.ShouldBeTrue)
+}
+
+func TestLinearConstraintGoalInNonWorldFrame(t *testing.T) {
+	logger := logging.NewTestLogger(t)
+	for _, tc := range []struct {
+		name   string
+		parent func() (referenceframe.Frame, error)
+	}{
+		{"static frame", func() (referenceframe.Frame, error) {
+			return referenceframe.NewStaticFrame("carriage", spatialmath.NewPoseFromPoint(r3.Vector{X: 300, Y: -200}))
+		}},
+		{"free gantry", func() (referenceframe.Frame, error) {
+			return referenceframe.NewTranslationalFrame("carriage", r3.Vector{X: 1}, referenceframe.Limit{Min: -1000, Max: 1000})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, err := tc.parent()
+			test.That(t, err, test.ShouldBeNil)
+			xarm, err := referenceframe.ParseModelJSONFile(utils.ResolveFile("components/arm/kinematics/xarm6.json"), "")
+			test.That(t, err, test.ShouldBeNil)
+			fs := referenceframe.NewEmptyFrameSystem("test")
+			test.That(t, fs.AddFrame(parent, fs.World()), test.ShouldBeNil)
+			test.That(t, fs.AddFrame(xarm, parent), test.ShouldBeNil)
+			inputs := referenceframe.NewNeutralFrameSystemInputs(fs)
+
+			poseIn := func(cfg referenceframe.FrameSystemInputs, pif *referenceframe.PoseInFrame, dst string) spatialmath.Pose {
+				tf, err := fs.Transform(cfg.ToLinearInputs(), pif, dst)
+				test.That(t, err, test.ShouldBeNil)
+				return tf.(*referenceframe.PoseInFrame).Pose()
+			}
+			startInParent := poseIn(inputs, referenceframe.NewZeroPoseInFrame(xarm.Name()), parent.Name())
+			goal := referenceframe.NewPoseInFrame(parent.Name(),
+				spatialmath.NewPose(startInParent.Point().Add(r3.Vector{Y: 100}), startInParent.Orientation()))
+
+			plan, _, err := PlanMotion(context.Background(), logger, &PlanRequest{
+				FrameSystem: fs,
+				Goals:       []*PlanState{{poses: referenceframe.FrameSystemPoses{xarm.Name(): goal}}},
+				StartState:  &PlanState{structuredConfiguration: inputs},
+				Constraints: &motionplan.Constraints{
+					LinearConstraint: []motionplan.LinearConstraint{{LineToleranceMm: 1, OrientationToleranceDegs: 1}},
+				},
+			})
+			test.That(t, err, test.ShouldBeNil)
+
+			worldPoint := func(cfg referenceframe.FrameSystemInputs) r3.Vector {
+				return poseIn(cfg, referenceframe.NewZeroPoseInFrame(xarm.Name()), referenceframe.World).Point()
+			}
+			from := worldPoint(inputs)
+			to := poseIn(inputs, goal, referenceframe.World).Point()
+			traj := plan.Trajectory()
+			for _, step := range traj {
+				test.That(t, spatialmath.DistToLineSegment(from, to, worldPoint(step)), test.ShouldBeLessThan, 1.5)
+			}
+			test.That(t, worldPoint(traj[len(traj)-1]).Distance(to), test.ShouldBeLessThan, 0.1)
+		})
+	}
 }
