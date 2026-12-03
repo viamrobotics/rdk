@@ -1,4 +1,6 @@
-package builtin
+// Package teleop turns a stream of joint targets into a smooth, velocity-, acceleration- and
+// jerk-limited trajectory streamed to an arm.
+package teleop
 
 import (
 	"context"
@@ -13,19 +15,24 @@ import (
 )
 
 const (
-	defaultTeleopChaseGainPerSec = 15.0
-	teleopChaseMaxGainPerSec     = 40.0
-	teleopChaseBrakeFraction     = 0.9
-	teleopChaseAccelRampTime     = 20 * time.Millisecond
-	teleopChaseVelSettleSteps    = 2.0
-	teleopChaseVelHeadroom       = 0.98
-	teleopChaseRestVel           = 1e-3
-	teleopChaseRestErr           = 1e-4
-	teleopChaseDrainTimeout      = 3 * time.Second
-	teleopChaseMaxBatch          = 50
-	teleopChaseStopArmTimeout    = 10 * time.Second
-	teleopChaseStep              = 10 * time.Millisecond
-	teleopChaseRunway            = 30 * time.Millisecond
+	// DefaultGainPerSec is the chase gain used when none is configured.
+	DefaultGainPerSec = 15.0
+	// MaxGainPerSec is the highest chase gain the arm stream stays stable at.
+	MaxGainPerSec = 40.0
+)
+
+const (
+	chaseBrakeFraction  = 0.9
+	chaseAccelRampTime  = 20 * time.Millisecond
+	chaseVelSettleSteps = 2.0
+	chaseVelHeadroom    = 0.98
+	chaseRestVel        = 1e-3
+	chaseRestErr        = 1e-4
+	chaseDrainTimeout   = 3 * time.Second
+	chaseMaxBatch       = 50
+	chaseStopArmTimeout = 10 * time.Second
+	chaseStep           = 10 * time.Millisecond
+	chaseRunway         = 30 * time.Millisecond
 )
 
 type jointChaser struct {
@@ -72,8 +79,8 @@ func approachVel(err, gain, brake float64) float64 {
 func (c *jointChaser) step(dt time.Duration) {
 	h := dt.Seconds()
 	for i := range c.pos {
-		brake := teleopChaseBrakeFraction * c.accMax[i]
-		jerk := c.accMax[i] / teleopChaseAccelRampTime.Seconds()
+		brake := chaseBrakeFraction * c.accMax[i]
+		jerk := c.accMax[i] / chaseAccelRampTime.Seconds()
 
 		moving := 1.0
 		if c.vel[i] < 0 || (c.vel[i] == 0 && c.target[i] < c.pos[i]) {
@@ -82,7 +89,7 @@ func (c *jointChaser) step(dt time.Duration) {
 		swing := math.Max(0, moving*c.acc[i]+brake) / jerk
 		coast := c.vel[i]*swing + c.acc[i]*swing*swing/2
 		want := approachVel(c.target[i]-c.pos[i]-coast, c.gain, brake)
-		wantMax := teleopChaseVelHeadroom * c.velMax[i]
+		wantMax := chaseVelHeadroom * c.velMax[i]
 		want = math.Max(-wantMax, math.Min(wantMax, want))
 
 		dir := 1.0
@@ -93,7 +100,7 @@ func (c *jointChaser) step(dt time.Duration) {
 		prevAlong := dir * c.acc[i]
 		room := math.Max(0, gap-prevAlong*h/2)
 		rampable := -jerk*h/2 + math.Sqrt(jerk*jerk*h*h/4+2*jerk*room)
-		along := math.Min(gap/(teleopChaseVelSettleSteps*h), math.Min(rampable, c.accMax[i]))
+		along := math.Min(gap/(chaseVelSettleSteps*h), math.Min(rampable, c.accMax[i]))
 		maxStep := jerk * h
 		along = math.Max(prevAlong-maxStep, math.Min(prevAlong+maxStep, along))
 		acc := dir * math.Max(-c.accMax[i], math.Min(c.accMax[i], along))
@@ -113,7 +120,7 @@ func (c *jointChaser) step(dt time.Duration) {
 
 func (c *jointChaser) atRest() bool {
 	for i := range c.pos {
-		if math.Abs(c.vel[i]) > teleopChaseRestVel || math.Abs(c.target[i]-c.pos[i]) > teleopChaseRestErr {
+		if math.Abs(c.vel[i]) > chaseRestVel || math.Abs(c.target[i]-c.pos[i]) > chaseRestErr {
 			return false
 		}
 	}
@@ -131,19 +138,22 @@ func (c *jointChaser) point(t time.Duration) arm.TrajectoryPoint {
 	}
 }
 
-type teleopChase struct {
-	gain           float64
-	velMax, accMax []float64
+// Chaser streams an arm toward the latest joint target while holding each joint to its limits.
+type Chaser struct {
+	GainPerSec     float64
+	VelMax, AccMax []float64
 }
 
-func (tc teleopChase) run(
+// Run opens an arm stream starting at seed and chases each target received on targets until ctx
+// is done or targets is closed and the arm settles. The arm is stopped if Run returns an error.
+func (tc Chaser) Run(
 	ctx context.Context,
 	logger logging.Logger,
 	a arm.Arm,
 	targets <-chan []referenceframe.Input,
 	seed []referenceframe.Input,
 ) (err error) {
-	velMax, accMax := tc.velMax, tc.accMax
+	velMax, accMax := tc.VelMax, tc.AccMax
 	if len(velMax) != len(seed) || len(accMax) != len(seed) {
 		return fmt.Errorf("need one velocity and one acceleration limit per joint: have %d and %d for %d joints",
 			len(velMax), len(accMax), len(seed))
@@ -180,15 +190,15 @@ func (tc teleopChase) run(
 		if err == nil {
 			return
 		}
-		stopCtx, cancelStop := context.WithTimeout(context.WithoutCancel(ctx), teleopChaseStopArmTimeout)
+		stopCtx, cancelStop := context.WithTimeout(context.WithoutCancel(ctx), chaseStopArmTimeout)
 		defer cancelStop()
 		if stopErr := a.Stop(stopCtx, nil); stopErr != nil {
 			err = errors.Join(err, fmt.Errorf("failed to stop arm, arm not guaranteed to be stopped: %w", stopErr))
 		}
 	}()
 
-	chaser := newJointChaser(seed, velMax, accMax, tc.gain)
-	ticker := time.NewTicker(teleopChaseStep)
+	chaser := newJointChaser(seed, velMax, accMax, tc.GainPerSec)
+	ticker := time.NewTicker(chaseStep)
 	defer ticker.Stop()
 
 	var (
@@ -232,10 +242,10 @@ func (tc teleopChase) run(
 			if !sentAny {
 				batch = append(batch, chaser.point(0))
 			}
-			for armRunway < teleopChaseRunway && len(batch) < teleopChaseMaxBatch {
-				chaser.step(teleopChaseStep)
-				sentUpTo += teleopChaseStep
-				armRunway += teleopChaseStep
+			for armRunway < chaseRunway && len(batch) < chaseMaxBatch {
+				chaser.step(chaseStep)
+				sentUpTo += chaseStep
+				armRunway += chaseStep
 				batch = append(batch, chaser.point(sentUpTo))
 			}
 			if len(batch) > 0 {
@@ -255,9 +265,9 @@ func (tc teleopChase) run(
 				}
 			}
 
-			if draining && (chaser.atRest() || time.Since(drainSince) > teleopChaseDrainTimeout) {
+			if draining && (chaser.atRest() || time.Since(drainSince) > chaseDrainTimeout) {
 				if !chaser.atRest() {
-					logger.CWarnf(ctx, "teleop chaser: arm had not settled %s after the stream was closed", teleopChaseDrainTimeout)
+					logger.CWarnf(ctx, "teleop chaser: arm had not settled %s after the stream was closed", chaseDrainTimeout)
 				}
 				return nil
 			}

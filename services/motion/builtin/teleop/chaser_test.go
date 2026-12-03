@@ -1,4 +1,4 @@
-package builtin
+package teleop
 
 import (
 	"context"
@@ -19,7 +19,7 @@ import (
 const chaserTestStep = 10 * time.Millisecond
 
 func newTestChaser(start float64) *jointChaser {
-	return newJointChaser([]float64{start}, []float64{1.5}, []float64{8}, defaultTeleopChaseGainPerSec)
+	return newJointChaser([]float64{start}, []float64{1.5}, []float64{8}, DefaultGainPerSec)
 }
 
 func splineAccel(p0, v0, a0, p1, v1, a1, h, t float64) float64 {
@@ -32,7 +32,7 @@ func splineAccel(p0, v0, a0, p1, v1, a1, h, t float64) float64 {
 func checkLimits(t *testing.T, c *jointChaser, n int, each func(i int)) []float64 {
 	t.Helper()
 	h := chaserTestStep.Seconds()
-	maxAccStep := c.accMax[0]*h/teleopChaseAccelRampTime.Seconds() + 1e-9
+	maxAccStep := c.accMax[0]*h/chaseAccelRampTime.Seconds() + 1e-9
 	positions := make([]float64, 0, n)
 	for i := range n {
 		if each != nil {
@@ -82,8 +82,8 @@ func TestJointChaserFollowsMovingTarget(t *testing.T) {
 	}
 	lag := (target - c.pos[0]) / targetVel
 	t.Logf("steady-state lag behind a moving target: %.0f ms", lag*1000)
-	test.That(t, lag, test.ShouldBeGreaterThan, 0.8/defaultTeleopChaseGainPerSec)
-	test.That(t, lag, test.ShouldBeLessThan, 1.7/defaultTeleopChaseGainPerSec)
+	test.That(t, lag, test.ShouldBeGreaterThan, 0.8/DefaultGainPerSec)
+	test.That(t, lag, test.ShouldBeLessThan, 1.7/DefaultGainPerSec)
 }
 
 func TestJointChaserTargetStops(t *testing.T) {
@@ -126,7 +126,7 @@ func TestJointChaserShortJerkyMoves(t *testing.T) {
 func TestJointChaserOvershootAtMaxGain(t *testing.T) {
 	const deg = math.Pi / 180
 	for _, accMax := range []float64{342 * deg, 950 * deg} {
-		c := newJointChaser([]float64{0}, []float64{110 * deg}, []float64{accMax}, teleopChaseMaxGainPerSec)
+		c := newJointChaser([]float64{0}, []float64{110 * deg}, []float64{accMax}, MaxGainPerSec)
 		target := 0.0
 		for range 4 {
 			target += 5 * deg / 4
@@ -140,7 +140,7 @@ func TestJointChaserOvershootAtMaxGain(t *testing.T) {
 		}
 		test.That(t, peak-target, test.ShouldBeLessThan, 0.5*deg)
 
-		c = newJointChaser([]float64{0}, []float64{110 * deg}, []float64{accMax}, teleopChaseMaxGainPerSec)
+		c = newJointChaser([]float64{0}, []float64{110 * deg}, []float64{accMax}, MaxGainPerSec)
 		target = 0.0
 		for range 200 {
 			target += 60 * deg * chaserTestStep.Seconds()
@@ -157,7 +157,7 @@ func TestJointChaserOvershootAtMaxGain(t *testing.T) {
 }
 
 func TestJointChaserSettlesAtEveryAllowedGain(t *testing.T) {
-	for _, gain := range []float64{5, defaultTeleopChaseGainPerSec, 30, teleopChaseMaxGainPerSec} {
+	for _, gain := range []float64{5, DefaultGainPerSec, 30, MaxGainPerSec} {
 		for _, accMax := range []float64{2, 8, 17} {
 			c := newJointChaser([]float64{0}, []float64{2.4}, []float64{accMax}, gain)
 			target := 0.0
@@ -231,15 +231,15 @@ func (r *recordingStreamArm) snapshot() ([]arm.TrajectoryPoint, int) {
 	return append([]arm.TrajectoryPoint(nil), r.points...), r.stops
 }
 
-func chaseForTest(velMax, accMax float64) teleopChase {
-	return teleopChase{
-		gain:   defaultTeleopChaseGainPerSec,
-		velMax: []float64{velMax, velMax},
-		accMax: []float64{accMax, accMax},
+func chaseForTest(velMax, accMax float64) Chaser {
+	return Chaser{
+		GainPerSec: DefaultGainPerSec,
+		VelMax:     []float64{velMax, velMax},
+		AccMax:     []float64{accMax, accMax},
 	}
 }
 
-func TestTeleopChaseRun(t *testing.T) {
+func TestChaserRun(t *testing.T) {
 	logger := logging.NewTestLogger(t)
 	a := newRecordingStreamArm()
 	const velMax, accMax = 1.5, 8.0
@@ -250,7 +250,7 @@ func TestTeleopChaseRun(t *testing.T) {
 	goal := []referenceframe.Input{0.4, -0.5}
 	done := make(chan error, 1)
 	go func() {
-		done <- tc.run(context.Background(), logger, a, targets, seed)
+		done <- tc.Run(context.Background(), logger, a, targets, seed)
 	}()
 
 	time.Sleep(100 * time.Millisecond)
@@ -273,7 +273,7 @@ func TestTeleopChaseRun(t *testing.T) {
 	test.That(t, points[0].Positions, test.ShouldResemble, seed)
 	test.That(t, points[0].Constraints.Velocities, test.ShouldResemble, []float64{0, 0})
 	for i := 1; i < len(points); i++ {
-		test.That(t, points[i].Time-points[i-1].Time, test.ShouldEqual, teleopChaseStep)
+		test.That(t, points[i].Time-points[i-1].Time, test.ShouldEqual, chaseStep)
 		for j := range seed {
 			test.That(t, math.Abs(points[i].Constraints.Velocities[j]), test.ShouldBeLessThanOrEqualTo, velMax+1e-9)
 			test.That(t, math.Abs(points[i].Constraints.Accelerations[j]), test.ShouldBeLessThanOrEqualTo, accMax+1e-9)
@@ -286,7 +286,7 @@ func TestTeleopChaseRun(t *testing.T) {
 	}
 }
 
-func TestTeleopChaseRunStopsArmOnCancelAndError(t *testing.T) {
+func TestChaserRunStopsArmOnCancelAndError(t *testing.T) {
 	logger := logging.NewTestLogger(t)
 	tc := chaseForTest(1.5, 8)
 	seed := []referenceframe.Input{0, 0}
@@ -295,7 +295,7 @@ func TestTeleopChaseRunStopsArmOnCancelAndError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- tc.run(ctx, logger, a, make(chan []referenceframe.Input), seed)
+		done <- tc.Run(ctx, logger, a, make(chan []referenceframe.Input), seed)
 	}()
 	time.Sleep(50 * time.Millisecond)
 	cancel()
@@ -309,19 +309,19 @@ func TestTeleopChaseRunStopsArmOnCancelAndError(t *testing.T) {
 	) error {
 		return errors.New("arm fault")
 	}
-	err := tc.run(context.Background(), logger, failing, make(chan []referenceframe.Input), seed)
+	err := tc.Run(context.Background(), logger, failing, make(chan []referenceframe.Input), seed)
 	test.That(t, err, test.ShouldNotBeNil)
 	test.That(t, err.Error(), test.ShouldContainSubstring, "arm fault")
 	_, stops = failing.snapshot()
 	test.That(t, stops, test.ShouldEqual, 1)
 
 	bad := chaseForTest(1.5, 8)
-	bad.velMax = []float64{1.5}
-	err = bad.run(context.Background(), logger, newRecordingStreamArm(), make(chan []referenceframe.Input), seed)
+	bad.VelMax = []float64{1.5}
+	err = bad.Run(context.Background(), logger, newRecordingStreamArm(), make(chan []referenceframe.Input), seed)
 	test.That(t, err, test.ShouldNotBeNil)
 }
 
-func TestTeleopChaseRunAfterArmRunsOut(t *testing.T) {
+func TestChaserRunAfterArmRunsOut(t *testing.T) {
 	logger := logging.NewTestLogger(t)
 	a := newRecordingStreamArm()
 	const stall = 200 * time.Millisecond
@@ -347,7 +347,7 @@ func TestTeleopChaseRunAfterArmRunsOut(t *testing.T) {
 	done := make(chan error, 1)
 	start := time.Now()
 	go func() {
-		done <- tc.run(ctx, logger, a, make(chan []referenceframe.Input), seed)
+		done <- tc.Run(ctx, logger, a, make(chan []referenceframe.Input), seed)
 	}()
 	time.Sleep(600 * time.Millisecond)
 	points, _ := a.snapshot()
