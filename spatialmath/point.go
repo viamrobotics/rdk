@@ -147,8 +147,7 @@ func (pt *point) EncompassedBy(g Geometry) (bool, error) {
 // pointVsBoxCollision takes a box and a point as arguments and returns a bool describing if they are in collision. \
 // true == collision / false == no collision.
 func pointVsBoxCollision(pt r3.Vector, b *box, collisionBufferMM float64) (bool, float64) {
-	dSq := b.pointDistanceSq(pt)
-	d := math.Sqrt(dSq)
+	d := b.pointDistance(pt)
 	return d <= collisionBufferMM, d
 }
 
@@ -156,8 +155,8 @@ func pointVsBoxCollision(pt r3.Vector, b *box, collisionBufferMM float64) (bool,
 // the penetration depth of the point within the box.  If the returned float is positive it represents the separation distance between the
 // point and the box, which are not in collision.
 func pointVsBoxDistance(pt r3.Vector, b *box) float64 {
-	if dSq := b.pointDistanceSq(pt); dSq > 0 {
-		return math.Sqrt(dSq)
+	if d := b.pointDistance(pt); d > 0 {
+		return d
 	}
 	return -b.pointPenetrationDepth(pt)
 }
