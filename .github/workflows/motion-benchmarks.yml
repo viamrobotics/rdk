@@ -6,6 +6,13 @@ on:
     inputs:
       pr_number:
         type: string
+    secrets:
+      ARTIFACTORY_GOLANG_KEY:
+        required: false
+
+env:
+  # Empty unless both the user and key are set; Go treats an empty GOPROXY as unset and uses its default proxy.
+  GOPROXY: ${{ vars.ARTIFACTORY_GOLANG_USER && secrets.ARTIFACTORY_GOLANG_KEY && format('https://{0}:{1}@viam.jfrog.io/artifactory/api/go/golang', vars.ARTIFACTORY_GOLANG_USER, secrets.ARTIFACTORY_GOLANG_KEY) || '' }}
 
 jobs:
   motion_benchmarks:
@@ -26,7 +33,7 @@ jobs:
       uses: actions/checkout@v4
       with:
         ref: ${{ github.event.pull_request.head.sha }}
-        # Fork PRs only reach pull_request_target runs behind the 'safe to test' label (see motion-pull-request-trusted.yml).
+        # Fork PRs only reach pull_request_target runs behind the 'motion-benchmark' and 'safe to test' labels (see motion-pull-request-trusted.yml).
         allow-unsafe-pr-checkout: true
 
     - name: Check out code in motion-testing repository
@@ -46,7 +53,7 @@ jobs:
       run: |
         cd motion-testing
         go mod edit -replace go.viam.com/rdk=${URL#"https://"}@$SHA
-        sudo -Hu testbot bash -lc "go mod tidy && go test ./... -run TestDefault --name=$BASELINE"
+        sudo --preserve-env=GOPROXY -Hu testbot bash -lc "go mod tidy && go test ./... -run TestDefault --name=$BASELINE"
 
     - name: Run motion quality tests on PR branch
       shell: bash
@@ -56,12 +63,12 @@ jobs:
       run: |
         cd motion-testing
         go mod edit -replace go.viam.com/rdk=${URL#"https://"}@$SHA
-        sudo -Hu testbot bash -lc "go mod tidy && go test ./... -run TestDefault --name=$MODIFIED"
+        sudo --preserve-env=GOPROXY -Hu testbot bash -lc "go mod tidy && go test ./... -run TestDefault --name=$MODIFIED"
 
     - name: Print results
       run: |
         cd motion-testing
-        sudo -Hu testbot bash -lc "go test ./... -v -run TestScores --baselineDir=$BASELINE --modifiedDir=$MODIFIED"
+        sudo --preserve-env=GOPROXY -Hu testbot bash -lc "go test ./... -v -run TestScores --baselineDir=$BASELINE --modifiedDir=$MODIFIED"
         cat results/motion-benchmarks.md
 
     - name: Add Motion Benchmarks Comment
