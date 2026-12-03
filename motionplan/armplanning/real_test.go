@@ -753,23 +753,18 @@ func TestPlanMotionSequenceSucceedsDespitePoisonedCache(t *testing.T) {
 	})
 
 	plans, metas, err := PlanMotionSequence(context.Background(), logger, requests, nil)
-
-	// The key decision is where 035 ends, which is where 036 was started from: PlanMotionSequence
-	// sets each later request's StartState in place. This is logged before asserting so it shows up
-	// when 036 fails.
-	if requests[1].StartState != nil {
-		fridgeMoveJoint3 := requests[1].StartState.Configuration()["arm"][3]
-		family := "some other family"
-		if math.Abs(fridgeMoveJoint3-poisonedJoint3) < 0.1 {
-			family = "the poisoned family"
-		} else if math.Abs(fridgeMoveJoint3-workingJoint3) < 0.1 {
-			family = "a known working family"
-		}
-
-		t.Logf("036 starts in %s: arm joint 3 = %.4f (poisoned value %.4f)", family, fridgeMoveJoint3, poisonedJoint3)
-	}
-
 	test.That(t, err, test.ShouldBeNil)
+
+	// PlanMotionSequence sets each later request's StartState in place, so this is where 035 ended.
+	fridgeMoveJoint3 := requests[1].StartState.Configuration()["arm"][3]
+	family := "some other family"
+	if math.Abs(fridgeMoveJoint3-poisonedJoint3) < 0.1 {
+		family = "the poisoned family"
+	} else if math.Abs(fridgeMoveJoint3-workingJoint3) < 0.1 {
+		family = "a known working family"
+	}
+	t.Logf("036 starts in %s: arm joint 3 = %.4f (poisoned value %.4f)", family, fridgeMoveJoint3, poisonedJoint3)
+
 	test.That(t, len(plans), test.ShouldEqual, len(requests))
 	test.That(t, len(metas), test.ShouldEqual, len(requests))
 
