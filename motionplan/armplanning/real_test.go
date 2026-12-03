@@ -741,6 +741,9 @@ func TestPlanMotionSequenceSucceedsDespitePoisonedCache(t *testing.T) {
 		request, err := ReadRequestFromFile(file)
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, PrepSmartSeed(request.FrameSystem, logger), test.ShouldBeNil)
+		// The recorded 15s runs out on the emulated 32-bit runner. Stay at or below defaultTimeout:
+		// above it, IK drops its sub-second budget and zero-solution early stop, slowing every run.
+		request.PlannerOptions.Timeout = 60
 
 		requests = append(requests, request)
 	}
