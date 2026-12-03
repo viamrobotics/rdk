@@ -1,8 +1,10 @@
 package referenceframe
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"math/rand"
 	"strings"
@@ -21,23 +23,42 @@ import (
 type Model interface {
 	Frame
 	ModelConfig() *ModelConfigJSON
+	// Chain is the path from the model's base to the frame Transform reports. See SimpleModel.Chain.
+	Chain() ([]ChainFrame, error)
 }
 
-// KinematicModelFromProtobuf returns a model from a protobuf message representing it.
-//
-//nolint:staticcheck // SA1019: Format, KinematicsData, and mesh maps stay until clients read KinematicModel.
+// KinematicModelFromProtobuf returns a model from a protobuf message representing it. The typed
+// model is read when it has links or joints. A server that still fills the deprecated bytes but
+// sends a model with neither has not migrated yet, so the bytes are read instead, while an empty
+// model with no bytes beside it is what it says, a model with nothing in it.
 func KinematicModelFromProtobuf(name string, resp *commonpb.GetKinematicsResponse) (Model, error) {
 	if resp == nil {
 		return nil, errors.New("*commonpb.GetKinematicsResponse can't be nil")
 	}
-	format := resp.GetFormat()
-	data := resp.GetKinematicsData()
+	format := resp.GetFormat()       //nolint:staticcheck // read from servers that predate the typed model
+	data := resp.GetKinematicsData() //nolint:staticcheck // read from servers that predate the typed model
+	model := resp.GetModel()
+	if len(model.GetLinks()) > 0 || len(model.GetJoints()) > 0 {
+		m, err := ModelFromProto(model, name)
+		if errors.Is(err, errMeshWithoutBytes) {
+			return nil, fmt.Errorf("%w, the request has to set include_collision_meshes", err)
+		}
+		return m, err
+	}
+	if model != nil && len(data) == 0 {
+		if name == "" {
+			name = model.GetName()
+		}
+		sm := NewSimpleModel(name)
+		sm.SetKinematicProperties(propertiesFromProto(model.GetProperties()))
+		return sm, nil
+	}
 
 	switch format {
 	case commonpb.KinematicsFileFormat_KINEMATICS_FILE_FORMAT_SVA:
 		return UnmarshalModelJSON(data, name)
 	case commonpb.KinematicsFileFormat_KINEMATICS_FILE_FORMAT_URDF:
-		meshMap := resp.GetMeshesByUrdfFilepath()
+		meshMap := resp.GetMeshesByUrdfFilepath() //nolint:staticcheck // read from servers that predate the typed model
 		modelconf, err := UnmarshalModelXML(data, name, meshMap, nil)
 		if err != nil {
 			return nil, err
@@ -58,15 +79,62 @@ func KinematicModelFromProtobuf(name string, resp *commonpb.GetKinematicsRespons
 	}
 }
 
-// KinematicModelToProtobuf converts a model into a protobuf message version of that model.
+// KinematicModelToProtobuf converts a model into the GetKinematics response. The typed model is
+// the answer. The deprecated bytes fields replay the file the model was read from, as they always
+// have, and a model that never had a file, one built from a configuration in code or read from
+// the message, gets them written as an SVA file instead so a client that predates the model still
+// has something to parse. A model the message cannot describe, one holding a pose frame or
+// another model, or a geometry the message has no shape for, sends the file alone as before,
+// which for a model built in code is nothing. Every mesh carries its bytes here. A server
+// answering GetKinematics goes through KinematicsResponse, which applies the request's mesh flags.
 //
-//nolint:staticcheck // SA1019: Format, KinematicsData, and mesh maps stay until clients read KinematicModel.
+//nolint:staticcheck // the deprecated fields are served for clients that predate the typed model
 func KinematicModelToProtobuf(model Model) *commonpb.GetKinematicsResponse {
 	if model == nil {
 		return &commonpb.GetKinematicsResponse{Format: commonpb.KinematicsFileFormat_KINEMATICS_FILE_FORMAT_UNSPECIFIED}
 	}
+	resp := fileKinematicsResponse(model.ModelConfig())
+	pb, err := ModelToProto(model)
+	if err != nil {
+		// a model that cannot be written as a message sends the file alone, as it always did
+		return resp
+	}
+	if len(resp.GetKinematicsData()) == 0 {
+		// a joint with no position bound cannot be written as JSON, in which case the bytes stay
+		// empty and the model alone carries the kinematics
+		if synthesized, err := legacyKinematicsResponse(pb); err == nil {
+			resp = synthesized
+		}
+	}
+	resp.Model = pb
+	return resp
+}
 
-	cfg := model.ModelConfig()
+// legacyKinematicsResponse writes the typed model out as an SVA file for the deprecated bytes
+// fields. Whatever the SVA schema has no place for, such as visual geometry, is left out, since a
+// client reading these fields never saw it.
+//
+//nolint:staticcheck // the deprecated fields are served for clients that predate the typed model
+func legacyKinematicsResponse(pb *commonpb.KinematicModel) (*commonpb.GetKinematicsResponse, error) {
+	cfg, _, err := modelConfigFromProto(pb)
+	if err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &commonpb.GetKinematicsResponse{
+		Format:         commonpb.KinematicsFileFormat_KINEMATICS_FILE_FORMAT_SVA,
+		KinematicsData: data,
+	}, nil
+}
+
+// fileKinematicsResponse replays the file the model was read from, which is all GetKinematics
+// returned before the typed model existed.
+//
+//nolint:staticcheck // the deprecated fields are served for clients that predate the typed model
+func fileKinematicsResponse(cfg *ModelConfigJSON) *commonpb.GetKinematicsResponse {
 	if cfg == nil || cfg.OriginalFile == nil {
 		return &commonpb.GetKinematicsResponse{Format: commonpb.KinematicsFileFormat_KINEMATICS_FILE_FORMAT_UNSPECIFIED}
 	}
@@ -122,7 +190,10 @@ type mimicMapping struct {
 	valueOffset     float64
 }
 
-// KinematicModelFromFile returns a model frame from a file that defines the kinematics.
+// KinematicModelFromFile returns a model frame from a file that defines the kinematics. A .json
+// file holds either the proto JSON of a KinematicModel, read as ReadKinematicModelFile describes,
+// or an SVA or DH document, and a .urdf file holds a URDF. Mesh files are read relative to the
+// model file in every case.
 func KinematicModelFromFile(modelPath, name string) (Model, error) {
 	switch {
 	case strings.HasSuffix(modelPath, ".urdf"):
@@ -144,22 +215,49 @@ type SimpleModel struct {
 	inputSchema        *LinearInputsSchema // canonical flat-input <-> per-frame mapping
 	modelConfig        *ModelConfigJSON
 
-	// transformChain is a pre-computed ordered slice of frames from the world
-	// frame (base) to the primary output frame (tip). This enables Transform()
-	// to iterate a slice instead of doing map lookups and linear scans per
-	// frame per call.
-	transformChain []Frame
-
-	// transformChainInputOffsets holds the offset into the flat input vector for
-	// each frame in transformChain. For branching models, frames not on the
-	// primary path may appear between chain frames in the BFS-ordered input
-	// array, so a sequential posIdx would be wrong. A value of -1 indicates
-	// a mimic frame whose input is derived at runtime.
-	transformChainInputOffsets []int
+	// transformChain is Chain() computed once, so Transform iterates a slice rather than walking
+	// the tree per call.
+	transformChain []ChainFrame
 
 	// mimicMappings maps frame name to its mimic mapping. A mimic frame derives
 	// its input from a source frame rather than consuming a slot in the flat input vector.
 	mimicMappings map[string]*mimicMapping
+
+	// visual, keyed by link name, and properties are the parts of the typed kinematic model that
+	// the SVA configuration has no place for. They ride the KinematicModel message and nothing
+	// in RDK reads them.
+	visual     map[string][]spatialmath.GeometryConfig
+	properties KinematicProperties
+}
+
+func (m *SimpleModel) String() string {
+	tfsChain := make([]string, len(m.transformChain))
+	for idx, cf := range m.transformChain {
+		tfsChain[idx] = cf.Frame.Name()
+	}
+
+	visualStrs := make([]string, 0)
+	for name, geoms := range m.visual {
+		geomStrs := make([]string, len(geoms))
+		for idx, geom := range geoms {
+			geomStrs[idx] = geom.String()
+		}
+
+		visualStrs = append(visualStrs, fmt.Sprintf("Link: %v Geoms: %v", name, geomStrs))
+	}
+
+	return fmt.Sprintf("&SimpleModel{Name: %v, DoF: %v TransformChain: %v Geometries: %v}",
+		m.Name(), m.DoF(), tfsChain, visualStrs)
+}
+
+// KinematicProperties describes the component as a whole rather than any one joint. Zero means a
+// property was never set, since neither value is meaningful at zero, and a zero property is left
+// off the wire.
+type KinematicProperties struct {
+	// OperatingFreqHz is the rate the component expects to be driven at.
+	OperatingFreqHz float64
+	// MaxLinearTCPSpeedMMPerSec is the maximum speed of the tool center point.
+	MaxLinearTCPSpeedMMPerSec float64
 }
 
 // NewSimpleModel constructs a new empty model with no kinematics.
@@ -243,11 +341,11 @@ func NewModel(name string, fs *FrameSystem, primaryOutputFrame string) (*SimpleM
 	m.inputSchema = schema
 	m.limits = schema.GetLimits()
 
-	// Pre-compute the transform chain: walk from primaryOutputFrame back to world recording each frame
-	m.transformChain = m.buildTransformChain()
-	// Pre-compute schema offsets for each chain frame so Transform() can handle branching correctly.
-	m.transformChainInputOffsets = m.buildTransformChainOffsets()
-
+	chain, err := m.Chain()
+	if err != nil {
+		return nil, err
+	}
+	m.transformChain = chain
 	return m, nil
 }
 
@@ -302,9 +400,11 @@ func NewModelWithMimics(name string, fs *FrameSystem, primaryOutputFrame string,
 		}
 	}
 
-	m.transformChain = m.buildTransformChain()
-	m.transformChainInputOffsets = m.buildTransformChainOffsets()
-
+	chain, err := m.Chain()
+	if err != nil {
+		return nil, err
+	}
+	m.transformChain = chain
 	return m, nil
 }
 
@@ -371,6 +471,8 @@ func NewModelWithLimitOverrides(base *SimpleModel, overrides map[string]Limit) (
 		return nil, err
 	}
 	m.modelConfig = base.modelConfig
+	m.visual = maps.Clone(base.visual)
+	m.properties = base.properties
 	return m, nil
 }
 
@@ -457,6 +559,54 @@ func (m *SimpleModel) ModelConfig() *ModelConfigJSON {
 	return m.modelConfig
 }
 
+// SetVisualGeometries attaches display geometry to a link, replacing whatever it had. Nothing in
+// RDK reads it, it travels on the wire for viewers, so unlike collision meshes a mesh here may be
+// any format a viewer can load and is never parsed. The geometries are copied.
+func (m *SimpleModel) SetVisualGeometries(link string, geometries []spatialmath.GeometryConfig) error {
+	if m.internalFS.Frame(link) == nil {
+		return NewFrameMissingError(link)
+	}
+	if m.visual == nil {
+		m.visual = map[string][]spatialmath.GeometryConfig{}
+	}
+	m.visual[link] = copyGeometryConfigs(geometries)
+	return nil
+}
+
+// VisualGeometries returns copies of the visual geometries set on a link, or nil when it has none.
+func (m *SimpleModel) VisualGeometries(link string) []spatialmath.GeometryConfig {
+	if len(m.visual[link]) == 0 {
+		return nil
+	}
+	return copyGeometryConfigs(m.visual[link])
+}
+
+// SetKinematicProperties records what describes the component as a whole rather than any one
+// joint, such as the rate it expects to be driven at.
+func (m *SimpleModel) SetKinematicProperties(p KinematicProperties) {
+	m.properties = p
+}
+
+// KinematicProperties returns the component level properties, zero valued when none were set.
+func (m *SimpleModel) KinematicProperties() KinematicProperties {
+	return m.properties
+}
+
+// copyGeometryConfigs copies the slice and what it points at, so the model and its callers
+// never share mesh bytes they could change under each other.
+func copyGeometryConfigs(geometries []spatialmath.GeometryConfig) []spatialmath.GeometryConfig {
+	if geometries == nil {
+		return nil
+	}
+	copied := make([]spatialmath.GeometryConfig, len(geometries))
+	for i, g := range geometries {
+		copied[i] = g
+		copied[i].MeshData = bytes.Clone(g.MeshData)
+		copied[i].OrientationOffset.Value = maps.Clone(g.OrientationOffset.Value)
+	}
+	return copied
+}
+
 // Hash returns a hash value for this simple model.
 func (m *SimpleModel) Hash() int {
 	h := m.hash()
@@ -472,63 +622,6 @@ func (m *SimpleModel) Hash() int {
 		h += int(mm.valueOffset*1000) * 43
 	}
 	return h
-}
-
-// buildTransformChain walks from primaryOutputFrame back to world through the
-// internalFS parent links. The result is a slice ordered from base to tip
-// (excluding world).
-func (m *SimpleModel) buildTransformChain() []Frame {
-	var chain []Frame
-	frameName := m.primaryOutputFrame
-	for {
-		parentName := m.internalFS.parents[frameName]
-		if parentName == "" {
-			// frameName is world or not in the FS; stop.
-			break
-		}
-		frame := m.internalFS.frames[frameName]
-		if frame == nil {
-			if frameName == World {
-				frame = m.internalFS.world
-			} else {
-				break
-			}
-		}
-		chain = append(chain, frame)
-		frameName = parentName
-	}
-
-	// Reverse: the walk above produces tip-to-base, we store base-to-tip.
-	for i, j := 0, len(chain)-1; i < j; i, j = i+1, j-1 {
-		chain[i], chain[j] = chain[j], chain[i]
-	}
-	return chain
-}
-
-// buildTransformChainOffsets returns, for each frame in transformChain, the
-// offset of that frame's inputs within the flat input vector defined by
-// inputSchema. For 0-DoF frames the offset is unused, so 0 is stored.
-// For mimic frames, -1 is stored as a sentinel indicating the input is
-// derived at runtime.
-// This must be called after both transformChain and inputSchema are set.
-func (m *SimpleModel) buildTransformChainOffsets() []int {
-	offsets := make([]int, len(m.transformChain))
-	for i, frame := range m.transformChain {
-		if len(frame.DoF()) == 0 {
-			continue // offset unused for 0-DoF frames
-		}
-		if m.mimicMappings != nil && m.mimicMappings[frame.Name()] != nil {
-			offsets[i] = -1 // sentinel: input derived at runtime from source frame
-			continue
-		}
-		for _, meta := range m.inputSchema.metas {
-			if meta.frameName == frame.Name() {
-				offsets[i] = meta.offset
-				break
-			}
-		}
-	}
-	return offsets
 }
 
 // emptyInputs is a pre-allocated empty slice used for 0-DoF frame transforms.
@@ -548,29 +641,22 @@ func (m *SimpleModel) Transform(inputs []Input) (spatialmath.Pose, error) {
 		},
 	}
 
-	// Iterate base-to-tip (the storage order of transformChain).
-	// Use transformChainInputOffsets to locate each frame's inputs within the
-	// flat vector: a sequential posIdx would be wrong for branching models
-	// because sibling-branch frames with nonzero DoF occupy slots between
-	// chain frames in the BFS-ordered input array.
-	// An offset of -1 indicates a mimic frame whose input is derived at runtime.
-	for i, chainFrame := range m.transformChain {
-		dof := len(chainFrame.DoF())
-		offset := m.transformChainInputOffsets[i]
+	for _, cf := range m.transformChain {
+		frameInputs := emptyInputs
+		switch dof := len(cf.Frame.DoF()); {
+		case cf.Mimic != nil:
+			frameInputs = []Input{cf.Mimic.ValueMultiplier*inputs[cf.Mimic.Source] + cf.Mimic.ValueOffset}
+		case dof == 0:
+		default:
+			frameInputs = inputs[cf.Offset : cf.Offset+dof]
+		}
 
-		switch frame := chainFrame.(type) {
+		switch frame := cf.Frame.(type) {
 		case *staticFrame:
 			composedTransformation = spatialmath.DualQuaternion{
 				Number: composedTransformation.Transformation(frame.transform.(*spatialmath.DualQuaternion).Number),
 			}
 		case *rotationalFrame:
-			var frameInputs []Input
-			if offset == -1 {
-				mm := m.mimicMappings[chainFrame.Name()]
-				frameInputs = []Input{mm.valueMultiplier*inputs[mm.sourceInputIdx] + mm.valueOffset}
-			} else {
-				frameInputs = inputs[offset : offset+dof]
-			}
 			orientation := frame.InputToOrientation(frameInputs[0])
 			pose := &spatialmath.DualQuaternion{
 				Number: dualquat.Number{
@@ -581,18 +667,9 @@ func (m *SimpleModel) Transform(inputs []Input) (spatialmath.Pose, error) {
 				Number: composedTransformation.Transformation(pose.Number),
 			}
 		default:
-			var pose spatialmath.Pose
-			var err error
-			if dof == 0 {
-				pose, err = chainFrame.Transform(emptyInputs)
-			} else if offset == -1 {
-				mm := m.mimicMappings[chainFrame.Name()]
-				pose, err = chainFrame.Transform([]Input{mm.valueMultiplier*inputs[mm.sourceInputIdx] + mm.valueOffset})
-			} else {
-				pose, err = chainFrame.Transform(inputs[offset : offset+dof])
-			}
+			pose, err := cf.Frame.Transform(frameInputs)
 			if err != nil {
-				return &composedTransformation, fmt.Errorf("joint %d: %w", offset, err)
+				return &composedTransformation, fmt.Errorf("joint %d: %w", cf.Offset, err)
 			}
 			composedTransformation = spatialmath.DualQuaternion{
 				Number: composedTransformation.Transformation(pose.(*spatialmath.DualQuaternion).Number),
@@ -748,7 +825,6 @@ func (m *SimpleModel) UnmarshalJSON(data []byte) error {
 		m.primaryOutputFrame = newModel.primaryOutputFrame
 		m.inputSchema = newModel.inputSchema
 		m.transformChain = newModel.transformChain
-		m.transformChainInputOffsets = newModel.transformChainInputOffsets
 		m.mimicMappings = newModel.mimicMappings
 	} else if ser.InternalFS != nil {
 		// This happens if Model is nil. Model may be nil if we overrode model limits, or constructed directly from frames/framesystem.
@@ -760,7 +836,6 @@ func (m *SimpleModel) UnmarshalJSON(data []byte) error {
 		m.primaryOutputFrame = rebuilt.primaryOutputFrame
 		m.inputSchema = rebuilt.inputSchema
 		m.transformChain = rebuilt.transformChain
-		m.transformChainInputOffsets = rebuilt.transformChainInputOffsets
 		m.limits = rebuilt.limits
 	} else {
 		fs := NewEmptyFrameSystem(frameName)

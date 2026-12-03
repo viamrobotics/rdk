@@ -648,6 +648,17 @@ func MaintenanceConfigToProto(maintenanceConfig *MaintenanceConfig) (*pb.Mainten
 		proto.SensorName = protoRdkUtils.ResourceNameToProto(name)
 	}
 
+	if maintenanceConfig.FollowPart != nil {
+		authProto, err := remoteAuthToProto(&maintenanceConfig.FollowPart.Auth)
+		if err != nil {
+			return nil, err
+		}
+		proto.FollowPart = &pb.FollowPartRef{
+			Address: maintenanceConfig.FollowPart.Address,
+			Auth:    authProto,
+		}
+	}
+
 	return &proto, nil
 }
 
@@ -675,6 +686,19 @@ func MaintenanceConfigFromProto(proto *pb.MaintenanceConfig, _ logging.Logger) (
 	}
 	if proto.GetSensorName() != nil {
 		maintenanceConfig.SensorName = protoRdkUtils.ResourceNameFromProto(proto.GetSensorName()).String()
+	}
+	if fp := proto.GetFollowPart(); fp != nil {
+		ref := &FollowPartRef{Address: fp.GetAddress()}
+		if authProto := fp.GetAuth(); authProto != nil {
+			auth, err := remoteAuthFromProto(authProto)
+			if err != nil {
+				return nil, err
+			}
+			if auth != nil {
+				ref.Auth = *auth
+			}
+		}
+		maintenanceConfig.FollowPart = ref
 	}
 	return &maintenanceConfig, nil
 }
@@ -755,13 +779,26 @@ func AuthConfigFromProto(proto *pb.AuthConfig, _ logging.Logger) (*AuthConfig, e
 	return &auth, nil
 }
 
+// userToProto converts User to the proto equivalent.
+func userToProto(user User, _ int) *pb.User {
+	return &pb.User{
+		Type: user.Type,
+		Id:   user.ID,
+	}
+}
+
+// userFromProto creates User from the proto equivalent.
+func userFromProto(proto *pb.User, _ int) User {
+	return User{
+		Type: proto.GetType(),
+		ID:   proto.GetId(),
+	}
+}
+
 // userPermissionToProto converts UserPermission to the proto equivalent.
 func userPermissionToProto(up UserPermission, _ int) *pb.UserPermission {
-	return &pb.UserPermission{
-		User: &pb.User{
-			Type: up.User.Type,
-			Id:   up.User.ID,
-		},
+	converted := &pb.UserPermission{
+		User: userToProto(up.User, 0),
 		Permissions: lo.Map(up.Permissions, func(perm Permission, _ int) *pb.Permission {
 			return &pb.Permission{
 				Resources:      perm.Resources,
@@ -769,15 +806,18 @@ func userPermissionToProto(up UserPermission, _ int) *pb.UserPermission {
 			}
 		}),
 	}
+	// Guarded so an entry that only sets User round-trips to exactly itself; lo.Map
+	// would turn a nil Users into an empty slice.
+	if len(up.Users) > 0 {
+		converted.Users = lo.Map(up.Users, userToProto)
+	}
+	return converted
 }
 
 // userPermissionFromProto creates UserPermission from the proto equivalent.
 func userPermissionFromProto(proto *pb.UserPermission, _ int) UserPermission {
-	return UserPermission{
-		User: User{
-			Type: proto.GetUser().GetType(),
-			ID:   proto.GetUser().GetId(),
-		},
+	converted := UserPermission{
+		User: userFromProto(proto.GetUser(), 0),
 		Permissions: lo.Map(proto.GetPermissions(), func(perm *pb.Permission, _ int) Permission {
 			return Permission{
 				Resources:      perm.GetResources(),
@@ -785,20 +825,17 @@ func userPermissionFromProto(proto *pb.UserPermission, _ int) UserPermission {
 			}
 		}),
 	}
+	if len(proto.GetUsers()) > 0 {
+		converted.Users = lo.Map(proto.GetUsers(), userFromProto)
+	}
+	return converted
 }
 
 // CloudConfigToProto converts Cloud to the proto equivalent.
 func CloudConfigToProto(cloud *Cloud) (*pb.CloudConfig, error) {
-	locationSecrets, err := mapSliceWithErrors(cloud.LocationSecrets, locationSecretToProto)
-	if err != nil {
-		return nil, err
-	}
-
 	return &pb.CloudConfig{
 		Id:                cloud.ID,
 		Secret:            cloud.Secret,
-		LocationSecret:    cloud.LocationSecret, //nolint:staticcheck // RSDK-14540
-		LocationSecrets:   locationSecrets,
 		ManagedBy:         cloud.ManagedBy,
 		Fqdn:              cloud.FQDN,
 		LocalFqdn:         cloud.LocalFQDN,
@@ -812,17 +849,9 @@ func CloudConfigToProto(cloud *Cloud) (*pb.CloudConfig, error) {
 
 // CloudConfigFromProto creates Cloud from the proto equivalent.
 func CloudConfigFromProto(proto *pb.CloudConfig) (*Cloud, error) {
-	locationSecrets, err := mapSliceWithErrors(proto.LocationSecrets, locationSecretFromProto)
-	if err != nil {
-		return nil, err
-	}
-
 	return &Cloud{
-		ID:     proto.GetId(),
-		Secret: proto.GetSecret(),
-		//nolint:staticcheck
-		LocationSecret:    proto.GetLocationSecret(),
-		LocationSecrets:   locationSecrets,
+		ID:                proto.GetId(),
+		Secret:            proto.GetSecret(),
 		LocationID:        proto.GetLocationId(),
 		PrimaryOrgID:      proto.GetPrimaryOrgId(),
 		MachineID:         proto.GetMachineId(),
@@ -878,14 +907,6 @@ func trafficTunnelEndpointsFromProto(protoTTEs []*pb.TrafficTunnelEndpoint) []Tr
 	return ttes
 }
 
-func locationSecretToProto(secret LocationSecret) (*pb.LocationSecret, error) {
-	return &pb.LocationSecret{Id: secret.ID, Secret: secret.Secret}, nil
-}
-
-func locationSecretFromProto(secret *pb.LocationSecret) (LocationSecret, error) {
-	return LocationSecret{ID: secret.Id, Secret: secret.Secret}, nil
-}
-
 func authHandlerConfigToProto(handler AuthHandlerConfig) (*pb.AuthHandlerConfig, error) {
 	attributes, err := protoutils.StructToStructPb(handler.Config)
 	if err != nil {
@@ -924,7 +945,7 @@ func credentialsTypeToProto(ct rpc.CredentialsType) (pb.CredentialsType, error) 
 		return pb.CredentialsType_CREDENTIALS_TYPE_API_KEY, nil
 	case rutils.CredentialsTypeRobotSecret:
 		return pb.CredentialsType_CREDENTIALS_TYPE_ROBOT_SECRET, nil
-	case rutils.CredentialsTypeRobotLocationSecret:
+	case rutils.CredentialsTypeRobotLocationSecret: //nolint:staticcheck
 		return pb.CredentialsType_CREDENTIALS_TYPE_ROBOT_LOCATION_SECRET, nil
 	case rpc.CredentialsTypeExternal:
 		fallthrough
@@ -940,7 +961,7 @@ func credentialsTypeFromProto(ct pb.CredentialsType) (rpc.CredentialsType, error
 	case pb.CredentialsType_CREDENTIALS_TYPE_ROBOT_SECRET:
 		return rutils.CredentialsTypeRobotSecret, nil
 	case pb.CredentialsType_CREDENTIALS_TYPE_ROBOT_LOCATION_SECRET:
-		return rutils.CredentialsTypeRobotLocationSecret, nil
+		return rutils.CredentialsTypeRobotLocationSecret, nil //nolint:staticcheck
 	case pb.CredentialsType_CREDENTIALS_TYPE_UNSPECIFIED:
 		fallthrough
 	case pb.CredentialsType_CREDENTIALS_TYPE_INTERNAL:
@@ -1063,8 +1084,32 @@ func PackageTypeToProto(t PackageType) (*packagespb.PackageType, error) {
 		return packagespb.PackageType_PACKAGE_TYPE_SLAM_MAP.Enum(), nil
 	case PackageTypeArchive:
 		return packagespb.PackageType_PACKAGE_TYPE_ARCHIVE.Enum(), nil
+	case PackageTypeUnspecified:
+		return packagespb.PackageType_PACKAGE_TYPE_UNSPECIFIED.Enum(), nil
+	case PackageTypeMlTraining:
+		return packagespb.PackageType_PACKAGE_TYPE_ML_TRAINING.Enum(), nil
 	default:
 		return packagespb.PackageType_PACKAGE_TYPE_UNSPECIFIED.Enum(), errors.Errorf("unknown package type %q", t)
+	}
+}
+
+// PackageTypeFromProto converts a protobuf package type to its config equivalent.
+func PackageTypeFromProto(t packagespb.PackageType) (PackageType, error) {
+	switch t {
+	case packagespb.PackageType_PACKAGE_TYPE_ML_MODEL:
+		return PackageTypeMlModel, nil
+	case packagespb.PackageType_PACKAGE_TYPE_MODULE:
+		return PackageTypeModule, nil
+	case packagespb.PackageType_PACKAGE_TYPE_SLAM_MAP:
+		return PackageTypeSlamMap, nil
+	case packagespb.PackageType_PACKAGE_TYPE_ARCHIVE:
+		return PackageTypeArchive, nil
+	case packagespb.PackageType_PACKAGE_TYPE_UNSPECIFIED:
+		return PackageTypeUnspecified, nil
+	case packagespb.PackageType_PACKAGE_TYPE_ML_TRAINING:
+		return PackageTypeMlTraining, nil
+	default:
+		return "", errors.Errorf("unknown package type %q", t)
 	}
 }
 

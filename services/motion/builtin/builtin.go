@@ -9,16 +9,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
-	"go.uber.org/zap/zaptest/observer"
 	pb "go.viam.com/api/service/motion/v1"
 	"go.viam.com/utils/trace"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -56,9 +52,9 @@ func init() {
 
 // export keys to be used with DoCommand so they can be referenced by clients.
 const (
-	DoPlan              = "plan"
-	DoExecute           = "execute"
-	DoExecuteCheckStart = "executeCheckStart"
+	DoPlan              = motion.DoPlan
+	DoExecute           = motion.DoExecute
+	DoExecuteCheckStart = motion.DoExecuteCheckStart
 
 	DoTeleopStart  = "teleop_start"
 	DoTeleopMove   = "teleop_move"
@@ -91,6 +87,12 @@ type Config struct {
 	PlanDirectoryIncludeTraceID bool   `json:"plan_directory_include_trace_id"`
 	LogPlannerErrors            bool   `json:"log_planner_errors"`
 	LogSlowPlanThresholdMS      int    `json:"log_slow_plan_threshold_ms"`
+
+	// StreamDiagnosticsFilePath is the directory each arm-streaming session writes its diagnostics file under when it ends.
+	StreamDiagnosticsFilePath string `json:"stream_diagnostics_file_path"`
+	// StreamDiagnosticsMetadataKeysToUseAsFileTags names request metadata keys whose values become tag=<value>
+	// directories on the diagnostics file.
+	StreamDiagnosticsMetadataKeysToUseAsFileTags []string `json:"stream_diagnostics_metadata_keys_to_use_as_file_tags"`
 
 	// example { "arm" : { "3" : { "min" : 0, "max" : 2 } } }
 	InputRangeOverride map[string]map[string]referenceframe.Limit `json:"input_range_override"`
@@ -134,6 +136,10 @@ func (c *Config) applyCableConstraintDefaults(
 	}
 	if _, ok := extra["cable_constraint"]; !ok {
 		switch {
+		// Dan: Disable cable constraints by default. In its current incarnation it affected too
+		// many existing machines.
+		case c.CableConstraint == nil:
+			return nil
 		case c.CableConstraint != nil:
 			opts.CableConstraint = *c.CableConstraint
 		case len(cameraArms) > 0:
@@ -210,6 +216,10 @@ func (c *Config) Validate(path string) ([]string, []string, error) {
 
 	if c.LogSlowPlanThresholdMS != 0 && c.PlanFilePath == "" {
 		return nil, nil, fmt.Errorf("need a plan_file_path if you sent LogSlowPlanThresholdMS to %v", c.LogSlowPlanThresholdMS)
+	}
+
+	if len(c.StreamDiagnosticsMetadataKeysToUseAsFileTags) > 0 && c.StreamDiagnosticsFilePath == "" {
+		return nil, nil, errors.New("need a stream_diagnostics_file_path if you set stream_diagnostics_metadata_keys_to_use_as_file_tags")
 	}
 
 	// teleop_smooth_alpha must be in [0, 1]; 0 (the zero value) selects the default.
@@ -289,25 +299,25 @@ func (ms *builtIn) BuiltInReconfigure(
 	movementSensors := make(map[string]movementsensor.MovementSensor)
 	slamServices := make(map[string]slam.Service)
 	visionServices := make(map[string]vision.Service)
-	componentMap := make(map[string]resource.Resource)
+	components := make(map[string]resource.Resource)
 	for name, dep := range deps {
-		switch dep := dep.(type) {
+		switch sub := dep.(type) {
 		case framesystem.Service:
-			ms.fsService = dep
+			ms.fsService = sub
 		case movementsensor.MovementSensor:
-			movementSensors[name.Name] = dep
+			movementSensors[name.Name] = sub
 		case slam.Service:
-			slamServices[name.Name] = dep
+			slamServices[name.Name] = sub
 		case vision.Service:
-			visionServices[name.Name] = dep
+			visionServices[name.Name] = sub
 		default:
-			componentMap[name.Name] = dep
+			components[name.Name] = dep
 		}
 	}
 	ms.movementSensors = movementSensors
 	ms.slamServices = slamServices
 	ms.visionServices = visionServices
-	ms.components = componentMap
+	ms.components = components
 
 	return nil
 }
@@ -330,7 +340,7 @@ func (ms *builtIn) Move(ctx context.Context, req motion.MoveReq) (bool, error) {
 	defer ms.mu.RUnlock()
 	operation.CancelOtherWithLabel(ctx, builtinOpLabel)
 
-	plan, err := ms.plan(ctx, req, ms.logger)
+	plan, _, err := ms.plan(ctx, req, ms.logger)
 	if err != nil {
 		return false, err
 	}
@@ -383,10 +393,12 @@ func (ms *builtIn) PlanHistory(
 
 // DoCommand supports the following commands, specified through the command map
 //
-//   - DoPlan generates and returns a Trajectory for a given motionpb.MoveRequest without executing it
+//   - DoPlan generates and returns a Trajectory for a given move request without executing it
 //     required key: DoPlan
-//     input value: a motionpb.MoveRequest which will be used to create a Trajectory
-//     output value: a motionplan.Trajectory specified as a map (the mapstructure.Decode function is useful for decoding this)
+//     input value: a motion.MoveReq, or a protojson-encoded motionpb.MoveRequest string
+//     output value: a motionplan.Trajectory, plus motion.DoPlanPartialWaypoint (the number of goals
+//     solved) if the plan is partial. For MoveReq requests, the Go motion client decodes these to the
+//     same types.
 //
 //   - DoExecute takes a Trajectory and executes it
 //     required key: DoExecute
@@ -423,58 +435,17 @@ func (ms *builtIn) DoCommand(ctx context.Context, cmd map[string]interface{}) (m
 	defer ms.mu.RUnlock()
 	resp := make(map[string]interface{}, 0)
 	if req, ok := cmd[DoPlan]; ok {
-		s, err := utils.AssertType[string](req)
+		moveReq, err := planRequestFromCommand(req)
 		if err != nil {
 			return nil, err
 		}
-		var moveReqProto pb.MoveRequest
-		err = protojson.Unmarshal([]byte(s), &moveReqProto)
+		plan, meta, err := ms.plan(ctx, moveReq, ms.logger)
 		if err != nil {
 			return nil, err
 		}
-		fields := moveReqProto.Extra.AsMap()
-		if extra, err := utils.AssertType[map[string]interface{}](fields["fields"]); err == nil {
-			v, err := structpb.NewStruct(extra)
-			if err != nil {
-				return nil, err
-			}
-			moveReqProto.Extra = v
+		if meta != nil && meta.Partial {
+			resp[motion.DoPlanPartialWaypoint] = meta.GoalsProcessed
 		}
-		// Special handling: we want to observe the logs just for the DoCommand
-		obsLogger := ms.logger.Sublogger("observed-" + uuid.New().String())
-		observerCore, observedLogs := observer.New(zap.LevelEnablerFunc(zapcore.InfoLevel.Enabled))
-		obsLogger.AddAppender(observerCore)
-
-		moveReq, err := motion.MoveReqFromProto(&moveReqProto)
-		if err != nil {
-			return nil, err
-		}
-		plan, err := ms.plan(ctx, moveReq, obsLogger)
-		if err != nil {
-			return nil, err
-		}
-
-		partialLogString := "returning partial plan up to waypoint"
-		partialLogs := observedLogs.FilterMessageSnippet(partialLogString).All()
-		if len(partialLogs) > 0 {
-			// Extract the waypoint number from the partial log
-			if len(partialLogs) == 1 {
-				logMsg := partialLogs[0].Message
-				// Find the waypoint number after the partial log string
-				waypointStr := strings.TrimPrefix(logMsg, partialLogString)
-				// Extract just the number
-				waypointNum, err := strconv.Atoi(strings.Split(strings.TrimSpace(waypointStr), " ")[0])
-				if err == nil {
-					resp[DoPlan+"_partialwp"] = waypointNum
-				} else {
-					obsLogger.CWarnf(ctx, "error parsing log string: %s", logMsg)
-					obsLogger.CWarn(ctx, err)
-				}
-			} else {
-				obsLogger.CWarnf(ctx, "Unexpected number of partial logs: %d", len(partialLogs))
-			}
-		}
-
 		resp[DoPlan] = plan.Trajectory()
 	}
 	if req, ok := cmd[DoExecute]; ok {
@@ -501,6 +472,44 @@ func (ms *builtIn) DoCommand(ctx context.Context, cmd map[string]interface{}) (m
 		resp[DoExecute] = true
 	}
 	return resp, nil
+}
+
+func planRequestFromCommand(req interface{}) (motion.MoveReq, error) {
+	// In-process MoveReqs go through proto so Extra has the same JSON shape as a wire request,
+	// which is what the extras parsers (e.g. armplanning.DeserializePlanState) expect.
+	fromMoveReq := func(r motion.MoveReq) (motion.MoveReq, error) {
+		reqPB, err := r.ToProto("")
+		if err != nil {
+			return motion.MoveReq{}, err
+		}
+		return motion.MoveReqFromProto(reqPB)
+	}
+	switch v := req.(type) {
+	case motion.MoveReq:
+		return fromMoveReq(v)
+	case *motion.MoveReq:
+		if v == nil {
+			return motion.MoveReq{}, errors.New("nil MoveReq for DoPlan")
+		}
+		return fromMoveReq(*v)
+	}
+	s, err := utils.AssertType[string](req)
+	if err != nil {
+		return motion.MoveReq{}, err
+	}
+	var moveReqProto pb.MoveRequest
+	if err := protojson.Unmarshal([]byte(s), &moveReqProto); err != nil {
+		return motion.MoveReq{}, err
+	}
+	fields := moveReqProto.Extra.AsMap()
+	if extra, err := utils.AssertType[map[string]interface{}](fields["fields"]); err == nil {
+		v, err := structpb.NewStruct(extra)
+		if err != nil {
+			return motion.MoveReq{}, err
+		}
+		moveReqProto.Extra = v
+	}
+	return motion.MoveReqFromProto(&moveReqProto)
 }
 
 func (ms *builtIn) getFrameSystem(ctx context.Context, transforms []*referenceframe.LinkInFrame) (*referenceframe.FrameSystem, error) {
@@ -553,30 +562,32 @@ func (ms *builtIn) getFrameSystem(ctx context.Context, transforms []*referencefr
 	return frameSys, nil
 }
 
-func (ms *builtIn) plan(ctx context.Context, req motion.MoveReq, logger logging.Logger) (motionplan.Plan, error) {
+func (ms *builtIn) plan(
+	ctx context.Context, req motion.MoveReq, logger logging.Logger,
+) (motionplan.Plan, *armplanning.PlanMeta, error) {
 	frameSys, err := ms.getFrameSystem(ctx, req.WorldState.Transforms())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// build maps of relevant components and inputs from initial inputs
 	fsInputs, err := ms.fsService.CurrentInputs(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	logger.CDebugf(ctx, "frame system inputs: %v", fsInputs)
 
 	movingFrame := frameSys.Frame(req.ComponentName)
 	if movingFrame == nil {
-		return nil, fmt.Errorf("component named %s not found in robot frame system", req.ComponentName)
+		return nil, nil, fmt.Errorf("component named %s not found in robot frame system", req.ComponentName)
 	}
 
 	startState, waypoints, err := waypointsFromRequest(req, fsInputs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(waypoints) == 0 {
-		return nil, errors.New("could not find any waypoints to plan for in MoveRequest. Fill in Destination or goal_state")
+		return nil, nil, errors.New("could not find any waypoints to plan for in MoveRequest. Fill in Destination or goal_state")
 	}
 
 	// The contents of waypoints can be gigantic, and if so, making copies of `extra` becomes the majority of motion planning runtime.
@@ -599,7 +610,7 @@ func (ms *builtIn) plan(ctx context.Context, req motion.MoveReq, logger logging.
 			for fName, destination := range wp.Poses() {
 				tf, err := frameSys.Transform(fsInputs.ToLinearInputs(), destination, solvingFrame)
 				if err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 				goalPose, _ := tf.(*referenceframe.PoseInFrame)
 				step[fName] = goalPose
@@ -612,7 +623,7 @@ func (ms *builtIn) plan(ctx context.Context, req motion.MoveReq, logger logging.
 
 	planOpts, err := armplanning.NewPlannerOptionsFromExtra(req.Extra)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var cameraArms []string
 	if ms.conf.CableConstraint == nil {
@@ -628,14 +639,14 @@ func (ms *builtIn) plan(ctx context.Context, req motion.MoveReq, logger logging.
 		}
 	}
 	if err := ms.conf.applyCableConstraintDefaults(planOpts, req.Extra, cameraArms); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// the goal is to move the component to goalPose which is specified in coordinates of goalFrameName
 
 	obstaclesInWorldFrame, err := req.WorldState.ObstaclesInWorldFrame(frameSys, fsInputs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	planRequest := &armplanning.PlanRequest{
@@ -668,7 +679,7 @@ func (ms *builtIn) plan(ctx context.Context, req motion.MoveReq, logger logging.
 			ms.logger.Warnf("couldn't write plan: %v", err)
 		}
 	}
-	return plan, err
+	return plan, meta, err
 }
 
 // planTeleopMulti plans a trajectory for multiple components simultaneously.
@@ -733,13 +744,13 @@ func (ms *builtIn) execute(ctx context.Context, trajectory motionplan.Trajectory
 					continue
 				}
 
-				r, ok := ms.components[name]
+				res, ok := ms.components[name]
 				if !ok {
 					return fmt.Errorf("plan had step for resource %s but the motion service is not aware of a component of that name", name)
 				}
-				ie, err := utils.AssertType[framesystem.InputEnabled](r)
-				if err != nil {
-					return err
+				ie, ok := res.(framesystem.InputEnabled)
+				if !ok {
+					return fmt.Errorf("plan had step for resource %s but it is not input-enabled", name)
 				}
 				curr, err := ie.CurrentInputs(ctx)
 				if err != nil {
@@ -802,17 +813,17 @@ func (ms *builtIn) execute(ctx context.Context, trajectory motionplan.Trajectory
 			if len(inputs) == 0 {
 				continue
 			}
-			r, ok := ms.components[name]
+			res, ok := ms.components[name]
 			if !ok {
 				return fmt.Errorf("plan had step for resource %s but it was not found in the motion", name)
 			}
-			ie, err := utils.AssertType[framesystem.InputEnabled](r)
-			if err != nil {
-				return err
+			ie, ok := res.(framesystem.InputEnabled)
+			if !ok {
+				return fmt.Errorf("plan had step for resource %s but it is not input-enabled", name)
 			}
 			if err := ie.GoToInputs(ctx, inputs...); err != nil {
 				// If there is an error on GoToInputs, stop the component if possible before returning the error
-				if actuator, ok := r.(inputEnabledActuator); ok {
+				if actuator, ok := ie.(inputEnabledActuator); ok {
 					//nolint:errcheck
 					_ = actuator.Stop(context.WithoutCancel(ctx), nil)
 				}

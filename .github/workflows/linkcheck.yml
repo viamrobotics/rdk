@@ -9,6 +9,10 @@ on:
   schedule:
     # 10:47 UTC on Mondays
     - cron: "47 10 * * 1"
+env:
+  # Empty unless both the user and key are set; Go treats an empty GOPROXY as unset and uses its default proxy.
+  GOPROXY: ${{ vars.ARTIFACTORY_GOLANG_USER && secrets.ARTIFACTORY_GOLANG_KEY && format('https://{0}:{1}@viam.jfrog.io/artifactory/api/go/golang', vars.ARTIFACTORY_GOLANG_USER, secrets.ARTIFACTORY_GOLANG_KEY) || '' }}
+
 jobs:
   htmltest:
     runs-on: ubuntu-large
@@ -31,6 +35,8 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: false
+      - uses: viamrobotics/rdk/.github/actions/go-cache@main
       - name: Install doc2go
         run: go install go.abhg.dev/doc2go@latest
       - name: Generate API reference
@@ -54,7 +60,7 @@ jobs:
         uses: atlassian/gajira-login@v3
         env:
           JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
-          JIRA_USER_EMAIL: ${{ secrets.JIRA_USER_EMAIL }}
+          JIRA_USER_EMAIL: ${{ secrets.JIRA_EMAIL }}
           JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
       - name: Create Jira ticket
         if: failure()

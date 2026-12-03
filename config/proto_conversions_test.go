@@ -181,13 +181,8 @@ var testAuthConfig = AuthConfig{
 }
 
 var testCloudConfig = Cloud{
-	ID:             "some-id",
-	Secret:         "some-secret",
-	LocationSecret: "other-secret",
-	LocationSecrets: []LocationSecret{
-		{ID: "id1", Secret: "abc1"},
-		{ID: "id2", Secret: "abc2"},
-	},
+	ID:                "some-id",
+	Secret:            "some-secret",
 	ManagedBy:         "managed-by",
 	FQDN:              "some.fqdn",
 	LocalFQDN:         "local.fqdn",
@@ -835,6 +830,64 @@ func TestAuthConfigToProto(t *testing.T) {
 		test.That(t, out.UserPermissions, test.ShouldResemble, authConfig.UserPermissions)
 	})
 
+	t.Run("user permissions naming several users", func(t *testing.T) {
+		authConfig := AuthConfig{
+			UserPermissions: []UserPermission{
+				{
+					Users: []User{
+						{Type: UserTypeAPIKeyID, ID: "c6f77790-5405-488a-9c9c-9612402fb9b0"},
+						{Type: UserTypeAppUserID, ID: "a1b2c3d4-0000-4000-8000-000000000001"},
+						{Type: UserTypeDefault},
+					},
+					Permissions: []Permission{
+						{
+							Resources:      []string{"_machine"},
+							AllowedMethods: []string{"/viam.robot.v1.RobotService/ResourceNames"},
+						},
+					},
+				},
+			},
+		}
+
+		proto, err := AuthConfigToProto(&authConfig)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, proto.GetUserPermissions(), test.ShouldHaveLength, 1)
+		test.That(t, proto.GetUserPermissions()[0].GetUsers(), test.ShouldHaveLength, 3)
+		test.That(t, proto.GetUserPermissions()[0].GetUsers()[1].GetId(), test.ShouldEqual,
+			"a1b2c3d4-0000-4000-8000-000000000001")
+		test.That(t, proto.GetUserPermissions()[0].GetUsers()[2].GetId(), test.ShouldBeEmpty)
+
+		out, err := AuthConfigFromProto(proto, logger)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, out.UserPermissions, test.ShouldResemble, authConfig.UserPermissions)
+	})
+
+	t.Run("user permissions naming only user", func(t *testing.T) {
+		authConfig := AuthConfig{
+			UserPermissions: []UserPermission{
+				{
+					User: User{Type: UserTypeAPIKeyID, ID: "c6f77790-5405-488a-9c9c-9612402fb9b0"},
+					Permissions: []Permission{
+						{
+							Resources:      []string{"cam1"},
+							AllowedMethods: []string{"/viam.component.camera.v1.CameraService/GetImages"},
+						},
+					},
+				},
+			},
+		}
+
+		proto, err := AuthConfigToProto(&authConfig)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, proto.GetUserPermissions()[0].GetUsers(), test.ShouldBeEmpty)
+
+		out, err := AuthConfigFromProto(proto, logger)
+		test.That(t, err, test.ShouldBeNil)
+		// Nil rather than an empty slice, so a user-only config round-trips to exactly itself.
+		test.That(t, out.UserPermissions[0].Users, test.ShouldBeNil)
+		test.That(t, out.UserPermissions, test.ShouldResemble, authConfig.UserPermissions)
+	})
+
 	t.Run("no user permissions", func(t *testing.T) {
 		proto, err := AuthConfigToProto(&AuthConfig{})
 		test.That(t, err, test.ShouldBeNil)
@@ -1055,20 +1108,35 @@ func TestPartialStart(t *testing.T) {
 }
 
 func TestPackageTypeConversion(t *testing.T) {
-	emptyType := PackageType("")
-	_, err := PackageTypeToProto(emptyType)
-	test.That(t, err, test.ShouldNotBeNil)
+	testCases := []struct {
+		configType PackageType
+		protoType  packagespb.PackageType
+	}{
+		{PackageTypeArchive, packagespb.PackageType_PACKAGE_TYPE_ARCHIVE},
+		{PackageTypeMlModel, packagespb.PackageType_PACKAGE_TYPE_ML_MODEL},
+		{PackageTypeModule, packagespb.PackageType_PACKAGE_TYPE_MODULE},
+		{PackageTypeSlamMap, packagespb.PackageType_PACKAGE_TYPE_SLAM_MAP},
+		{PackageTypeUnspecified, packagespb.PackageType_PACKAGE_TYPE_UNSPECIFIED},
+		{PackageTypeMlTraining, packagespb.PackageType_PACKAGE_TYPE_ML_TRAINING},
+	}
+	for _, tc := range testCases {
+		convertedProto, err := PackageTypeToProto(tc.configType)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, convertedProto, test.ShouldResemble, tc.protoType.Enum())
 
-	moduleType := PackageType("module")
-	converted, err := PackageTypeToProto(moduleType)
-	test.That(t, err, test.ShouldBeNil)
-	test.That(t, converted, test.ShouldResemble, packagespb.PackageType_PACKAGE_TYPE_MODULE.Enum())
+		convertedConfig, err := PackageTypeFromProto(tc.protoType)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, convertedConfig, test.ShouldEqual, tc.configType)
+	}
 
-	badType := PackageType("invalid-package-type")
-	converted, err = PackageTypeToProto(badType)
+	convertedProto, err := PackageTypeToProto(PackageType("invalid-package-type"))
 	test.That(t, err, test.ShouldNotBeNil)
 	test.That(t, fmt.Sprint(err), test.ShouldContainSubstring, "invalid-package-type")
-	test.That(t, converted, test.ShouldResemble, packagespb.PackageType_PACKAGE_TYPE_UNSPECIFIED.Enum())
+	test.That(t, convertedProto, test.ShouldResemble, packagespb.PackageType_PACKAGE_TYPE_UNSPECIFIED.Enum())
+
+	convertedConfig, err := PackageTypeFromProto(packagespb.PackageType(100))
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, convertedConfig, test.ShouldEqual, PackageType(""))
 }
 
 func TestMaintenanceConfigToProtoSuccess(t *testing.T) {
@@ -1120,6 +1188,31 @@ func TestMaintenanceConfigToProtoMalformedName(t *testing.T) {
 
 	testMaintenanceConfig.SensorName = resource.NewName(resource.API{}, testMaintenanceConfig.SensorName).String()
 	test.That(t, *out, test.ShouldResemble, modifiedMaintenanceConfig)
+}
+
+func TestMaintenanceConfigToProtoFollowPart(t *testing.T) {
+	logger := logging.NewTestLogger(t)
+	testMaintenanceConfig := MaintenanceConfig{
+		FollowPart: &FollowPartRef{
+			Address: "main.example.viam.cloud",
+			Auth: RemoteAuth{
+				Entity: "entity-123",
+				Credentials: &rpc.Credentials{
+					Type:    rpc.CredentialsTypeAPIKey,
+					Payload: "abc",
+				},
+			},
+		},
+	}
+
+	proto, err := MaintenanceConfigToProto(&testMaintenanceConfig)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, proto.GetFollowPart().GetAddress(), test.ShouldEqual, "main.example.viam.cloud")
+	test.That(t, proto.GetFollowPart().GetAuth().GetEntity(), test.ShouldEqual, "entity-123")
+
+	out, err := MaintenanceConfigFromProto(proto, logger)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, *out, test.ShouldResemble, testMaintenanceConfig)
 }
 
 func TestMaintenanceConfigToProtoRemoteSuccess(t *testing.T) {
@@ -1322,4 +1415,33 @@ func TestFrameConfigToProtoRefusesSeveralGeometries(t *testing.T) {
 	})
 	test.That(t, err, test.ShouldNotBeNil)
 	test.That(t, err.Error(), test.ShouldContainSubstring, "carries one")
+}
+
+func TestFrameConfigProtoRoundTripCylinder(t *testing.T) {
+	geometry := &spatial.GeometryConfig{Type: spatial.CylinderType, R: 25, L: 80, Label: "solid"}
+	in := referenceframe.LinkConfig{
+		Parent:      "world",
+		Translation: r3.Vector{X: 1, Y: 2, Z: 3},
+		Geometry:    geometry,
+	}
+	proto, err := FrameConfigToProto(in)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, proto.GetGeometry().GetCylinder(), test.ShouldNotBeNil)
+
+	out, err := FrameConfigFromProto(proto)
+	test.That(t, err, test.ShouldBeNil)
+	want, err := geometry.ParseConfig()
+	test.That(t, err, test.ShouldBeNil)
+	got, err := out.Geometry.ParseConfig()
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, spatial.GeometriesAlmostEqual(want, got), test.ShouldBeTrue)
+}
+
+func TestFrameConfigToProtoOpenCylinderPanics(t *testing.T) {
+	open := false
+	in := referenceframe.LinkConfig{
+		Parent:   "world",
+		Geometry: &spatial.GeometryConfig{Type: spatial.CylinderType, R: 25, L: 80, Capped: &open},
+	}
+	test.That(t, func() { FrameConfigToProto(in) }, test.ShouldPanic)
 }

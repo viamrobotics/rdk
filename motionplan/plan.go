@@ -157,7 +157,9 @@ func (path Path) String() string {
 	return str
 }
 
-// GetFrameInputs is a helper function which will extract the waypoints of a single frame from the map output of a trajectory.
+// GetFrameInputs is a helper function which will extract the waypoints of a single frame from the
+// map output of a trajectory. Only non-zero DoF frames are included in the trajectory. It is an
+// error to call this with a frame name that has no degrees of freedom.a
 func (traj Trajectory) GetFrameInputs(frameName string) ([][]referenceframe.Input, error) {
 	solution := make([][]referenceframe.Input, 0, len(traj))
 	for _, step := range traj {
@@ -167,7 +169,29 @@ func (traj Trajectory) GetFrameInputs(frameName string) ([][]referenceframe.Inpu
 		}
 		solution = append(solution, frameStep)
 	}
+
 	return solution, nil
+}
+
+// GetFramePosesFromTrajectory returns the world pose of frameName at each step of the trajectory.
+func GetFramePosesFromTrajectory(
+	trajectory Trajectory,
+	fs *referenceframe.FrameSystem,
+	frameName string,
+) ([]spatialmath.Pose, error) {
+	poses := make([]spatialmath.Pose, 0, len(trajectory))
+	for i, step := range trajectory {
+		tf, err := fs.Transform(step.ToLinearInputs(), referenceframe.NewZeroPoseInFrame(frameName), referenceframe.World)
+		if err != nil {
+			return nil, fmt.Errorf("trajectory step %d: %w", i, err)
+		}
+		pif, ok := tf.(*referenceframe.PoseInFrame)
+		if !ok {
+			return nil, fmt.Errorf("trajectory step %d: pose not transformable", i)
+		}
+		poses = append(poses, pif.Pose())
+	}
+	return poses, nil
 }
 
 // String returns a human-readable version of the trajectory, suitable for debugging.

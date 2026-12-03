@@ -204,7 +204,7 @@ func (c *viamClient) moduleSourceReload(
 	}
 	// The app resolves a cloud reload to reload-{partID}-{unix}-{os}-{arch} using the machine's
 	// reported platform.
-	version := getReloadVersion(reloadVersionPrefix, partID, reloadUnixTS, "") + "-" + strings.ReplaceAll(platform, "/", "-")
+	version := getReloadVersion(reloadVersionPrefix, partID, reloadUnixTS) + "-" + strings.ReplaceAll(platform, "/", "-")
 	if _, err := c.uploadPackageWithProgress(
 		ctx, orgID, moduleID.name, version, string(PackageTypeModule), archivePath, nil, io.Discard,
 	); err != nil {

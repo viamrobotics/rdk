@@ -3,6 +3,8 @@ package shell
 
 import (
 	"context"
+	"strings"
+	"unicode/utf8"
 
 	servicepb "go.viam.com/api/service/shell/v1"
 
@@ -73,6 +75,15 @@ type Output struct {
 	EOF    bool
 }
 
+// ValidUTF8 coerces shell stream data to valid UTF-8. The Shell RPC carries it in a proto3
+// string, which fails to marshal on invalid bytes and would drop the stream.
+func ValidUTF8(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	return strings.ToValidUTF8(s, "�")
+}
+
 // SubtypeName is the name of the type of service.
 const SubtypeName = "shell"
 
@@ -83,3 +94,6 @@ var API = resource.APINamespaceRDK.WithServiceType(SubtypeName)
 func Named(name string) resource.Name {
 	return resource.NewName(API, name)
 }
+
+// AsSub tags s as the shell sub-resource of a composite, for resource.Compose.
+func AsSub(s Service) resource.Sub { return resource.AsSub(API, s) }

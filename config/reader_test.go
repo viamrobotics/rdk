@@ -63,7 +63,6 @@ func TestFromReader(t *testing.T) {
 			Secret:           secret,
 			FQDN:             "fqdn",
 			LocalFQDN:        "localFqdn",
-			LocationSecrets:  []LocationSecret{},
 			LocationID:       "the-location",
 			PrimaryOrgID:     "the-primary-org",
 			MachineID:        "the-machine",
@@ -160,7 +159,6 @@ func TestFromReader(t *testing.T) {
 			Secret:            secret,
 			FQDN:              "fqdn",
 			LocalFQDN:         "localFqdn",
-			LocationSecrets:   []LocationSecret{},
 			LocationID:        "the-location",
 			PrimaryOrgID:      "the-primary-org",
 			MachineID:         "the-machine",
@@ -239,7 +237,7 @@ func TestGetFromCloudOrCacheErrorClassification(t *testing.T) {
 		defer cleanup()
 
 		logger, logs := logging.NewObservedTestLogger(t)
-		cfg, cached, err := getFromCloudOrCache(ctx, cloudCfg.ID, true, logger, appConn)
+		cfg, cached, err := getFromCloudOrCache(ctx, cloudCfg.ID, true, logger, appConn, nil)
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, cached, test.ShouldBeTrue)
 		test.That(t, cfg, test.ShouldNotBeNil)
@@ -259,7 +257,7 @@ func TestGetFromCloudOrCacheErrorClassification(t *testing.T) {
 		defer cleanup()
 
 		logger, logs := logging.NewObservedTestLogger(t)
-		cfg, cached, err := getFromCloudOrCache(ctx, cloudCfg.ID, true, logger, appConn)
+		cfg, cached, err := getFromCloudOrCache(ctx, cloudCfg.ID, true, logger, appConn, nil)
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, cached, test.ShouldBeTrue)
 		test.That(t, cfg, test.ShouldNotBeNil)
@@ -277,7 +275,7 @@ func TestGetFromCloudOrCacheErrorClassification(t *testing.T) {
 		defer cleanup()
 
 		logger := logging.NewTestLogger(t)
-		_, _, err := getFromCloudOrCache(ctx, cloudCfg.ID, true, logger, appConn)
+		_, _, err := getFromCloudOrCache(ctx, cloudCfg.ID, true, logger, appConn, nil)
 		test.That(t, err, test.ShouldNotBeNil)
 		test.That(t, IsMalformedConfigError(err), test.ShouldBeTrue)
 		test.That(t, err.Error(), test.ShouldContainSubstring, "config was malformed")
@@ -292,7 +290,7 @@ func TestGetFromCloudOrCacheErrorClassification(t *testing.T) {
 		defer cleanup()
 
 		logger := logging.NewTestLogger(t)
-		_, _, err := getFromCloudOrCache(ctx, cloudCfg.ID, true, logger, appConn)
+		_, _, err := getFromCloudOrCache(ctx, cloudCfg.ID, true, logger, appConn, nil)
 		test.That(t, err, test.ShouldNotBeNil)
 		test.That(t, IsMalformedConfigError(err), test.ShouldBeFalse)
 		test.That(t, err.Error(), test.ShouldContainSubstring, "cached config does not exist")
@@ -364,7 +362,7 @@ func TestGetFromCloudGRPCProtoDecodeFailureIsMalformed(t *testing.T) {
 	test.That(t, err, test.ShouldBeNil)
 	defer appConn.Close()
 
-	cfg, err := getFromCloudGRPC(ctx, cloudCfg.ID, false, logger, appConn)
+	cfg, err := getFromCloudGRPC(ctx, cloudCfg.ID, false, logger, appConn, nil)
 	test.That(t, cfg, test.ShouldBeNil)
 	test.That(t, err, test.ShouldNotBeNil)
 	test.That(t, IsMalformedConfigError(err), test.ShouldBeTrue)
@@ -541,8 +539,6 @@ func fullyPopulatedCloud() *Cloud {
 	return &Cloud{
 		ID:                "id-1",
 		Secret:            "secret-1",
-		LocationSecret:    "locsecret-1",
-		LocationSecrets:   []LocationSecret{{ID: "ls-id-1", Secret: "ls-secret-1"}},
 		APIKey:            APIKey{ID: "key-id-1", Key: "key-secret-1"},
 		LocationID:        "loc-1",
 		PrimaryOrgID:      "org-1",
@@ -569,7 +565,7 @@ func fullyPopulatedCloud() *Cloud {
 func TestCloudFieldsAreAccountedFor(t *testing.T) {
 	// Fields the cloud sends back; CloudConfigFromProto populates these.
 	fromCloud := []string{
-		"LocationSecret", "LocationSecrets", "LocationID", "PrimaryOrgID", "MachineID",
+		"LocationID", "PrimaryOrgID", "MachineID",
 		"ManagedBy", "FQDN", "LocalFQDN", "SignalingAddress", "SignalingInsecure",
 	}
 	// Fields only the on-disk config has; restoreLocalOnlyFields must put these back.
@@ -647,11 +643,6 @@ func TestCloudFieldsAreAccountedFor(t *testing.T) {
 			}
 		}
 	}
-	// And prove the clone is independent: mutating the copy leaves the original alone.
-	dst.LocationSecrets[0].Secret = "mutated"
-	dst.LocationSecrets = append(dst.LocationSecrets, LocationSecret{ID: "extra"})
-	test.That(t, src.LocationSecrets, test.ShouldResemble, fullyPopulatedCloud().LocationSecrets)
-
 	// Every field must round-trip through cloudData/MarshalJSON/UnmarshalJSON, or the on-disk cache
 	// silently drops it. A new Cloud field not wired into cloudData is caught here.
 	full := fullyPopulatedCloud()
@@ -675,27 +666,12 @@ func TestShouldCheckForCert(t *testing.T) {
 		LocationID:       "the-location",
 		PrimaryOrgID:     "the-primary-org",
 		MachineID:        "the-machine",
-		LocationSecrets: []LocationSecret{
-			{ID: "id1", Secret: "secret1"},
-			{ID: "id2", Secret: "secret2"},
-		},
 	}
 	cloud2 := cloud1
 	test.That(t, shouldCheckForCert(&cloud1, &cloud2), test.ShouldBeFalse)
 
 	cloud2.TLSCertificate = "abc"
 	test.That(t, shouldCheckForCert(&cloud1, &cloud2), test.ShouldBeFalse)
-
-	cloud2 = cloud1
-	cloud2.LocationSecret = "something else"
-	test.That(t, shouldCheckForCert(&cloud1, &cloud2), test.ShouldBeTrue)
-
-	cloud2 = cloud1
-	cloud2.LocationSecrets = []LocationSecret{
-		{ID: "id1", Secret: "secret1"},
-		{ID: "id2", Secret: "secret3"},
-	}
-	test.That(t, shouldCheckForCert(&cloud1, &cloud2), test.ShouldBeTrue)
 
 	// certs are scoped to a location, so a location change must force a refetch.
 	cloud2 = cloud1
@@ -744,7 +720,6 @@ func TestReadFromCloudCertStaleCache(t *testing.T) {
 		Secret:           secret,
 		FQDN:             "fqdn",
 		LocalFQDN:        "localFqdn",
-		LocationSecrets:  []LocationSecret{},
 		LocationID:       "the-location",
 		PrimaryOrgID:     "the-primary-org",
 		MachineID:        "the-machine",
@@ -790,7 +765,7 @@ func TestReadFromCloudCertStaleCache(t *testing.T) {
 		_, appConn, prevCloudCfg := setup(t)
 
 		// checkForNewCert is false: this is one of the ~360 polls per hour that does not refetch.
-		gotCfg, err := readFromCloud(ctx, robotPartID, prevCloudCfg, false, logger, appConn)
+		gotCfg, err := readFromCloud(ctx, robotPartID, prevCloudCfg, false, logger, appConn, nil)
 		test.That(t, err, test.ShouldBeNil)
 
 		// Before the fix this read the cert off disk and came back with staleCert. It must not be
@@ -805,7 +780,7 @@ func TestReadFromCloudCertStaleCache(t *testing.T) {
 		// Drive the watcher's loop by hand without ever storing to the cache -- i.e. reconfiguration
 		// never finishes. Any cert change here is a cloud-section diff that reconfigures again.
 		for range 5 {
-			gotCfg, err := readFromCloud(ctx, robotPartID, prevCloudCfg, false, logger, appConn)
+			gotCfg, err := readFromCloud(ctx, robotPartID, prevCloudCfg, false, logger, appConn, nil)
 			test.That(t, err, test.ShouldBeNil)
 			test.That(t, gotCfg.Cloud.TLSCertificate, test.ShouldEqual, heldCert)
 			test.That(t, gotCfg.Cloud.TLSPrivateKey, test.ShouldEqual, heldKey)
@@ -820,7 +795,7 @@ func TestReadFromCloudCertStaleCache(t *testing.T) {
 		_, appConn, prevCloudCfg := setup(t)
 
 		// This is the once-an-hour poll: it must take what the cloud has now, not what it held.
-		gotCfg, err := readFromCloud(ctx, robotPartID, prevCloudCfg, true, logger, appConn)
+		gotCfg, err := readFromCloud(ctx, robotPartID, prevCloudCfg, true, logger, appConn, nil)
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, gotCfg.Cloud.TLSCertificate, test.ShouldEqual, cloudCert)
 		test.That(t, gotCfg.Cloud.TLSPrivateKey, test.ShouldEqual, cloudKey)
@@ -832,7 +807,7 @@ func TestReadFromCloudCertStaleCache(t *testing.T) {
 		prevCloudCfg.TLSPrivateKey = ""
 
 		// checkForNewCert is false, but we have nothing to carry forward, so we must fetch.
-		gotCfg, err := readFromCloud(ctx, robotPartID, prevCloudCfg, false, logger, appConn)
+		gotCfg, err := readFromCloud(ctx, robotPartID, prevCloudCfg, false, logger, appConn, nil)
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, gotCfg.Cloud.TLSCertificate, test.ShouldEqual, cloudCert)
 		test.That(t, gotCfg.Cloud.TLSPrivateKey, test.ShouldEqual, cloudKey)
@@ -845,7 +820,7 @@ func TestReadFromCloudCertStaleCache(t *testing.T) {
 		// checkForNewCert false.
 		prevCloudCfg.FQDN = "some-old-fqdn"
 
-		gotCfg, err := readFromCloud(ctx, robotPartID, prevCloudCfg, false, logger, appConn)
+		gotCfg, err := readFromCloud(ctx, robotPartID, prevCloudCfg, false, logger, appConn, nil)
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, gotCfg.Cloud.TLSCertificate, test.ShouldEqual, cloudCert)
 		test.That(t, gotCfg.Cloud.TLSPrivateKey, test.ShouldEqual, cloudKey)
@@ -866,7 +841,7 @@ func TestReadFromCloudCertStaleCache(t *testing.T) {
 		breakCertEndpoint(t, fakeServer)
 
 		// A transient cert-endpoint failure must not cost us the config we just read.
-		gotCfg, err := readFromCloud(ctx, robotPartID, prevCloudCfg, true, logger, appConn)
+		gotCfg, err := readFromCloud(ctx, robotPartID, prevCloudCfg, true, logger, appConn, nil)
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, gotCfg.Cloud.TLSCertificate, test.ShouldEqual, heldCert)
 		test.That(t, gotCfg.Cloud.TLSPrivateKey, test.ShouldEqual, heldKey)
@@ -880,7 +855,7 @@ func TestReadFromCloudCertStaleCache(t *testing.T) {
 
 		// Nothing to fall back to and signaling is secure, so error rather than handing back a
 		// config with no cert.
-		_, err := readFromCloud(ctx, robotPartID, prevCloudCfg, true, logger, appConn)
+		_, err := readFromCloud(ctx, robotPartID, prevCloudCfg, true, logger, appConn, nil)
 		test.That(t, err, test.ShouldNotBeNil)
 	})
 
@@ -888,7 +863,7 @@ func TestReadFromCloudCertStaleCache(t *testing.T) {
 		_, appConn, prevCloudCfg := setup(t)
 		prevCloudCfg.RefreshInterval = 42 * time.Second
 
-		gotCfg, err := readFromCloud(ctx, robotPartID, prevCloudCfg, false, logger, appConn)
+		gotCfg, err := readFromCloud(ctx, robotPartID, prevCloudCfg, false, logger, appConn, nil)
 		test.That(t, err, test.ShouldBeNil)
 
 		// The cloud does not send these back, so they must survive from the previous config.
@@ -915,7 +890,7 @@ func TestReadFromCloudCertStaleCache(t *testing.T) {
 		test.That(t, err, test.ShouldBeNil)
 		fakeServer.StoreDeviceConfig(robotPartID, &pb.RobotConfig{Cloud: insecureProto}, &pb.CertificateResponse{})
 
-		gotCfg, err := readFromCloud(ctx, robotPartID, prevCloudCfg, false, logger, appConn)
+		gotCfg, err := readFromCloud(ctx, robotPartID, prevCloudCfg, false, logger, appConn, nil)
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, gotCfg.Cloud.SignalingInsecure, test.ShouldBeTrue)
 		test.That(t, gotCfg.Cloud.TLSCertificate, test.ShouldBeEmpty)
@@ -967,7 +942,6 @@ func TestFirstReadFromCloudRequiresCert(t *testing.T) {
 			Secret:            secret,
 			FQDN:              "fqdn",
 			LocalFQDN:         "localFqdn",
-			LocationSecrets:   []LocationSecret{},
 			SignalingInsecure: signalingInsecure,
 		}
 		cloudConfProto, err := CloudConfigToProto(cloudResponse)

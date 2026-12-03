@@ -37,17 +37,28 @@ func normalizeURDFMeshPath(meshPath string) string {
 	return meshPath
 }
 
+// geometryXML is the geometry element a URDF collision or visual holds, one shape at a time.
+type geometryXML struct {
+	XMLName  xml.Name  `xml:"geometry"`
+	Box      *box      `xml:"box,omitempty"`
+	Sphere   *sphere   `xml:"sphere,omitempty"`
+	Cylinder *cylinder `xml:"cylinder,omitempty"`
+	Mesh     *mesh     `xml:"mesh,omitempty"`
+}
+
+// visual is a struct which details the XML used in a URDF visual geometry, which holds the same
+// elements as a collision.
+type visual struct {
+	XMLName  xml.Name    `xml:"visual"`
+	Origin   *pose       `xml:"origin"`
+	Geometry geometryXML `xml:"geometry"`
+}
+
 // collision is a struct which details the XML used in a URDF collision geometry.
 type collision struct {
-	XMLName  xml.Name `xml:"collision"`
-	Origin   *pose    `xml:"origin"`
-	Geometry struct {
-		XMLName  xml.Name  `xml:"geometry"`
-		Box      *box      `xml:"box,omitempty"`
-		Sphere   *sphere   `xml:"sphere,omitempty"`
-		Cylinder *cylinder `xml:"cylinder,omitempty"`
-		Mesh     *mesh     `xml:"mesh,omitempty"`
-	} `xml:"geometry"`
+	XMLName  xml.Name    `xml:"collision"`
+	Origin   *pose       `xml:"origin"`
+	Geometry geometryXML `xml:"geometry"`
 }
 
 type box struct {
@@ -92,6 +103,11 @@ func newCollision(g spatialmath.Geometry) (*collision, error) {
 		urdf.Geometry.Mesh = &mesh{Filename: cfg.MeshFilePath}
 	case spatialmath.CapsuleType:
 		return nil, errors.New("use newCollisions for capsule geometries")
+	case spatialmath.CylinderType:
+		if cfg.Capped != nil && !*cfg.Capped {
+			return nil, errors.New("open (uncapped) cylinders cannot be represented in URDF")
+		}
+		urdf.Geometry.Cylinder = &cylinder{Radius: utils.MMToMeters(cfg.R), Length: utils.MMToMeters(cfg.L)}
 	default:
 		return nil, fmt.Errorf("%w %s", errGeometryTypeUnsupported, fmt.Sprintf("%T", cfg.Type))
 	}
@@ -282,9 +298,12 @@ func (c *collision) toGeometry(meshMap map[string]*commonpb.Mesh, decimationRati
 	case c.Geometry.Sphere != nil:
 		return spatialmath.NewSphere(origin, utils.MetersToMM(c.Geometry.Sphere.Radius), "")
 	case c.Geometry.Cylinder != nil:
-		// Standalone cylinders are not natively supported in spatialmath.
-		// Use the cylinder+two-spheres pattern to represent a capsule instead.
-		return nil, errors.New("standalone cylinder geometry not supported; use cylinder + two spheres pattern for capsule")
+		return spatialmath.NewCylinder(
+			origin,
+			utils.MetersToMM(c.Geometry.Cylinder.Radius),
+			utils.MetersToMM(c.Geometry.Cylinder.Length),
+			"",
+		)
 	case c.Geometry.Mesh != nil:
 		meshPath := normalizeURDFMeshPath(c.Geometry.Mesh.Filename)
 

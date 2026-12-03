@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jhump/protoreflect/desc"
+	"github.com/viamrobotics/webrtc/v3"
 	"go.uber.org/multierr"
 	goutils "go.viam.com/utils"
 	"go.viam.com/utils/pexec"
@@ -72,7 +73,7 @@ type moduleManager interface {
 	Add(ctx context.Context, confs ...config.Module) error
 	AddResource(ctx context.Context, conf resource.Config, deps []string) (resource.Resource, error)
 	AllModels() []resource.ModuleModel
-	CleanModuleDataDirectory() error
+	CleanModuleDataDirectory(confs []config.Module) error
 	Close(ctx context.Context) error
 	Configs() []config.Module
 	FirstRun(ctx context.Context, conf config.Module) error
@@ -102,6 +103,11 @@ type resourceManager struct {
 	logger         logging.Logger
 
 	viz resource.Visualizer
+
+	// remoteConns holds each remote's remoteConnState, keyed by remote name. The pair is fixed for
+	// a connection's lifetime, so it is cached on (re)connect rather than read on every FTDC poll.
+	remoteConnsMu sync.Mutex
+	remoteConns   map[string]remoteConnState
 }
 
 type resourceManagerOptions struct {
@@ -128,9 +134,10 @@ func newResourceManager(
 	}
 
 	return &resourceManager{
-		resources: resourceGraph,
-		opts:      opts,
-		logger:    resLogger,
+		resources:   resourceGraph,
+		opts:        opts,
+		logger:      resLogger,
+		remoteConns: map[string]remoteConnState{},
 	}
 }
 
@@ -230,6 +237,32 @@ type internalRemoteRobot interface {
 	MachineState() robot.MachineState
 }
 
+// servedAPIs returns the API set a node serves, from its live resource, or just nameAPI if it has no
+// resource yet.
+func servedAPIs(n *resource.GraphNode, nameAPI resource.API) []resource.API {
+	if res, err := n.UnsafeResource(); err == nil {
+		return resource.APIsOf(res)
+	}
+	return []resource.API{nameAPI}
+}
+
+// sameSet reports whether a and b contain the same elements, ignoring order and assuming no duplicates.
+func sameSet[T comparable](a, b []T) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	set := make(map[T]bool, len(a))
+	for _, x := range a {
+		set[x] = true
+	}
+	for _, y := range b {
+		if !set[y] {
+			return false
+		}
+	}
+	return true
+}
+
 // updateRemoteResourceNames is called when the Remote robot has changed (either connection or disconnection).
 // It will pull the current remote resources and update the resource tree adding or removing nodes accordingly.
 // The recreateAllClients flag will re-add all remote resource nodes if true and only new / uninitialized
@@ -291,15 +324,41 @@ func (manager *resourceManager) updateRemoteResourceNames(
 
 	anythingChanged := false
 
+	// Group the remote's advertised names by simple name to detect composites. On a single remote names
+	// are unique, so a simple name under >=2 APIs is one composite (stored as a single node, like a local one).
+	remoteAPIsByName := map[string][]resource.API{}
+	for _, rn := range newResources {
+		if rn.Name == resource.DefaultServiceName {
+			continue
+		}
+		remoteAPIsByName[rn.Name] = append(remoteAPIsByName[rn.Name], rn.API)
+	}
+	for k := range remoteAPIsByName {
+		resource.SortAPIs(remoteAPIsByName[k])
+	}
+
 	for _, resName := range newResources {
 		// Do not store any default remote resources in our resource graph.
 		if resName.Name == resource.DefaultServiceName {
 			continue
 		}
 
+		// Keep a composite as one node under its canonical (sorted-first) API; its other per-API names
+		// resolve to that node through the composite index, so skip them here.
+		remoteAPIs := remoteAPIsByName[resName.Name]
+		isComposite := len(remoteAPIs) >= 2
+		if isComposite && resName.API != remoteAPIs[0] {
+			continue
+		}
+
 		remoteResName := resName
 		resLogger := logger.WithFields("resource", remoteResName)
-		res, err := rr.ResourceByName(remoteResName) // this returns a remote known OR foreign resource client
+		// For a composite, fetch the api-less wrapped MultiAPIResource; otherwise the per-API client.
+		lookup := remoteResName
+		if isComposite {
+			lookup = resource.SimpleName(remoteResName.Name)
+		}
+		res, err := rr.ResourceByName(lookup) // this returns a remote known or foreign resource client
 		if err != nil {
 			// The connection may have dropped between ResourceNames() above and this call. If so
 			// the remote's resources aren't gone, the fetch just failed, so we don't actually want
@@ -327,13 +386,22 @@ func (manager *resourceManager) updateRemoteResourceNames(
 			manager.resources.UpdateNodePrefix(resName, prefix)
 		}
 
+		// An existing node whose composite membership changed (gained or lost an API, or flipped
+		// single<->composite) must be rebuilt even on a ticker pass, so the one composite node reflects the
+		// remote's current API set.
+		desiredAPIs := []resource.API{resName.API}
+		if isComposite {
+			desiredAPIs = remoteAPIs
+		}
+		compositeChanged := nodeAlreadyExists && !sameSet(servedAPIs(gNode, resName.API), desiredAPIs)
+
 		if _, alreadyCurrent := activeResourceNames[resName]; alreadyCurrent {
 			activeResourceNames[resName] = true
 			if nodeAlreadyExists && !gNode.IsUninitialized() {
 				// resources that enter this block represent those with names that already exist in the resource graph.
 				// it is possible that we are switching to a new remote with a identical resource name(s), so we may
 				// need to create these resource clients.
-				if !recreateAllClients {
+				if !recreateAllClients && !compositeChanged {
 					// ticker event, likely no changes to remote resources, skip closing and re-adding duplicate name resource clients
 					continue
 				}
@@ -354,12 +422,20 @@ func (manager *resourceManager) updateRemoteResourceNames(
 		}
 
 		if !nodeAlreadyExists {
-			// Log if this remote resource's name collides with any existing resource. On collision
-			// the remote stays in the graph but is hidden from the machine's resource list. One
-			// FindAllBySimpleName scan spans all APIs, so it catches both same-API and cross-API
-			// collisions; enumerate every conflicting resource.
+			// Log if this remote resource's name collides with a different resource. On collision the
+			// remote stays in the graph but is hidden from the machine's resource list. FindAllBySimpleName
+			// scans all APIs, so it catches same-API and cross-API collisions. Matches from this remote are
+			// skipped, because a remote's own names are unique, so a same-name match on the same remote is this
+			// resource itself (a composite matches under each of its APIs), not a real collision.
 			prefixedSimpleName := prefix + resName.Name
-			if conflicts := manager.resources.FindAllBySimpleName(prefixedSimpleName); len(conflicts) > 0 {
+			var conflicts []resource.Name
+			for _, match := range manager.resources.FindAllBySimpleName(prefixedSimpleName) {
+				if match.Remote == remoteName.Name {
+					continue
+				}
+				conflicts = append(conflicts, match)
+			}
+			if len(conflicts) > 0 {
 				manager.logger.Errorw(logMsgRemoteNameCollision,
 					"name", prefixedSimpleName, "api", resName.API,
 					"conflicts_with", resource.NamesToStrings(conflicts), "remote", remoteName.Name)
@@ -383,6 +459,11 @@ func (manager *resourceManager) updateRemoteResourceNames(
 		// The clock advance is what lets a local resource with a weak/optional dependency on this
 		// remote resource be detected as stale by updateWeakAndOptionalDependents.
 		gNode.SwapResource(res, unknownModel, manager.opts.ftdc, true)
+		if compositeChanged {
+			// An in-place swap keeps the same node and bypasses the graph's cache-write paths, so refresh
+			// the composite index to match the node's new API set. No-op for ordinary resources.
+			manager.resources.ReindexComposite(resName)
+		}
 
 		err = manager.resources.AddChild(resName, remoteName)
 		if err != nil {
@@ -522,12 +603,14 @@ func (manager *resourceManager) internalResourceNames() []resource.Name {
 	return names
 }
 
-// AllNonCollidingResourceNames returns the names of all non-colliding resources in the
-// manager. To be used by weak and optional dependency updates.
+// AllNonCollidingResourceNames returns every advertised resource name, expanding a composite into one name
+// per API it serves (all valid and non-colliding) so consumers see each API view.
 func (manager *resourceManager) AllNonCollidingResourceNames() []resource.Name {
-	return manager.resources.SimpleNamesWhere(func(resource.Name, *resource.GraphNode) bool {
-		return true
-	})
+	return manager.resources.ExpandCompositeNames(
+		manager.resources.SimpleNamesWhere(func(resource.Name, *resource.GraphNode) bool {
+			return true
+		}),
+	)
 }
 
 // ResourceNames returns the names of all resources in the manager, excluding the following types of resources:
@@ -536,11 +619,15 @@ func (manager *resourceManager) AllNonCollidingResourceNames() []resource.Name {
 // - Resources that are remote and have the same full name as another resource (name collision).
 // Remotes resources' Name field will be automatically prefixed.
 func (manager *resourceManager) ResourceNames() []resource.Name {
-	return manager.resources.SimpleNamesWhere(func(k resource.Name, gNode *resource.GraphNode) bool {
-		return k.API != client.RemoteAPI &&
-			k.API.Type.Namespace != resource.APINamespaceRDKInternal &&
-			gNode.HasResource()
-	})
+	// A composite is stored as one node under its canonical API; ExpandCompositeNames advertises it
+	// as one same-named ResourceName per served API so a client can detect and assemble it.
+	return manager.resources.ExpandCompositeNames(
+		manager.resources.SimpleNamesWhere(func(k resource.Name, gNode *resource.GraphNode) bool {
+			return k.API != client.RemoteAPI &&
+				k.API.Type.Namespace != resource.APINamespaceRDKInternal &&
+				gNode.HasResource()
+		}),
+	)
 }
 
 // reachableResourceNames returns the names of all resources in the manager, excluding the following types of resources:
@@ -563,7 +650,9 @@ func (manager *resourceManager) ResourceRPCAPIs() []resource.RPCAPI {
 	resourceAPIs := resource.RegisteredAPIs()
 
 	types := map[resource.API]*desc.ServiceDescriptor{}
-	for _, k := range manager.resources.Names() {
+	// A composite is one node, so expand it to one Name per API it serves, surfacing each API's RPC
+	// descriptor whichever API it is declared under.
+	for _, k := range manager.resources.ExpandCompositeNames(manager.resources.Names()) {
 		if k.API.Type.Namespace == resource.APINamespaceRDKInternal {
 			continue
 		}
@@ -866,12 +955,33 @@ func (manager *resourceManager) completeConfig(
 					conf := gNode.Config()
 					if gNode.IsUninitialized() {
 						gNode.InitializeLogger(
-							manager.logger, resName.String(),
+							manager.logger, resource.LogName(resName, resource.APIsForModel(conf.Model)),
 						)
 					} else {
 						verb = "rebuild"
 					}
 					manager.logger.CInfow(ctx, fmt.Sprintf("Now %ving resource", verb), "resource", resName, "model", conf.Model)
+
+					activityType := fmt.Sprintf("resource_%s", verb)
+					activityRevision := gNode.PendingRevision()
+					activityStarted := time.Now()
+					manager.logger.Activity(activityType, "start",
+						"resource", resName.String(),
+						"model", conf.Model.String(),
+						"reason", gNode.ReconfigureReason(),
+						"revision", activityRevision,
+					)
+					// emitEnd emits the attempt's single terminal event.
+					emitEnd := func(event string, keysAndValues ...any) {
+						duration := time.Since(activityStarted)
+						manager.logger.Activity(activityType, event, append([]any{
+							"resource", resName.String(),
+							"model", conf.Model.String(),
+							"revision", activityRevision,
+							"duration", duration.String(),
+							"duration_us", duration.Microseconds(),
+						}, keysAndValues...)...)
+					}
 
 					// The config was already validated, but we must check again before attempting
 					// to add.
@@ -881,6 +991,7 @@ func (manager *resourceManager) completeConfig(
 							"resource", conf.ResourceName(),
 							"model", conf.Model,
 						)
+						emitEnd("fail", "stage", "validate", "error", err)
 						return
 					}
 					if manager.moduleManager.Provides(conf) {
@@ -891,6 +1002,7 @@ func (manager *resourceManager) completeConfig(
 								"resource", conf.ResourceName(),
 								"model", conf.Model,
 							)
+							emitEnd("fail", "stage", "validate", "error", err)
 							return
 						}
 
@@ -911,21 +1023,13 @@ func (manager *resourceManager) completeConfig(
 							conf.ImplicitOptionalDependsOn = implicitOptionalDeps
 							gNode.SetNewConfig(conf, conf.Dependencies())
 							lr.sendTriggerConfig("modular dependency re-resolution")
+							emitEnd("defer", "reason", "implicit_deps_changed")
 							return
 						}
 					}
 
 					switch {
 					case resName.API.IsComponent(), resName.API.IsService():
-						activityType := fmt.Sprintf("resource_%s", verb)
-						activityRevision := gNode.PendingRevision()
-						activityStarted := time.Now()
-						manager.logger.Activity(activityType, "start",
-							"resource", resName.String(),
-							"model", conf.Model.String(),
-							"reason", gNode.ReconfigureReason(),
-							"revision", activityRevision,
-						)
 						newRes, err := manager.processResource(ctxWithTimeout, conf, gNode, lr)
 						if err := manager.markChildrenForUpdate(resName); err != nil {
 							manager.logger.CErrorw(ctx,
@@ -940,14 +1044,7 @@ func (manager *resourceManager) completeConfig(
 								"resource", conf.ResourceName(),
 								"model", conf.Model,
 							)
-							buildDuration := time.Since(activityStarted)
-							manager.logger.Activity(activityType, "fail",
-								"resource", resName.String(),
-								"model", conf.Model.String(),
-								"revision", activityRevision,
-								"duration", buildDuration.String(),
-								"duration_us", buildDuration.Microseconds(),
-								"error", err)
+							emitEnd("fail", "stage", "build", "error", err)
 							return
 						}
 
@@ -959,17 +1056,13 @@ func (manager *resourceManager) completeConfig(
 							manager.logger.CErrorw(
 								ctx, "error building resource", "resource", conf.ResourceName(), "model", conf.Model, "error", ctxWithTimeout.Err(),
 							)
-							buildDuration := time.Since(activityStarted)
-							manager.logger.Activity(activityType, "fail",
-								"resource", resName.String(), "model", conf.Model.String(), "revision", activityRevision,
-								"duration", buildDuration.String(), "duration_us", buildDuration.Microseconds(),
-								"error", ctxWithTimeout.Err())
+							emitEnd("fail", "stage", "build", "error", ctxWithTimeout.Err())
 						} else {
 							gNode.SwapResource(newRes, conf.Model, manager.opts.ftdc, true)
-							buildDuration := time.Since(activityStarted)
-							manager.logger.Activity(activityType, "complete",
-								"resource", resName.String(), "model", conf.Model.String(), "revision", activityRevision,
-								"duration", buildDuration.String(), "duration_us", buildDuration.Microseconds())
+							// An in-place swap keeps the same node and bypasses the graph's cache-write paths, so
+							// refresh the composite index to match the node's new API set. No-op for ordinary resources.
+							manager.resources.ReindexComposite(resName)
+							emitEnd("complete")
 						}
 
 					default:
@@ -1070,6 +1163,8 @@ func (manager *resourceManager) completeConfigForRemotes(ctx context.Context, lr
 				}
 				manager.addRemote(ctx, rr, gNode, *remConf)
 				rr.SetParentNotifier(func() {
+					// Also fires on disconnect.
+					manager.recordRemoteConn(remConf.Name, rr)
 					lr.sendTriggerConfig(remConf.Name)
 				})
 			default:
@@ -1187,7 +1282,198 @@ func (manager *resourceManager) processRemote(
 		return nil, fmt.Errorf("couldn't connect to robot remote (%s): %w", config.Address, err)
 	}
 	manager.logger.Activity("remote", "connect", "remote", config.Name)
+	manager.recordRemoteConn(config.Name, robotClient)
 	return robotClient, nil
+}
+
+// recordRemoteConn records whether a remote is connected, logging its path if so. The client
+// updates Connected before notifying, so checking it under remoteConnsMu leaves the last writer
+// with the current value.
+func (manager *resourceManager) recordRemoteConn(name string, rc *client.RobotClient) {
+	manager.remoteConnsMu.Lock()
+	if !rc.Connected() {
+		manager.markRemoteDisconnected(name)
+		manager.remoteConnsMu.Unlock()
+		return
+	}
+	path := remoteConnectionPath(rc.WebRTCStats())
+	manager.remoteConns[name] = remoteConnState{path: path, connected: true}
+	manager.remoteConnsMu.Unlock()
+	manager.logRemoteConnectionPath(name, path)
+}
+
+// logRemoteConnectionPath logs how a remote is connected on the user-facing manager logger,
+// warning if relayed.
+func (manager *resourceManager) logRemoteConnectionPath(name string, path remoteConnPath) {
+	switch {
+	case !path.overWebRTC:
+		manager.logger.Infow("Connected to remote over gRPC", "remote", name)
+	case path.local == 0:
+		// No selected candidate pair to report.
+		manager.logger.Infow("Connected to remote over WebRTC", "remote", name)
+	case path.relayAddr != "":
+		manager.logger.Warnw("Connected to remote over relay", path.logFields(name)...)
+	default:
+		manager.logger.Infow("Connected to remote directly", path.logFields(name)...)
+	}
+}
+
+// refreshRemotePaths re-reads every remote's connection path into remoteConns, in case a
+// (re)connect or disconnect was missed, and warns about relayed remotes.
+func (manager *resourceManager) refreshRemotePaths() {
+	// Clients are looked up before locking so remoteConnsMu is never held while taking graph locks.
+	names := manager.configuredRemoteNames()
+	clients := make([]*client.RobotClient, len(names))
+	for i, name := range names {
+		clients[i], _ = manager.remoteClient(name)
+	}
+
+	var logs []func()
+	manager.remoteConnsMu.Lock()
+	for i, name := range names {
+		rc := clients[i]
+		if rc == nil || !rc.Connected() {
+			manager.markRemoteDisconnected(name)
+			continue
+		}
+		path := remoteConnectionPath(rc.WebRTCStats())
+		if prev := manager.remoteConns[name]; prev.connected && prev.path != path {
+			logs = append(logs, func() {
+				manager.logger.Infow("Remote connection path changed without a reconnect", path.logFields(name)...)
+			})
+		}
+		manager.remoteConns[name] = remoteConnState{path: path, connected: true}
+		if path.relayAddr != "" {
+			logs = append(logs, func() { manager.logger.Warnw("Remote connection is relayed", path.logFields(name)...) })
+		}
+	}
+	for name := range manager.remoteConns {
+		if !slices.Contains(names, name) {
+			delete(manager.remoteConns, name)
+		}
+	}
+	manager.remoteConnsMu.Unlock()
+
+	for _, log := range logs {
+		log()
+	}
+}
+
+// remoteClient returns a remote's client, and false if it has none, e.g. after a failed dial.
+// Unlike RemoteByName, it does not log the failure.
+func (manager *resourceManager) remoteClient(name string) (*client.RobotClient, bool) {
+	gNode, ok := manager.resources.Node(fromRemoteNameToRemoteNodeName(name))
+	if !ok {
+		return nil, false
+	}
+	res, err := gNode.Resource()
+	if err != nil {
+		return nil, false
+	}
+	rc, ok := res.(*client.RobotClient)
+	return rc, ok
+}
+
+// markRemoteDisconnected keeps a remote's last path so FTDC shows what it was on before dropping.
+// Callers must hold remoteConnsMu.
+func (manager *resourceManager) markRemoteDisconnected(name string) {
+	manager.remoteConns[name] = remoteConnState{path: manager.remoteConns[name].path, connected: false}
+}
+
+// configuredRemoteNames returns every remote in the graph, including ones whose client failed to
+// dial, unlike RemoteNames.
+func (manager *resourceManager) configuredRemoteNames() []string {
+	var names []string
+	for _, name := range manager.resources.Names() {
+		if name.API == client.RemoteAPI {
+			names = append(names, name.Name)
+		}
+	}
+	return names
+}
+
+// remoteConn returns a remote's cached state, zero if it has never connected.
+func (manager *resourceManager) remoteConn(name string) remoteConnState {
+	manager.remoteConnsMu.Lock()
+	defer manager.remoteConnsMu.Unlock()
+	return manager.remoteConns[name]
+}
+
+// remoteConnState is a remote's last known connection path and whether it is still connected.
+type remoteConnState struct {
+	path      remoteConnPath
+	connected bool
+}
+
+// remoteConnStats is a remote's connection state for FTDC, from its last connection. Candidate
+// types are those of its selected ICE candidate pair as webrtc.ICECandidateType values (1 host,
+// 2 srflx, 3 prflx, 4 relay), or 0 if there was none.
+type remoteConnStats struct {
+	Connected                       bool
+	WebRTC                          bool
+	LocalCandidate, RemoteCandidate int
+	Relayed                         bool
+}
+
+// remoteConnStatser reports every remote's connection state to FTDC.
+type remoteConnStatser struct {
+	manager *resourceManager
+}
+
+// Stats satisfies ftdc.Statser. Every configured remote is reported, connected or not, so the
+// schema changes only when remotes are added to or removed from the config.
+func (s remoteConnStatser) Stats() any {
+	ret := map[string]remoteConnStats{}
+	for _, name := range s.manager.configuredRemoteNames() {
+		state := s.manager.remoteConn(name)
+		ret[name] = remoteConnStats{
+			Connected:       state.connected,
+			WebRTC:          state.path.overWebRTC,
+			LocalCandidate:  int(state.path.local),
+			RemoteCandidate: int(state.path.remote),
+			Relayed:         state.path.relayAddr != "",
+		}
+	}
+	return ret
+}
+
+// remoteConnPath is how a remote is connected: over gRPC, or over WebRTC with its selected ICE
+// candidate pair, if any.
+type remoteConnPath struct {
+	overWebRTC    bool
+	local, remote webrtc.ICECandidateType
+	// relayAddr is the TURN server address, empty unless a side is relayed.
+	relayAddr string
+}
+
+func (p remoteConnPath) logFields(name string) []any {
+	fields := []any{"remote", name, "local_candidate", p.local.String(), "remote_candidate", p.remote.String()}
+	if p.relayAddr != "" {
+		fields = append(fields, "relay_address", p.relayAddr)
+	}
+	return fields
+}
+
+// remoteConnectionPath returns the connection path in stats, which are nil for a gRPC connection.
+func remoteConnectionPath(stats webrtc.StatsReport) remoteConnPath {
+	path := remoteConnPath{overWebRTC: stats != nil}
+	pair, ok := rpc.SelectedCandidatePair(stats)
+	if !ok {
+		return path
+	}
+	local, localOK := stats[pair.LocalCandidateID].(webrtc.ICECandidateStats)
+	remote, remoteOK := stats[pair.RemoteCandidateID].(webrtc.ICECandidateStats)
+	if !localOK || !remoteOK {
+		return path
+	}
+	path.local, path.remote = local.CandidateType, remote.CandidateType
+	switch {
+	case local.CandidateType == webrtc.ICECandidateTypeRelay:
+		path.relayAddr = local.IP
+	case remote.CandidateType == webrtc.ICECandidateTypeRelay:
+		path.relayAddr = remote.IP
+	}
+	return path
 }
 
 // RemoteByName returns the given remote robot by name, if it exists;
@@ -1730,7 +2016,11 @@ var defaultRemoteMachineStatusTimeout = time.Minute
 func (manager *resourceManager) getRemoteResourceStatuses(ctx context.Context) map[resource.Name]resource.Status {
 	resourceStatusMap := make(map[resource.Name]resource.Status)
 	for _, resName := range manager.resources.FindNodesByAPI(client.RemoteAPI) {
-		gNode, _ := manager.resources.Node(resName)
+		gNode, ok := manager.resources.Node(resName)
+		if !ok {
+			// MachineStatus doesn't hold the reconfigure lock, so the remote may have been removed.
+			continue
+		}
 		res, err := gNode.Resource()
 		if err != nil {
 			manager.logger.Debugw("error getting remote machine node", "remote", resName.Name, "err", err)
@@ -1741,15 +2031,15 @@ func (manager *resourceManager) getRemoteResourceStatuses(ctx context.Context) m
 			manager.logger.Errorw("remote machine resource did not contain a configuration of the expected type", "remote", resName.Name)
 			continue
 		}
-		ctx, cancel := contextutils.ContextWithTimeoutIfNoDeadline(ctx, defaultRemoteMachineStatusTimeout)
-		defer cancel()
 		remote := res.(internalRemoteRobot)
-		md, err := remote.CloudMetadata(ctx)
+		remoteCtx, cancel := contextutils.ContextWithTimeoutIfNoDeadline(ctx, defaultRemoteMachineStatusTimeout)
+		md, err := remote.CloudMetadata(remoteCtx)
 		if err != nil {
 			manager.logger.Debugw("error getting remote cloud metadata", "remote", resName.Name, "err", err)
 		}
 		resourceStatusMap[resName] = resource.Status{CloudMetadata: md}
-		machineStatus, err := remote.MachineStatus(ctx)
+		machineStatus, err := remote.MachineStatus(remoteCtx)
+		cancel()
 		if err != nil {
 			manager.logger.Debugw("error getting remote machine status", "remote", resName.Name, "err", err)
 			continue

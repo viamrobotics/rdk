@@ -20,6 +20,7 @@ jobs:
     secrets:
       MONGODB_TEST_OUTPUT_URI: ${{ secrets.MONGODB_TEST_OUTPUT_URI }}
       DOCKER_PUBLIC_READONLY_PAT: ${{ secrets.DOCKER_PUBLIC_READONLY_PAT }}
+      ARTIFACTORY_GOLANG_KEY: ${{ secrets.ARTIFACTORY_GOLANG_KEY }}
 
   # This lets people add a "static-build" tag to have static binaries built for the PR
   static:
@@ -33,6 +34,7 @@ jobs:
       release_type: 'pr'
     secrets:
       GCP_CREDENTIALS: ${{ secrets.GCP_CREDENTIALS }}
+      ARTIFACTORY_GOLANG_KEY: ${{ secrets.ARTIFACTORY_GOLANG_KEY }}
 
   static-ignore-tests:
     if: |
@@ -43,6 +45,7 @@ jobs:
       release_type: 'pr'
     secrets:
       GCP_CREDENTIALS: ${{ secrets.GCP_CREDENTIALS }}
+      ARTIFACTORY_GOLANG_KEY: ${{ secrets.ARTIFACTORY_GOLANG_KEY }}
 
   # Mirrors the dev-release comment flow in viamrobotics/agent: post (and keep
   # updating in place) a sticky PR comment linking to the static binaries built
@@ -57,8 +60,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Post or update sticky PR comment
-        # marocchino/sticky-pull-request-comment@v3.0.4
-        uses: marocchino/sticky-pull-request-comment@0ea0beb66eb9baf113663a64ec522f60e49231c0
+        # marocchino/sticky-pull-request-comment@v3.0.5
+        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88
         with:
           GITHUB_TOKEN: ${{ secrets.PR_TOKEN }}
           header: static-build-urls
@@ -82,6 +85,7 @@ jobs:
       release_type: 'pr'
     secrets:
       GCP_CREDENTIALS: ${{ secrets.GCP_CREDENTIALS }}
+      ARTIFACTORY_GOLANG_KEY: ${{ secrets.ARTIFACTORY_GOLANG_KEY }}
 
   droid:
     needs: test
@@ -90,10 +94,13 @@ jobs:
       release_type: 'pr'
     secrets:
       GCP_CREDENTIALS: ${{ secrets.GCP_CREDENTIALS }}
+      ARTIFACTORY_GOLANG_KEY: ${{ secrets.ARTIFACTORY_GOLANG_KEY }}
 
   license_finder:
     if: github.event.label.name == 'safe to test'
     uses: viamrobotics/rdk/.github/workflows/license_finder.yml@main
+    secrets:
+      ARTIFACTORY_GOLANG_KEY: ${{ secrets.ARTIFACTORY_GOLANG_KEY }}
 
   cli:
     if: github.event.label.name == 'safe to test'
@@ -102,3 +109,4 @@ jobs:
       release_type: pr
     secrets:
       GCP_CREDENTIALS: ${{ secrets.GCP_CREDENTIALS }}
+      ARTIFACTORY_GOLANG_KEY: ${{ secrets.ARTIFACTORY_GOLANG_KEY }}
