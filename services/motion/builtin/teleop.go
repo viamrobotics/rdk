@@ -20,6 +20,7 @@ import (
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/robot/framesystem"
 	"go.viam.com/rdk/services/motion"
+	"go.viam.com/rdk/services/motion/builtin/teleop"
 	"go.viam.com/rdk/utils"
 )
 
@@ -84,10 +85,10 @@ func (c TeleopStreamConfig) jointLimits(armLimits []referenceframe.Limit) (vel, 
 	return vel, acc, nil
 }
 
-func (c TeleopStreamConfig) chase() teleopChase {
-	tc := teleopChase{gain: defaultTeleopChaseGainPerSec}
+func (c TeleopStreamConfig) chase() teleop.Chaser {
+	tc := teleop.Chaser{GainPerSec: teleop.DefaultGainPerSec}
 	if c.ChaseGainPerSec > 0 {
-		tc.gain = min(c.ChaseGainPerSec, teleopChaseMaxGainPerSec)
+		tc.GainPerSec = min(c.ChaseGainPerSec, teleop.MaxGainPerSec)
 	}
 	return tc
 }
@@ -108,7 +109,7 @@ type teleopArmStreamRunner func(
 	ctx context.Context,
 	logger logging.Logger,
 	a arm.Arm,
-	chase teleopChase,
+	chase teleop.Chaser,
 	targets <-chan []referenceframe.Input,
 	seed []referenceframe.Input,
 ) error
@@ -117,11 +118,11 @@ func runTeleopChase(
 	ctx context.Context,
 	logger logging.Logger,
 	a arm.Arm,
-	chase teleopChase,
+	chase teleop.Chaser,
 	targets <-chan []referenceframe.Input,
 	seed []referenceframe.Input,
 ) error {
-	return chase.run(ctx, logger, a, targets, seed)
+	return chase.Run(ctx, logger, a, targets, seed)
 }
 
 type teleopArmStream struct {
@@ -567,7 +568,7 @@ func (tp *teleopPipeline) openArmStream(ctx context.Context, a arm.Arm, comp *te
 		return nil, err
 	}
 	chase := tp.streamConf.chase()
-	chase.velMax, chase.accMax = vel, acc
+	chase.VelMax, chase.AccMax = vel, acc
 
 	seed, err := a.JointPositions(ctx, nil)
 	if err != nil {
@@ -839,9 +840,9 @@ func (ms *builtIn) addTeleopComponent(cmdCtx context.Context, req motion.MoveReq
 		if ms.conf != nil {
 			streamConf = ms.conf.TeleopStream
 		}
-		if streamConf.ChaseGainPerSec > teleopChaseMaxGainPerSec {
+		if streamConf.ChaseGainPerSec > teleop.MaxGainPerSec {
 			ms.logger.Warnf("teleop_stream.chase_gain_per_sec is %v; using %v, the highest the arm stream stays stable at",
-				streamConf.ChaseGainPerSec, teleopChaseMaxGainPerSec)
+				streamConf.ChaseGainPerSec, teleop.MaxGainPerSec)
 		}
 		runArmStream := ms.teleopRunArmStream
 		if runArmStream == nil {

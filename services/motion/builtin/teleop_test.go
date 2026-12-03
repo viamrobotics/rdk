@@ -15,6 +15,7 @@ import (
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/services/motion"
+	"go.viam.com/rdk/services/motion/builtin/teleop"
 	"go.viam.com/rdk/spatialmath"
 	"go.viam.com/rdk/utils"
 )
@@ -35,7 +36,7 @@ type fakeTeleopArmStreamRunner struct {
 	closedCleanly int
 	seeds         [][]referenceframe.Input
 	targets       [][]referenceframe.Input
-	chases        []teleopChase
+	chases        []teleop.Chaser
 	failErr       error
 }
 
@@ -43,7 +44,7 @@ func (f *fakeTeleopArmStreamRunner) run(
 	ctx context.Context,
 	_ logging.Logger,
 	_ arm.Arm,
-	chase teleopChase,
+	chase teleop.Chaser,
 	targets <-chan []referenceframe.Input,
 	seed []referenceframe.Input,
 ) error {
@@ -213,9 +214,9 @@ func TestTeleopStreamedExecutor(t *testing.T) {
 	fake.mu.Lock()
 	chase := fake.chases[0]
 	fake.mu.Unlock()
-	test.That(t, len(chase.velMax), test.ShouldEqual, len(initial))
-	test.That(t, chase.velMax[0], test.ShouldAlmostEqual, utils.DegToRad(teleopTestMaxVelDegs), 1e-9)
-	test.That(t, chase.accMax[0], test.ShouldAlmostEqual, utils.DegToRad(teleopTestMaxAccDegs), 1e-9)
+	test.That(t, len(chase.VelMax), test.ShouldEqual, len(initial))
+	test.That(t, chase.VelMax[0], test.ShouldAlmostEqual, utils.DegToRad(teleopTestMaxVelDegs), 1e-9)
+	test.That(t, chase.AccMax[0], test.ShouldAlmostEqual, utils.DegToRad(teleopTestMaxAccDegs), 1e-9)
 	for _, target := range state.targets {
 		test.That(t, len(target), test.ShouldEqual, len(initial))
 	}
@@ -413,7 +414,7 @@ func TestTeleopConfigValidate(t *testing.T) {
 		MaxVelDegsPerSec: 120, MaxAccDegsPerSec2: 500, ChaseGainPerSec: 20,
 	}}), test.ShouldBeNil)
 
-	test.That(t, TeleopStreamConfig{}.chase(), test.ShouldResemble, teleopChase{gain: defaultTeleopChaseGainPerSec})
-	test.That(t, TeleopStreamConfig{ChaseGainPerSec: 20}.chase(), test.ShouldResemble, teleopChase{gain: 20})
-	test.That(t, TeleopStreamConfig{ChaseGainPerSec: 60}.chase(), test.ShouldResemble, teleopChase{gain: teleopChaseMaxGainPerSec})
+	test.That(t, TeleopStreamConfig{}.chase(), test.ShouldResemble, teleop.Chaser{GainPerSec: teleop.DefaultGainPerSec})
+	test.That(t, TeleopStreamConfig{ChaseGainPerSec: 20}.chase(), test.ShouldResemble, teleop.Chaser{GainPerSec: 20})
+	test.That(t, TeleopStreamConfig{ChaseGainPerSec: 60}.chase(), test.ShouldResemble, teleop.Chaser{GainPerSec: teleop.MaxGainPerSec})
 }
