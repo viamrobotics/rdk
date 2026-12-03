@@ -313,8 +313,8 @@ func (server *serviceServer) TempStreamArmJointPositions(stream pb.MotionService
 
 // StreamMove serves one Cartesian streaming session for an arm.
 //
-// The first message must be Init; it names the motion service to use, the arm, the mode and the
-// session options. Every message after it must be an Update that carries a command.
+// The first message must be Init; it names the motion service to use, the arm and the session
+// options. Every message after it must be an Update; the impl rejects one that carries no command.
 //
 // This handler completes cleanly if the client closes its send side (CloseSend), and none of the
 // errors below occurs. In that case, this handler signals the impl to complete cleanly, then
@@ -325,14 +325,14 @@ func (server *serviceServer) TempStreamArmJointPositions(stream pb.MotionService
 //
 // "Invalid Init":
 // The first message is not Init, names a motion service that does not exist, omits the arm's
-// component name, leaves the mode unspecified, or the stream ends before an Init arrives. The
+// component name, or the stream ends before an Init arrives. The
 // handler returns an error without calling the impl; no arm motion has been commanded, so there
 // is nothing to stop.
 //
 // "Something above the impl causes the stream to abort":
 // This encompasses various errors such as stream.Recv returning an error besides io.EOF (including
-// if the client cancels or the connection is lost), a second Init, an unknown message or an Update
-// with no command, or stream.Send returning an error. The handler cancels the impl's context and
+// if the client cancels or the connection is lost), a second Init, an unknown message, or
+// stream.Send returning an error. The handler cancels the impl's context and
 // waits until the impl returns; the impl ramps the arm to zero and returns once the arm has stopped.
 //
 // "The impl errors":
