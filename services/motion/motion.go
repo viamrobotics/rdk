@@ -428,10 +428,10 @@ type Service interface {
 		extra map[string]interface{},
 	) error
 
-	// StreamServo runs one Cartesian servo session on componentName until updates is closed (the
+	// StreamMove runs one Cartesian streaming session on componentName until updates is closed (the
 	// session ramps to zero and ends STOPPED), ctx is canceled (it ramps to zero), or the session
 	// ends on its own (dead-man, fault, or Move/Stop/StopPlan taking the arm). It returns only once
-	// the arm has stopped. It writes a ServoResponse with Started first, then a Status for every
+	// the arm has stopped. It writes a StreamMoveResponse with Started first, then a Status for every
 	// update and every state change, then a final Status with the terminal state; then it returns
 	// nil, except after FAULTED, when it returns the cause, and on a canceled ctx, when it returns
 	// ctx's error. An error before Started means nothing moved.
@@ -441,15 +441,15 @@ type Service interface {
 	// the last ack was not applied.
 	//
 	// The framework owns both channels: it writes and closes updates, and closes responses after
-	// StreamServo returns. Implementations only read updates and only write responses. Every write to
+	// StreamMove returns. Implementations only read updates and only write responses. Every write to
 	// responses must also select on ctx.Done(): after ctx is canceled the framework may no longer read
 	// responses, and no final Status is sent in that case.
-	StreamServo(
+	StreamMove(
 		ctx context.Context,
 		componentName string,
-		cfg ServoConfig,
-		updates <-chan ServoUpdate,
-		responses chan<- ServoResponse,
+		cfg StreamMoveConfig,
+		updates <-chan StreamMoveUpdate,
+		responses chan<- StreamMoveResponse,
 		extra map[string]interface{},
 	) error
 }

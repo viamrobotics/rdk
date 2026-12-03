@@ -382,7 +382,7 @@ func (c *client) TempStreamArmJointPositions(
 	return nil
 }
 
-// StreamServo opens a servo session for the arm against the server.
+// StreamMove opens a servo session for the arm against the server.
 //
 // The caller owns the updates channel and responses channel; this function does not close
 // them.
@@ -419,14 +419,14 @@ func (c *client) TempStreamArmJointPositions(
 // immediately (before guaranteeing that the arm has stopped).
 //
 // Starting a new session while a previous session is still running on the server, including if
-// the previous StreamServo has returned but the server is still waiting for the arm to stop, will
+// the previous StreamMove has returned but the server is still waiting for the arm to stop, will
 // error until the arm has stopped.
-func (c *client) StreamServo(
+func (c *client) StreamMove(
 	ctx context.Context,
 	componentName string,
-	cfg ServoConfig,
-	updates <-chan ServoUpdate,
-	responses chan<- ServoResponse,
+	cfg StreamMoveConfig,
+	updates <-chan StreamMoveUpdate,
+	responses chan<- StreamMoveResponse,
 	extra map[string]interface{},
 ) error {
 	ext, err := vprotoutils.StructToStructPb(extra)
@@ -434,7 +434,7 @@ func (c *client) StreamServo(
 		return err
 	}
 
-	init := servoConfigToProto(cfg)
+	init := streamMoveConfigToProto(cfg)
 	init.ComponentName = componentName
 	init.Extra = ext
 
@@ -442,7 +442,7 @@ func (c *client) StreamServo(
 	defer cancel()
 
 	// Opens the HTTP/2 stream to the server; does not send any messages yet.
-	stream, err := c.client.StreamServo(ctx)
+	stream, err := c.client.StreamMove(ctx)
 	if err != nil {
 		return err
 	}
@@ -467,9 +467,9 @@ func (c *client) StreamServo(
 		}()
 
 		// Send the initial Init message.
-		if err = stream.Send(&pb.StreamServoRequest{
+		if err = stream.Send(&pb.StreamMoveRequest{
 			Name:    c.name,
-			Message: &pb.StreamServoRequest_Init_{Init: init},
+			Message: &pb.StreamMoveRequest_Init_{Init: init},
 		}); err != nil {
 			// io.EOF from Send means the stream had already ended.
 			// Do not return an error from this send goroutine; the recv side will have the stream's status.
@@ -490,14 +490,8 @@ func (c *client) StreamServo(
 					err = nil
 					return
 				}
-				// An update that does not convert is a caller bug; fail the call without sending it.
-				update, convErr := servoUpdateToProto(u)
-				if convErr != nil {
-					err = convErr
-					return
-				}
-				if err = stream.Send(&pb.StreamServoRequest{
-					Message: &pb.StreamServoRequest_Update_{Update: update},
+				if err = stream.Send(&pb.StreamMoveRequest{
+					Message: &pb.StreamMoveRequest_Update_{Update: streamMoveUpdateToProto(u)},
 				}); err != nil {
 					// io.EOF from Send means the stream had already ended.
 					// Do not return an error from this send goroutine; the recv side will have the stream's status.
@@ -540,7 +534,7 @@ func (c *client) StreamServo(
 				return
 			}
 			select {
-			case responses <- servoResponseFromProto(resp):
+			case responses <- streamMoveResponseFromProto(resp):
 			case <-ctx.Done():
 				err = ctx.Err()
 				return

@@ -4,48 +4,38 @@ import (
 	"github.com/golang/geo/r3"
 
 	"go.viam.com/rdk/components/arm"
-	"go.viam.com/rdk/referenceframe"
+	"go.viam.com/rdk/spatialmath"
 )
 
-// ServoMode is a StreamServo session's command kind, fixed at Init.
-type ServoMode int
-
-// The servo modes.
-const (
-	ServoModeUnspecified ServoMode = iota
-	ServoModePose
-	ServoModeVelocity
-)
-
-// ServoState mirrors pb.ServoState.
-type ServoState int
+// StreamMoveState mirrors pb.StreamMoveState.
+type StreamMoveState int
 
 // The servo states.
 const (
-	ServoStateUnspecified ServoState = iota
-	ServoStateRunning
-	ServoStateConverged
-	ServoStateStalled
-	ServoStateStopped
-	ServoStateStoppedTimeout
-	ServoStateFaulted
+	StreamMoveStateUnspecified StreamMoveState = iota
+	StreamMoveStateRunning
+	StreamMoveStateConverged
+	StreamMoveStateStalled
+	StreamMoveStateStopped
+	StreamMoveStateStoppedTimeout
+	StreamMoveStateFaulted
 )
 
-// ServoLimit mirrors pb.ServoLimit.
-type ServoLimit int
+// StreamMoveLimit mirrors pb.StreamMoveLimit.
+type StreamMoveLimit int
 
 // The servo limits.
 const (
-	ServoLimitUnspecified ServoLimit = iota
-	ServoLimitJointPosition
-	ServoLimitJointSpeed
-	ServoLimitTCPSpeed
-	ServoLimitSingularity
+	StreamMoveLimitUnspecified StreamMoveLimit = iota
+	StreamMoveLimitJointPosition
+	StreamMoveLimitJointSpeed
+	StreamMoveLimitTCPSpeed
+	StreamMoveLimitSingularity
 )
 
-// ServoConfig is StreamServo's Init. Nil pointers take the implementation's defaults.
-type ServoConfig struct {
-	Mode                    ServoMode
+// StreamMoveConfig is StreamMove's Init. Nil pointers take the implementation's defaults: a 2000 ms
+// dead-man, and no step bounds.
+type StreamMoveConfig struct {
 	Limits                  *arm.MoveOptions
 	MaxAngularVelDegsPerSec *float64
 	TimeoutMs               *uint32
@@ -53,40 +43,36 @@ type ServoConfig struct {
 	MaxTargetStepDeg        *float64
 }
 
-// ServoTwist is a Cartesian velocity in ReferenceFrame ("" is world).
-type ServoTwist struct {
-	LinearMMPerSec    r3.Vector
-	AngularDegsPerSec r3.Vector
-	ReferenceFrame    string
+// StreamMoveUpdate is one command. With Pose set, it is a pose target and the velocities are its
+// feed-forward; otherwise it is a velocity command. A nil velocity is zero. Frame applies to all
+// of them; "" is world.
+type StreamMoveUpdate struct {
+	Pose              spatialmath.Pose
+	LinearMMPerSec    *r3.Vector
+	AngularDegsPerSec *r3.Vector
+	Frame             string
 }
 
-// ServoUpdate is one command. Exactly one of Target and Velocity is set; FeedForward only with Target.
-type ServoUpdate struct {
-	Target      *referenceframe.PoseInFrame
-	FeedForward *ServoTwist
-	Velocity    *ServoTwist
-}
-
-// ServoStarted is the session's first response: the effective limits.
-type ServoStarted struct {
+// StreamMoveStarted is the session's first response: the effective limits.
+type StreamMoveStarted struct {
 	Limits                  arm.MoveOptions
 	MaxAngularVelDegsPerSec float64
 	TimeoutMs               uint32
 	RateHz                  float64
 }
 
-// ServoStatus acknowledges an update (Ack set) or reports a state change (Ack nil).
-type ServoStatus struct {
-	State     ServoState
+// StreamMoveStatus acknowledges an update (Ack set) or reports a state change (Ack nil).
+type StreamMoveStatus struct {
+	State     StreamMoveState
 	ErrMM     float64
 	ErrDeg    float64
 	Ack       *uint64
 	Rejected  *string
-	LimitedBy []ServoLimit
+	LimitedBy []StreamMoveLimit
 }
 
-// ServoResponse is one message to the client: exactly one field is set.
-type ServoResponse struct {
-	Started *ServoStarted
-	Status  *ServoStatus
+// StreamMoveResponse is one message to the client: exactly one field is set.
+type StreamMoveResponse struct {
+	Started *StreamMoveStarted
+	Status  *StreamMoveStatus
 }

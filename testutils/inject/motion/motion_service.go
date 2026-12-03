@@ -55,12 +55,12 @@ type MotionService struct {
 		responses chan<- motion.TempStreamResponse,
 		extra map[string]interface{},
 	) error
-	StreamServoFunc func(
+	StreamMoveFunc func(
 		ctx context.Context,
 		componentName string,
-		cfg motion.ServoConfig,
-		updates <-chan motion.ServoUpdate,
-		responses chan<- motion.ServoResponse,
+		cfg motion.StreamMoveConfig,
+		updates <-chan motion.StreamMoveUpdate,
+		responses chan<- motion.StreamMoveResponse,
 		extra map[string]interface{},
 	) error
 	DoCommandFunc func(
@@ -170,19 +170,19 @@ func (mgs *MotionService) TempStreamArmJointPositions(
 	return mgs.TempStreamArmJointPositionsFunc(ctx, armName, opts, targets, responses, extra)
 }
 
-// StreamServo calls the injected StreamServo or the real variant.
-func (mgs *MotionService) StreamServo(
+// StreamMove calls the injected StreamMove or the real variant.
+func (mgs *MotionService) StreamMove(
 	ctx context.Context,
 	componentName string,
-	cfg motion.ServoConfig,
-	updates <-chan motion.ServoUpdate,
-	responses chan<- motion.ServoResponse,
+	cfg motion.StreamMoveConfig,
+	updates <-chan motion.StreamMoveUpdate,
+	responses chan<- motion.StreamMoveResponse,
 	extra map[string]interface{},
 ) error {
-	if mgs.StreamServoFunc == nil {
-		return mgs.Service.StreamServo(ctx, componentName, cfg, updates, responses, extra)
+	if mgs.StreamMoveFunc == nil {
+		return mgs.Service.StreamMove(ctx, componentName, cfg, updates, responses, extra)
 	}
-	return mgs.StreamServoFunc(ctx, componentName, cfg, updates, responses, extra)
+	return mgs.StreamMoveFunc(ctx, componentName, cfg, updates, responses, extra)
 }
 
 // DoCommand calls the injected DoCommand or the real variant.

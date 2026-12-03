@@ -12,29 +12,28 @@ import (
 	"google.golang.org/grpc/status"
 
 	"go.viam.com/rdk/logging"
-	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/services/motion"
 	"go.viam.com/rdk/spatialmath"
 	injectmotion "go.viam.com/rdk/testutils/inject/motion"
 )
 
-// driveServo plays the caller side of StreamServo: it feeds updates (closing the channel after them
+// driveServo plays the caller side of StreamMove: it feeds updates (closing the channel after them
 // only if closeUpdates), collects every response, and returns them with the wrapper's terminal error.
 func driveServo(
 	ctx context.Context,
 	client motion.Service,
-	cfg motion.ServoConfig,
-	updates []motion.ServoUpdate,
+	cfg motion.StreamMoveConfig,
+	updates []motion.StreamMoveUpdate,
 	closeUpdates bool,
-) ([]motion.ServoResponse, error) {
-	updatesCh := make(chan motion.ServoUpdate)
-	responsesCh := make(chan motion.ServoResponse)
+) ([]motion.StreamMoveResponse, error) {
+	updatesCh := make(chan motion.StreamMoveUpdate)
+	responsesCh := make(chan motion.StreamMoveResponse)
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- client.StreamServo(ctx, testStreamedArmName, cfg, updatesCh, responsesCh, nil)
+		errCh <- client.StreamMove(ctx, testStreamedArmName, cfg, updatesCh, responsesCh, nil)
 	}()
 
-	var got []motion.ServoResponse
+	var got []motion.StreamMoveResponse
 	drained := make(chan struct{})
 	go func() {
 		for r := range responsesCh {
@@ -67,27 +66,27 @@ func driveServo(
 	return got, err
 }
 
-func servoTarget(x float64) motion.ServoUpdate {
-	return motion.ServoUpdate{Target: referenceframe.NewPoseInFrame("world", spatialmath.NewPoseFromPoint(r3.Vector{X: x}))}
+func servoTarget(x float64) motion.StreamMoveUpdate {
+	return motion.StreamMoveUpdate{Pose: spatialmath.NewPoseFromPoint(r3.Vector{X: x}), Frame: "world"}
 }
 
 func TestClientServoStream(t *testing.T) {
 	logger := logging.NewTestLogger(t)
-	cfg := motion.ServoConfig{Mode: motion.ServoModePose}
-	ackStatus := func(ack uint64) motion.ServoResponse {
-		return motion.ServoResponse{Status: &motion.ServoStatus{State: motion.ServoStateRunning, Ack: &ack}}
+	cfg := motion.StreamMoveConfig{}
+	ackStatus := func(ack uint64) motion.StreamMoveResponse {
+		return motion.StreamMoveResponse{Status: &motion.StreamMoveStatus{State: motion.StreamMoveStateRunning, Ack: &ack}}
 	}
 
 	t.Run("happy path", func(t *testing.T) {
 		injectMS := injectmotion.NewMotionService(testMotionServiceName.Name)
-		injectMS.StreamServoFunc = func(
-			ctx context.Context, name string, gotCfg motion.ServoConfig,
-			updates <-chan motion.ServoUpdate, responses chan<- motion.ServoResponse, extra map[string]interface{},
+		injectMS.StreamMoveFunc = func(
+			ctx context.Context, name string, gotCfg motion.StreamMoveConfig,
+			updates <-chan motion.StreamMoveUpdate, responses chan<- motion.StreamMoveResponse, extra map[string]interface{},
 		) error {
-			if name != testStreamedArmName || gotCfg.Mode != motion.ServoModePose {
+			if name != testStreamedArmName {
 				return status.Error(codes.Internal, "wrong name or mode")
 			}
-			responses <- motion.ServoResponse{Started: &motion.ServoStarted{RateHz: 50}}
+			responses <- motion.StreamMoveResponse{Started: &motion.StreamMoveStarted{RateHz: 50}}
 			var n uint64
 			for range updates {
 				n++
@@ -100,7 +99,7 @@ func TestClientServoStream(t *testing.T) {
 		test.That(t, err, test.ShouldBeNil)
 
 		got, err := driveServo(context.Background(), client, cfg,
-			[]motion.ServoUpdate{servoTarget(1), servoTarget(2), servoTarget(3)}, true)
+			[]motion.StreamMoveUpdate{servoTarget(1), servoTarget(2), servoTarget(3)}, true)
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, len(got), test.ShouldEqual, 4)
 		test.That(t, got[0].Started, test.ShouldNotBeNil)
@@ -112,40 +111,37 @@ func TestClientServoStream(t *testing.T) {
 	})
 
 	// Raw-protocol faults use the generated client to send sequences the typed wrapper never produces.
-	rawStream := func(t *testing.T, injectMS *injectmotion.MotionService) motionpb.MotionService_StreamServoClient {
+	rawStream := func(t *testing.T, injectMS *injectmotion.MotionService) motionpb.MotionService_StreamMoveClient {
 		t.Helper()
 		raw := motionpb.NewMotionServiceClient(setupStreamedServer(t, logger, injectMS))
-		stream, err := raw.StreamServo(context.Background())
+		stream, err := raw.StreamMove(context.Background())
 		test.That(t, err, test.ShouldBeNil)
 		return stream
 	}
-	initReq := func(init *motionpb.StreamServoRequest_Init) *motionpb.StreamServoRequest {
-		return &motionpb.StreamServoRequest{
+	initReq := func(init *motionpb.StreamMoveRequest_Init) *motionpb.StreamMoveRequest {
+		return &motionpb.StreamMoveRequest{
 			Name:    testMotionServiceName.Name,
-			Message: &motionpb.StreamServoRequest_Init_{Init: init},
+			Message: &motionpb.StreamMoveRequest_Init_{Init: init},
 		}
 	}
 
 	t.Run("invalid Init is rejected without calling the impl", func(t *testing.T) {
-		updateReq := &motionpb.StreamServoRequest{
+		updateReq := &motionpb.StreamMoveRequest{
 			Name: testMotionServiceName.Name,
-			Message: &motionpb.StreamServoRequest_Update_{
-				Update: &motionpb.StreamServoRequest_Update{},
+			Message: &motionpb.StreamMoveRequest_Update_{
+				Update: &motionpb.StreamMoveRequest_Update{},
 			},
 		}
-		for name, req := range map[string]*motionpb.StreamServoRequest{
+		for name, req := range map[string]*motionpb.StreamMoveRequest{
 			"first message not Init": updateReq,
-			"empty component name": initReq(&motionpb.StreamServoRequest_Init{
-				Mode: motionpb.ServoMode_SERVO_MODE_POSE,
-			}),
-			"unspecified mode": initReq(&motionpb.StreamServoRequest_Init{ComponentName: testStreamedArmName}),
+			"empty component name":   initReq(&motionpb.StreamMoveRequest_Init{}),
 		} {
 			t.Run(name, func(t *testing.T) {
 				called := make(chan struct{}, 1)
 				injectMS := injectmotion.NewMotionService(testMotionServiceName.Name)
-				injectMS.StreamServoFunc = func(
-					context.Context, string, motion.ServoConfig,
-					<-chan motion.ServoUpdate, chan<- motion.ServoResponse, map[string]interface{},
+				injectMS.StreamMoveFunc = func(
+					context.Context, string, motion.StreamMoveConfig,
+					<-chan motion.StreamMoveUpdate, chan<- motion.StreamMoveResponse, map[string]interface{},
 				) error {
 					called <- struct{}{}
 					return nil
@@ -160,45 +156,18 @@ func TestClientServoStream(t *testing.T) {
 		}
 	})
 
-	t.Run("Update with no command is InvalidArgument and cancels the impl", func(t *testing.T) {
-		implCtxDone := make(chan struct{})
-		injectMS := injectmotion.NewMotionService(testMotionServiceName.Name)
-		injectMS.StreamServoFunc = func(
-			ctx context.Context, _ string, _ motion.ServoConfig,
-			_ <-chan motion.ServoUpdate, _ chan<- motion.ServoResponse, _ map[string]interface{},
-		) error {
-			<-ctx.Done()
-			close(implCtxDone)
-			return ctx.Err()
-		}
-		stream := rawStream(t, injectMS)
-		test.That(t, stream.Send(initReq(&motionpb.StreamServoRequest_Init{
-			ComponentName: testStreamedArmName, Mode: motionpb.ServoMode_SERVO_MODE_POSE,
-		})), test.ShouldBeNil)
-		test.That(t, stream.Send(&motionpb.StreamServoRequest{
-			Message: &motionpb.StreamServoRequest_Update_{Update: &motionpb.StreamServoRequest_Update{}},
-		}), test.ShouldBeNil)
-		_, err := stream.Recv()
-		test.That(t, status.Code(err), test.ShouldEqual, codes.InvalidArgument)
-		select {
-		case <-implCtxDone:
-		case <-time.After(5 * time.Second):
-			t.Fatal("impl context was not canceled")
-		}
-	})
-
 	t.Run("second Init is InvalidArgument", func(t *testing.T) {
 		injectMS := injectmotion.NewMotionService(testMotionServiceName.Name)
-		injectMS.StreamServoFunc = func(
-			ctx context.Context, _ string, _ motion.ServoConfig,
-			_ <-chan motion.ServoUpdate, _ chan<- motion.ServoResponse, _ map[string]interface{},
+		injectMS.StreamMoveFunc = func(
+			ctx context.Context, _ string, _ motion.StreamMoveConfig,
+			_ <-chan motion.StreamMoveUpdate, _ chan<- motion.StreamMoveResponse, _ map[string]interface{},
 		) error {
 			<-ctx.Done()
 			return ctx.Err()
 		}
 		stream := rawStream(t, injectMS)
-		init := initReq(&motionpb.StreamServoRequest_Init{
-			ComponentName: testStreamedArmName, Mode: motionpb.ServoMode_SERVO_MODE_POSE,
+		init := initReq(&motionpb.StreamMoveRequest_Init{
+			ComponentName: testStreamedArmName,
 		})
 		test.That(t, stream.Send(init), test.ShouldBeNil)
 		test.That(t, stream.Send(init), test.ShouldBeNil)
@@ -208,12 +177,12 @@ func TestClientServoStream(t *testing.T) {
 
 	t.Run("empty response is an Internal error", func(t *testing.T) {
 		injectMS := injectmotion.NewMotionService(testMotionServiceName.Name)
-		injectMS.StreamServoFunc = func(
-			ctx context.Context, _ string, _ motion.ServoConfig,
-			_ <-chan motion.ServoUpdate, responses chan<- motion.ServoResponse, _ map[string]interface{},
+		injectMS.StreamMoveFunc = func(
+			ctx context.Context, _ string, _ motion.StreamMoveConfig,
+			_ <-chan motion.StreamMoveUpdate, responses chan<- motion.StreamMoveResponse, _ map[string]interface{},
 		) error {
 			select {
-			case responses <- motion.ServoResponse{}:
+			case responses <- motion.StreamMoveResponse{}:
 			case <-ctx.Done():
 			}
 			<-ctx.Done()
@@ -228,11 +197,11 @@ func TestClientServoStream(t *testing.T) {
 
 	t.Run("impl error after Started reaches the client", func(t *testing.T) {
 		injectMS := injectmotion.NewMotionService(testMotionServiceName.Name)
-		injectMS.StreamServoFunc = func(
-			ctx context.Context, _ string, _ motion.ServoConfig,
-			_ <-chan motion.ServoUpdate, responses chan<- motion.ServoResponse, _ map[string]interface{},
+		injectMS.StreamMoveFunc = func(
+			ctx context.Context, _ string, _ motion.StreamMoveConfig,
+			_ <-chan motion.StreamMoveUpdate, responses chan<- motion.StreamMoveResponse, _ map[string]interface{},
 		) error {
-			responses <- motion.ServoResponse{Started: &motion.ServoStarted{}}
+			responses <- motion.StreamMoveResponse{Started: &motion.StreamMoveStarted{}}
 			return status.Error(codes.Internal, "arm exploded")
 		}
 		conn := setupStreamedServer(t, logger, injectMS)
@@ -250,11 +219,11 @@ func TestClientServoStream(t *testing.T) {
 		started := make(chan struct{})
 		implCtxDone := make(chan struct{})
 		injectMS := injectmotion.NewMotionService(testMotionServiceName.Name)
-		injectMS.StreamServoFunc = func(
-			ctx context.Context, _ string, _ motion.ServoConfig,
-			_ <-chan motion.ServoUpdate, responses chan<- motion.ServoResponse, _ map[string]interface{},
+		injectMS.StreamMoveFunc = func(
+			ctx context.Context, _ string, _ motion.StreamMoveConfig,
+			_ <-chan motion.StreamMoveUpdate, responses chan<- motion.StreamMoveResponse, _ map[string]interface{},
 		) error {
-			responses <- motion.ServoResponse{Started: &motion.ServoStarted{}}
+			responses <- motion.StreamMoveResponse{Started: &motion.StreamMoveStarted{}}
 			close(started)
 			<-ctx.Done()
 			close(implCtxDone)
@@ -281,11 +250,11 @@ func TestClientServoStream(t *testing.T) {
 
 	t.Run("session ending on its own with updates open returns nil", func(t *testing.T) {
 		injectMS := injectmotion.NewMotionService(testMotionServiceName.Name)
-		injectMS.StreamServoFunc = func(
-			ctx context.Context, _ string, _ motion.ServoConfig,
-			updates <-chan motion.ServoUpdate, responses chan<- motion.ServoResponse, _ map[string]interface{},
+		injectMS.StreamMoveFunc = func(
+			ctx context.Context, _ string, _ motion.StreamMoveConfig,
+			updates <-chan motion.StreamMoveUpdate, responses chan<- motion.StreamMoveResponse, _ map[string]interface{},
 		) error {
-			responses <- motion.ServoResponse{Started: &motion.ServoStarted{}}
+			responses <- motion.StreamMoveResponse{Started: &motion.StreamMoveStarted{}}
 			<-updates
 			responses <- ackStatus(1)
 			return nil // e.g. dead-man; updates is still open
@@ -294,7 +263,7 @@ func TestClientServoStream(t *testing.T) {
 		client, err := motion.NewClientFromConn(context.Background(), conn, "", testMotionServiceName, logger)
 		test.That(t, err, test.ShouldBeNil)
 
-		got, err := driveServo(context.Background(), client, cfg, []motion.ServoUpdate{servoTarget(1)}, false)
+		got, err := driveServo(context.Background(), client, cfg, []motion.StreamMoveUpdate{servoTarget(1)}, false)
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, len(got), test.ShouldEqual, 2)
 	})

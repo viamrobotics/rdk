@@ -311,7 +311,7 @@ func (server *serviceServer) TempStreamArmJointPositions(stream pb.MotionService
 	return implErr
 }
 
-// StreamServo serves one Cartesian servo session for an arm.
+// StreamMove serves one Cartesian servo session for an arm.
 //
 // The first message must be Init; it names the motion service to use, the arm, the mode and the
 // session options. Every message after it must be an Update that carries a command.
@@ -343,7 +343,7 @@ func (server *serviceServer) TempStreamArmJointPositions(stream pb.MotionService
 //
 // If more than one of these happen, this handler returns the error detected above the impl,
 // because the impl's own error is usually only its echo.
-func (server *serviceServer) StreamServo(stream pb.MotionService_StreamServoServer) (retErr error) {
+func (server *serviceServer) StreamMove(stream pb.MotionService_StreamMoveServer) (retErr error) {
 	ctx, cancel := context.WithCancelCause(stream.Context())
 	defer cancel(nil)
 
@@ -366,14 +366,11 @@ func (server *serviceServer) StreamServo(stream pb.MotionService_StreamServoServ
 	if armName == "" {
 		return status.Error(codes.InvalidArgument, "Init.component_name is required")
 	}
-	if init.GetMode() == pb.ServoMode_SERVO_MODE_UNSPECIFIED {
-		return status.Error(codes.InvalidArgument, "Init.mode is required")
-	}
-	cfg := servoConfigFromProto(init)
+	cfg := streamMoveConfigFromProto(init)
 	extra := init.GetExtra().AsMap()
 
-	updatesCh := make(chan ServoUpdate)
-	responsesCh := make(chan ServoResponse)
+	updatesCh := make(chan StreamMoveUpdate)
+	responsesCh := make(chan StreamMoveResponse)
 
 	// Per grpc-go's ServerStream contract (https://pkg.go.dev/google.golang.org/grpc#ServerStream),
 	// this handler writes messages to the client via Send, but sets an error status on the call by
@@ -412,13 +409,8 @@ func (server *serviceServer) StreamServo(stream pb.MotionService_StreamServoServ
 				err = status.Errorf(codes.InvalidArgument, "expected Update, got %T", req.GetMessage())
 				return
 			}
-			u, convErr := servoUpdateFromProto(update)
-			if convErr != nil {
-				err = convErr
-				return
-			}
 			select {
-			case updatesCh <- u:
+			case updatesCh <- streamMoveUpdateFromProto(update):
 			case <-ctx.Done():
 				// Whoever canceled already set the cause.
 				err = nil
@@ -440,10 +432,10 @@ func (server *serviceServer) StreamServo(stream pb.MotionService_StreamServoServ
 
 		for resp := range responsesCh {
 			if resp.Started == nil && resp.Status == nil {
-				err = status.Error(codes.Internal, "empty ServoResponse")
+				err = status.Error(codes.Internal, "empty StreamMoveResponse")
 				return
 			}
-			if err = stream.Send(servoResponseToProto(resp)); err != nil {
+			if err = stream.Send(streamMoveResponseToProto(resp)); err != nil {
 				return
 			}
 		}
@@ -468,7 +460,7 @@ func (server *serviceServer) StreamServo(stream pb.MotionService_StreamServoServ
 		retErr = implErr
 	}()
 
-	implErr = svc.StreamServo(ctx, armName, cfg, updatesCh, responsesCh, extra)
+	implErr = svc.StreamMove(ctx, armName, cfg, updatesCh, responsesCh, extra)
 	return implErr
 }
 
