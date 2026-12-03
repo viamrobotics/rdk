@@ -237,6 +237,18 @@ func (r *localRobot) FindBySimpleNameAndAPI(name string, api resource.API) (reso
 	return resource.SubresourceForAPI(res, api), nil
 }
 
+// RemoteBySimpleNameAndAPI returns the configured remote serving the resource FindBySimpleNameAndAPI
+// would resolve, or "" for a local resource. A resource of a nested remote is served by the first
+// remote in its chain.
+func (r *localRobot) RemoteBySimpleNameAndAPI(name string, api resource.API) (string, error) {
+	remote, err := r.manager.resources.RemoteBySimpleNameAndAPI(name, api)
+	if err != nil {
+		return "", err
+	}
+	first, _, _ := strings.Cut(remote, ":")
+	return first, nil
+}
+
 // ResourceByName returns a resource by name. It routes an api-specific name to FindBySimpleNameAndAPI
 // and a simple, API-less name to resourceBySimpleName. It is only called internally, for some
 // dependency calculation and session code.
