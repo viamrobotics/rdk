@@ -568,6 +568,7 @@ func RemoteConfigToProto(remote *Remote) (*pb.RemoteConfig, error) {
 		Secret:                  remote.Secret,
 		Auth:                    remoteAuth,
 		Prefix:                  remote.Prefix,
+		ForwardCaller:           remote.ForwardCaller,
 	}
 
 	if remote.Frame != nil {
@@ -598,6 +599,7 @@ func RemoteConfigFromProto(proto *pb.RemoteConfig, _ logging.Logger) (*Remote, e
 		AssociatedResourceConfigs: associatedResourceConfigs,
 		Secret:                    proto.GetSecret(),
 		Prefix:                    proto.GetPrefix(),
+		ForwardCaller:             proto.GetForwardCaller(),
 	}
 
 	if proto.GetAuth() != nil {

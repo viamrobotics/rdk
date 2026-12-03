@@ -1379,3 +1379,29 @@ func TestRemoteValidateRefusesSeveralFrameGeometries(t *testing.T) {
 	test.That(t, err, test.ShouldNotBeNil)
 	test.That(t, err.Error(), test.ShouldContainSubstring, "frame.geometries")
 }
+
+func TestRemoteForwardCaller(t *testing.T) {
+	t.Run("json round trip", func(t *testing.T) {
+		var remote config.Remote
+		test.That(t, json.Unmarshal([]byte(`{"name":"r","address":"a","forward_caller":true}`), &remote), test.ShouldBeNil)
+		test.That(t, remote.ForwardCaller, test.ShouldBeTrue)
+
+		out, err := json.Marshal(remote)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, string(out), test.ShouldContainSubstring, `"forward_caller":true`)
+
+		remote.ForwardCaller = false
+		out, err = json.Marshal(remote)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, string(out), test.ShouldNotContainSubstring, "forward_caller")
+	})
+
+	t.Run("toggling marks remote modified", func(t *testing.T) {
+		left := &config.Config{Remotes: []config.Remote{{Name: "r", Address: "a"}}}
+		right := &config.Config{Remotes: []config.Remote{{Name: "r", Address: "a", ForwardCaller: true}}}
+		diff, err := config.DiffConfigs(*left, *right, false)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, diff.Modified.Remotes, test.ShouldHaveLength, 1)
+		test.That(t, diff.Modified.Remotes[0].ForwardCaller, test.ShouldBeTrue)
+	})
+}
