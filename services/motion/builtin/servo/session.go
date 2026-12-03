@@ -14,31 +14,16 @@ import (
 	"go.viam.com/rdk/spatialmath"
 )
 
-// Mode is a session's command mode, fixed for its life.
-type Mode string
-
-// Modes.
-const (
-	ModePose     Mode = "pose"
-	ModeVelocity Mode = "velocity"
-)
-
 var errStopping = errors.New("session stopping")
 
 func finite(vs ...float64) bool {
 	return !slices.ContainsFunc(vs, func(v float64) bool { return math.IsNaN(v) || math.IsInf(v, 0) })
 }
 
-const (
-	defaultMaxStepMM  = 100.0
-	defaultMaxStepDeg = 30.0
-)
-
-// SessionConfig configures a Session. Zero step bounds take the defaults.
+// SessionConfig configures a Session. A zero step bound is off.
 type SessionConfig struct {
-	Mode             Mode
-	MaxTargetStepMM  float64 // default 100
-	MaxTargetStepDeg float64 // default 30
+	MaxTargetStepMM  float64
+	MaxTargetStepDeg float64
 }
 
 // Resolve turns a target in any frame into the arm's base frame using the arm's joints q; the glue
@@ -55,7 +40,6 @@ type Reply struct {
 // SessionStatus is the loop's status plus the session's contract state.
 type SessionStatus struct {
 	Status
-	Mode    Mode
 	LastSeq int64 // highest applied seq; 0 until a command carries one
 }
 
@@ -71,6 +55,7 @@ type Session struct {
 	mu      sync.Mutex
 	lastSeq int64
 	lastRaw spatialmath.Pose // base frame: the last applied target, or the start pose
+	lastVel bool             // the last applied command was a velocity
 }
 
 // NewSession wraps loop (which the caller runs) in the contract. The first target step bound is measured
@@ -80,12 +65,6 @@ func NewSession(id string, loop *Loop, resolve Resolve, cfg SessionConfig) *Sess
 		id: id, loop: loop, resolve: resolve, cfg: cfg, lastRaw: loop.initialTarget(),
 		maxStepMM: cfg.MaxTargetStepMM, maxStepDg: cfg.MaxTargetStepDeg,
 	}
-	if s.maxStepMM == 0 {
-		s.maxStepMM = defaultMaxStepMM
-	}
-	if s.maxStepDg == 0 {
-		s.maxStepDg = defaultMaxStepDeg
-	}
 	return s
 }
 
@@ -94,15 +73,12 @@ func (s *Session) reply(applied bool) Reply {
 	return Reply{State: st.State, Applied: applied, ErrMM: st.ErrMM, ErrDeg: st.ErrDeg}
 }
 
-// usable errors for a wrong mode, a finished loop or a stop under way. Caller holds s.mu.
-func (s *Session) usable(m Mode) error {
+// usable errors for a finished loop or a stop under way. Caller holds s.mu.
+func (s *Session) usable() error {
 	select {
 	case <-s.loop.Done():
 		return fmt.Errorf("session ended: %s", s.loop.Status().State)
 	default:
-	}
-	if s.cfg.Mode != m {
-		return fmt.Errorf("wrong mode: session is %s", s.cfg.Mode)
 	}
 	if s.loop.isStopping() {
 		return errStopping
@@ -132,18 +108,21 @@ func (s *Session) q() []float64 {
 	return slices.Clone(s.loop.q0)
 }
 
-// checkStep rejects a base-frame target farther than the step bounds from the last applied one. Pointing
-// counts only the tool-axis angle. Caller holds s.mu.
-func (s *Session) checkStep(p spatialmath.Pose) error {
-	q, q0 := p.Orientation().Quaternion(), s.lastRaw.Orientation().Quaternion()
+// checkStep rejects a base-frame target farther than a set step bound from base. Pointing counts only the
+// tool-axis angle. Caller holds s.mu.
+func (s *Session) checkStep(p, base spatialmath.Pose) error {
+	if s.maxStepMM <= 0 && s.maxStepDg <= 0 {
+		return nil
+	}
+	q, q0 := p.Orientation().Quaternion(), base.Orientation().Quaternion()
 	var deg float64
 	if s.loop.cfg.Task == TaskPointing {
 		deg = math.Acos(math.Max(-1, math.Min(1, toolAxis(q).Dot(toolAxis(q0))))) * 180 / math.Pi
 	} else {
 		deg = rotVec(q, q0).Norm() * 180 / math.Pi
 	}
-	mm := p.Point().Sub(s.lastRaw.Point()).Norm()
-	if mm > s.maxStepMM || deg > s.maxStepDg {
+	mm := p.Point().Sub(base.Point()).Norm()
+	if (s.maxStepMM > 0 && mm > s.maxStepMM) || (s.maxStepDg > 0 && deg > s.maxStepDg) {
 		return fmt.Errorf("target is %.1f mm / %.1f deg from the last applied target (max_target_step_mm %v, max_target_step_deg %v)",
 			mm, deg, s.maxStepMM, s.maxStepDg)
 	}
@@ -157,7 +136,7 @@ type FeedForward struct {
 	Frame    string
 }
 
-// Target sets the pose target (pose mode), moving on at ff (nil is zero) until the loop's hold ends.
+// Target sets the pose target, moving on at ff (nil is zero) until the loop's hold ends.
 // A rejected or stale target changes nothing.
 func (s *Session) Target(t *referenceframe.PoseInFrame, seq *int64, ff *FeedForward) (Reply, error) {
 	if t == nil {
@@ -165,7 +144,7 @@ func (s *Session) Target(t *referenceframe.PoseInFrame, seq *int64, ff *FeedForw
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.usable(ModePose); err != nil {
+	if err := s.usable(); err != nil {
 		return Reply{}, err
 	}
 	ok, err := s.checkSeq(seq)
@@ -183,7 +162,11 @@ func (s *Session) Target(t *referenceframe.PoseInFrame, seq *int64, ff *FeedForw
 	if !finite(pt.X, pt.Y, pt.Z, o.Real, o.Imag, o.Jmag, o.Kmag) {
 		return Reply{}, errors.New("target is not finite")
 	}
-	if err := s.checkStep(p); err != nil {
+	base := s.lastRaw
+	if s.lastVel { // a jog has moved the target since lastRaw
+		base = s.loop.Target()
+	}
+	if err := s.checkStep(p, base); err != nil {
 		return Reply{}, err
 	}
 	var ff6 [6]float64
@@ -198,7 +181,7 @@ func (s *Session) Target(t *referenceframe.PoseInFrame, seq *int64, ff *FeedForw
 	if seq != nil {
 		s.lastSeq = *seq
 	}
-	s.lastRaw = p
+	s.lastRaw, s.lastVel = p, false
 	return s.reply(true), nil
 }
 
@@ -207,7 +190,7 @@ func (s *Session) Target(t *referenceframe.PoseInFrame, seq *int64, ff *FeedForw
 func (s *Session) Velocity(lin, ang r3.Vector, frame string, seq *int64) (Reply, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.usable(ModeVelocity); err != nil {
+	if err := s.usable(); err != nil {
 		return Reply{}, err
 	}
 	ok, err := s.checkSeq(seq)
@@ -224,6 +207,7 @@ func (s *Session) Velocity(lin, ang r3.Vector, frame string, seq *int64) (Reply,
 	if !s.loop.SetVelocity(v) {
 		return Reply{}, errStopping
 	}
+	s.lastVel = true
 	if seq != nil {
 		s.lastSeq = *seq
 	}
@@ -259,11 +243,11 @@ func (s *Session) Stop(ctx context.Context, final State) (Reply, error) {
 	}
 }
 
-// Status is the loop's status plus the mode and last applied seq.
+// Status is the loop's status plus the last applied seq.
 func (s *Session) Status() SessionStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return SessionStatus{Status: s.loop.Status(), Mode: s.cfg.Mode, LastSeq: s.lastSeq}
+	return SessionStatus{Status: s.loop.Status(), LastSeq: s.lastSeq}
 }
 
 // twistToBase validates a twist (finite, within the limits) and expresses it in the base frame. The frame is
