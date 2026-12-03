@@ -40,7 +40,7 @@ type servoEntry struct {
 	stopBudget time.Duration // how long waitEntry waits: ramp + arm.Stop + stream close + margin
 	config     []byte        // the arm's kinematics config at start, for Reconfigure's same-model check
 	gen        uint64        // registry generation at claim; publish refuses if it has moved
-	streamed   bool          // owned by a StreamServo call: servo_target / servo_velocity refuse it
+	streamed   bool          // owned by a StreamMove call: servo_target / servo_velocity refuse it
 }
 
 // registry maps arm name to its holder. The zero value is ready to use.

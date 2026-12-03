@@ -5,6 +5,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/golang/geo/r3"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -14,17 +15,10 @@ import (
 	"go.viam.com/rdk/services/motion/builtin/servo"
 )
 
-// servoParamsFromConfig turns StreamServo's Init into servoParams, with the same defaults as servo_start.
+// servoParamsFromConfig turns StreamMove's Init into servoParams, with the same defaults as servo_start.
 // extra may carry "solver", "resync_deg" and "ramp_ms".
-func servoParamsFromConfig(name string, cfg motion.ServoConfig, extra map[string]interface{}) (servoParams, error) {
+func servoParamsFromConfig(name string, cfg motion.StreamMoveConfig, extra map[string]interface{}) (servoParams, error) {
 	p := servoParams{arm: name, streamed: true}
-	switch cfg.Mode {
-	case motion.ServoModePose:
-		p.mode = servo.ModePose
-	case motion.ServoModeVelocity:
-		p.mode = servo.ModeVelocity
-	case motion.ServoModeUnspecified:
-	}
 	orDef := func(v *float64, i int) float64 {
 		if v != nil {
 			return *v
@@ -47,62 +41,54 @@ func servoParamsFromConfig(name string, cfg motion.ServoConfig, extra map[string
 	return p, p.parseExtra(extra)
 }
 
-func servoStateFrom(s servo.State) motion.ServoState {
+func servoStateFrom(s servo.State) motion.StreamMoveState {
 	switch s {
 	case servo.StateRunning:
-		return motion.ServoStateRunning
+		return motion.StreamMoveStateRunning
 	case servo.StateConverged:
-		return motion.ServoStateConverged
+		return motion.StreamMoveStateConverged
 	case servo.StateStalled:
-		return motion.ServoStateStalled
+		return motion.StreamMoveStateStalled
 	case servo.StateStopped:
-		return motion.ServoStateStopped
+		return motion.StreamMoveStateStopped
 	case servo.StateStoppedTimeout:
-		return motion.ServoStateStoppedTimeout
+		return motion.StreamMoveStateStoppedTimeout
 	case servo.StateFaulted:
-		return motion.ServoStateFaulted
+		return motion.StreamMoveStateFaulted
 	}
-	return motion.ServoStateUnspecified
+	return motion.StreamMoveStateUnspecified
 }
 
-func servoLimitFrom(l servo.Limit) motion.ServoLimit {
+func servoLimitFrom(l servo.Limit) motion.StreamMoveLimit {
 	switch l {
 	case servo.LimitJointPosition:
-		return motion.ServoLimitJointPosition
+		return motion.StreamMoveLimitJointPosition
 	case servo.LimitJointSpeed:
-		return motion.ServoLimitJointSpeed
+		return motion.StreamMoveLimitJointSpeed
 	case servo.LimitTCPSpeed:
-		return motion.ServoLimitTCPSpeed
+		return motion.StreamMoveLimitTCPSpeed
 	case servo.LimitSingularity:
-		return motion.ServoLimitSingularity
+		return motion.StreamMoveLimitSingularity
 	}
-	return motion.ServoLimitUnspecified
+	return motion.StreamMoveLimitUnspecified
 }
 
-func servoStatusFrom(s servo.Status) motion.ServoStatus {
-	out := motion.ServoStatus{State: servoStateFrom(s.State), ErrMM: s.ErrMM, ErrDeg: s.ErrDeg}
+func servoStatusFrom(s servo.Status) motion.StreamMoveStatus {
+	out := motion.StreamMoveStatus{State: servoStateFrom(s.State), ErrMM: s.ErrMM, ErrDeg: s.ErrDeg}
 	for _, l := range s.LimitedBy {
 		out.LimitedBy = append(out.LimitedBy, servoLimitFrom(l))
 	}
 	return out
 }
 
-func servoStartedFrom(st servoStarted, p servoParams) *motion.ServoStarted {
+func servoStartedFrom(st servoStarted, p servoParams) *motion.StreamMoveStarted {
 	o := arm.MoveOptions{MaxVelRadsJoints: st.limits.Vel, MaxAccRadsJoints: st.limits.Acc}
 	if !math.IsInf(st.limits.MaxLinear, 0) {
 		o.MaxTCPSpeedMPerSec = &st.limits.MaxLinear
 	}
-	return &motion.ServoStarted{
+	return &motion.StreamMoveStarted{
 		Limits: o, MaxAngularVelDegsPerSec: p.maxAngDegs, TimeoutMs: uint32(p.timeoutMS), RateHz: st.rateHz,
 	}
-}
-
-// servoFFFrom converts a feed-forward twist (mm/s, deg/s) to the session's (m/s, rad/s); an empty frame is world.
-func servoFFFrom(t *motion.ServoTwist) *servo.FeedForward {
-	if t == nil {
-		return nil
-	}
-	return &servo.FeedForward{Lin: t.LinearMMPerSec.Mul(1e-3), Ang: t.AngularDegsPerSec.Mul(deg2rad), Frame: worldIfEmpty(t.ReferenceFrame)}
 }
 
 func worldIfEmpty(f string) string {
@@ -112,28 +98,36 @@ func worldIfEmpty(f string) string {
 	return f
 }
 
-// applyServoUpdate hands u to the session. Its error is a rejection (or the session having ended).
-func applyServoUpdate(sess *servo.Session, u motion.ServoUpdate) error {
-	if u.Target != nil {
-		t := u.Target
-		if t.Parent() == "" {
-			t = referenceframe.NewPoseInFrame("world", t.Pose())
+func vecOrZero(v *r3.Vector) r3.Vector {
+	if v == nil {
+		return r3.Vector{}
+	}
+	return *v
+}
+
+// applyStreamMoveUpdate hands u to the session. Its error is a rejection (or the session having ended).
+func applyStreamMoveUpdate(sess *servo.Session, u motion.StreamMoveUpdate) error {
+	frame := worldIfEmpty(u.Frame)
+	lin, ang := vecOrZero(u.LinearMMPerSec).Mul(1e-3), vecOrZero(u.AngularDegsPerSec).Mul(deg2rad)
+	if u.Pose != nil {
+		var ff *servo.FeedForward
+		if u.LinearMMPerSec != nil || u.AngularDegsPerSec != nil {
+			ff = &servo.FeedForward{Lin: lin, Ang: ang, Frame: frame}
 		}
-		_, err := sess.Target(t, nil, servoFFFrom(u.FeedForward))
+		_, err := sess.Target(referenceframe.NewPoseInFrame(frame, u.Pose), nil, ff)
 		return err
 	}
-	v := u.Velocity
-	_, err := sess.Velocity(v.LinearMMPerSec.Mul(1e-3), v.AngularDegsPerSec.Mul(deg2rad), worldIfEmpty(v.ReferenceFrame), nil)
+	_, err := sess.Velocity(lin, ang, frame, nil)
 	return err
 }
 
-// StreamServo runs one servo session for the life of the stream; see motion.Service.
-func (ms *builtIn) StreamServo(
+// StreamMove runs one streaming session for the life of the stream; see motion.Service.
+func (ms *builtIn) StreamMove(
 	ctx context.Context,
 	componentName string,
-	cfg motion.ServoConfig,
-	updates <-chan motion.ServoUpdate,
-	responses chan<- motion.ServoResponse,
+	cfg motion.StreamMoveConfig,
+	updates <-chan motion.StreamMoveUpdate,
+	responses chan<- motion.StreamMoveResponse,
 	extra map[string]interface{},
 ) error {
 	p, err := servoParamsFromConfig(componentName, cfg, extra)
@@ -155,7 +149,7 @@ func (ms *builtIn) StreamServo(
 	}
 	e := st.entry
 	sess := e.session
-	send := func(r motion.ServoResponse) bool {
+	send := func(r motion.StreamMoveResponse) bool {
 		select {
 		case responses <- r:
 			return true
@@ -171,12 +165,12 @@ func (ms *builtIn) StreamServo(
 		}
 		werr := waitEntry(context.WithoutCancel(ctx), e)
 		if werr != nil {
-			ms.logger.Warnf("StreamServo on %q: %v", componentName, werr)
+			ms.logger.Warnf("StreamMove on %q: %v", componentName, werr)
 		}
 		fin := sess.Status().Status
 		if cause == nil && fin.State == servo.StateFaulted {
 			if cause = sess.Err(); cause == nil {
-				cause = status.Error(codes.Internal, "servo session faulted")
+				cause = status.Error(codes.Internal, "streaming session faulted")
 			}
 		}
 		if cause == nil {
@@ -184,7 +178,7 @@ func (ms *builtIn) StreamServo(
 		}
 		if ctx.Err() == nil {
 			s := servoStatusFrom(fin)
-			send(motion.ServoResponse{Status: &s})
+			send(motion.StreamMoveResponse{Status: &s})
 		}
 		if cause != nil {
 			return cause
@@ -192,7 +186,7 @@ func (ms *builtIn) StreamServo(
 		return werr
 	}
 
-	if !send(motion.ServoResponse{Started: servoStartedFrom(st, p)}) {
+	if !send(motion.StreamMoveResponse{Started: servoStartedFrom(st, p)}) {
 		return finish(ctx.Err())
 	}
 	var n uint64
@@ -206,13 +200,11 @@ func (ms *builtIn) StreamServo(
 				return finish(nil)
 			}
 			n++
-			if (cfg.Mode == motion.ServoModePose) != (u.Target != nil) || (u.Target == nil) == (u.Velocity == nil) ||
-				(u.Velocity != nil && u.FeedForward != nil) {
-				return finish(status.Errorf(codes.InvalidArgument,
-					"update %d: must carry exactly one command, of the session's kind (%s); feed-forward goes with a target", n, p.mode))
+			if u.Pose == nil && u.LinearMMPerSec == nil && u.AngularDegsPerSec == nil {
+				return finish(status.Errorf(codes.InvalidArgument, "update %d: set pose, a velocity, or both", n))
 			}
 			var rej *string
-			if err := applyServoUpdate(sess, u); err != nil {
+			if err := applyStreamMoveUpdate(sess, u); err != nil {
 				if sess.Stopping() { // the session ended on its own; its final Status follows
 					return finish(nil)
 				}
@@ -222,14 +214,14 @@ func (ms *builtIn) StreamServo(
 			s := servoStatusFrom(sess.Status().Status)
 			ack := n
 			s.Ack, s.Rejected = &ack, rej
-			if !send(motion.ServoResponse{Status: &s}) {
+			if !send(motion.StreamMoveResponse{Status: &s}) {
 				return finish(ctx.Err())
 			}
 			last = s.State
 		case <-tick.C:
 			if cur := sess.Status().Status; servoStateFrom(cur.State) != last && !isTerminal(cur.State) {
 				s := servoStatusFrom(cur)
-				if !send(motion.ServoResponse{Status: &s}) {
+				if !send(motion.StreamMoveResponse{Status: &s}) {
 					return finish(ctx.Err())
 				}
 				last = s.State
