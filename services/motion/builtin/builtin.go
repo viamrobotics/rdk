@@ -171,6 +171,8 @@ func armsCarryingCameras(fs *referenceframe.FrameSystem, components map[string]r
 	return arms
 }
 
+// armsCarrying returns the arms whose motion moves the named frame: every arm in its
+// frame-system chain, including the frame itself when it is an arm.
 func armsCarrying(fs *referenceframe.FrameSystem, components map[string]resource.Resource, name string) []string {
 	f := fs.Frame(name)
 	if f == nil {
