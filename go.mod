@@ -331,3 +331,5 @@ require (
 
 // See VAN-230.
 replace github.com/pion/stun => github.com/viamrobotics/stun v0.6.2-viam.1
+
+replace github.com/viam-modules/trajex/go => github.com/acmorrow/trajex/go v0.0.0-20261203203017-493affb74674
