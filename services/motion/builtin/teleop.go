@@ -45,7 +45,9 @@ const (
 	// defaultTeleopStreamRunwayMs is how much trajectory the streamed executor keeps buffered
 	// inside the arm. Every point committed there is motion the operator can no longer retract,
 	// so teleop keeps it far shorter than the 100ms a scripted stream would use.
-	defaultTeleopStreamRunwayMs = 30
+	// Experiment: 20, down from 30. Trajex refuses to pivot once the point it must change has
+	// been sampled out, and sampling runs this far (plus one interval) ahead of the arm.
+	defaultTeleopStreamRunwayMs = 20
 	// defaultTeleopStreamIntervalMs is the cadence at which the arm's buffer is topped up, and so
 	// also the sampling period of the trajectory sent to the arm.
 	defaultTeleopStreamIntervalMs = 10
@@ -103,7 +105,7 @@ var (
 // TeleopStreamConfig tunes the streamed teleop executor (Config.TeleopExecutor == "streamed").
 // Every field is optional; zero selects the default noted on it.
 type TeleopStreamConfig struct {
-	// ArmSideTargetRunwayMs is how much trajectory to keep buffered inside the arm. Default 30.
+	// ArmSideTargetRunwayMs is how much trajectory to keep buffered inside the arm. Default 20.
 	ArmSideTargetRunwayMs int `json:"arm_side_target_runway_ms"`
 	// SendToArmIntervalMs is how often the arm's buffer is topped up, and the sampling period of
 	// the trajectory sent to it. Must be less than ArmSideTargetRunwayMs. Default 10.
