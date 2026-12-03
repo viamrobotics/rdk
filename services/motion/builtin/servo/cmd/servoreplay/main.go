@@ -1,5 +1,5 @@
 // Command servoreplay replays a benchmark path through the builtin motion service's servo session,
-// either over StreamServo or over the unary servo_* DoCommand verbs, and writes a trace JSON for
+// either over StreamMove or over the unary servo_* DoCommand verbs, and writes a trace JSON for
 // clients/python/servo_trace_metrics.py (diff-ik). Prototype measuring instrument; see
 // clients/python/servo_replay.py, whose schedule and analysis inputs it mirrors.
 package main
@@ -22,7 +22,6 @@ import (
 
 	"go.viam.com/rdk/components/arm"
 	"go.viam.com/rdk/logging"
-	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/robot/client"
 	"go.viam.com/rdk/services/motion"
 	"go.viam.com/rdk/spatialmath"
@@ -168,7 +167,7 @@ var (
 
 type opts struct {
 	addr, arm, service, path, transport, out string
-	scale, vel, acc, killAt                  float64
+	scale, vel, acc, tcp, killAt             float64
 	ff, cloud, relay                         bool
 	ffCausal                                 float64 // > 0: causal EMA estimate with this alpha instead of the lookahead difference
 	timeoutMs                                uint
@@ -185,6 +184,7 @@ func main() {
 	flag.StringVar(&o.transport, "transport", "stream", "stream or unary")
 	flag.BoolVar(&o.ff, "ff", false, "stream only: send the finite-difference feed-forward (reference frame <arm>_origin)")
 	flag.Float64Var(&o.vel, "vel", 60, "limits.max_vel_degs_per_sec")
+	flag.Float64Var(&o.tcp, "tcp", 0.25, "limits.max_tcp_speed, m/s")
 	flag.Float64Var(&o.acc, "acc", 240, "limits.max_acc_degs_per_sec2")
 	flag.UintVar(&o.timeoutMs, "timeout-ms", 2000, "dead-man timeout")
 	flag.StringVar(&o.startJoints, "start-joints", "", "comma-separated degrees; MoveToJointPositions first")
@@ -367,8 +367,8 @@ func run(ctx context.Context, o opts) error {
 	defer cancel()
 	switch o.transport {
 	case "stream":
-		updates := make(chan motion.ServoUpdate)
-		responses := make(chan motion.ServoResponse, 64)
+		updates := make(chan motion.StreamMoveUpdate)
+		responses := make(chan motion.StreamMoveResponse, 64)
 		done := make(chan struct{})
 		var streamErr error
 		recvDone := make(chan struct{})
@@ -402,19 +402,20 @@ func run(ctx context.Context, o opts) error {
 				mu.Unlock()
 			}
 		}()
-		vel, acc, tmo := o.vel*math.Pi/180, o.acc*math.Pi/180, uint32(o.timeoutMs)
-		cfg := motion.ServoConfig{
-			Mode: motion.ServoModePose, TimeoutMs: &tmo,
-			Limits: &arm.MoveOptions{MaxVelRads: vel, MaxAccRads: acc},
+		vel, acc, tmo, tcp := o.vel*math.Pi/180, o.acc*math.Pi/180, uint32(o.timeoutMs), o.tcp
+		cfg := motion.StreamMoveConfig{
+			TimeoutMs: &tmo,
+			Limits:    &arm.MoveOptions{MaxVelRads: vel, MaxAccRads: acc, MaxTCPSpeedMPerSec: &tcp},
 		}
 		go func() {
-			streamErr = svc.StreamServo(sessCtx, o.arm, cfg, updates, responses, nil)
+			streamErr = svc.StreamMove(sessCtx, o.arm, cfg, updates, responses, nil)
 			close(done)
 		}()
 		send = func(i, seq int) (sent, cont bool) {
-			u := motion.ServoUpdate{Target: referenceframe.NewPoseInFrame(base, targetAt(i))}
+			u := motion.StreamMoveUpdate{Pose: targetAt(i), Frame: base}
 			if o.ff {
-				u.FeedForward = &motion.ServoTwist{LinearMMPerSec: ffs[i], ReferenceFrame: base}
+				ff := ffs[i]
+				u.LinearMMPerSec = &ff
 			}
 			mu.Lock()
 			sendT[seq] = time.Now()
@@ -435,19 +436,19 @@ func run(ctx context.Context, o opts) error {
 			close(responses)
 			<-recvDone
 			if streamErr != nil && sessCtx.Err() == nil {
-				fmt.Fprintln(os.Stderr, "StreamServo:", streamErr)
+				fmt.Fprintln(os.Stderr, "StreamMove:", streamErr)
 				tr.Errors++
 			}
 		}
 		select { // the schedule starts only once the session is live
 		case <-started:
 		case <-done:
-			return fmt.Errorf("StreamServo ended before Started: %w", streamErr)
+			return fmt.Errorf("StreamMove ended before Started: %w", streamErr)
 		}
 	default:
 		start := map[string]any{
-			"component_name": o.arm, "mode": "pose", "timeout_ms": float64(o.timeoutMs),
-			"limits": map[string]any{"max_vel_degs_per_sec": o.vel, "max_acc_degs_per_sec2": o.acc},
+			"component_name": o.arm, "timeout_ms": float64(o.timeoutMs),
+			"limits": map[string]any{"max_vel_degs_per_sec": o.vel, "max_acc_degs_per_sec2": o.acc, "max_tcp_speed": o.tcp},
 		}
 		reply, err := svc.DoCommand(ctx, map[string]any{"servo_start": start})
 		if err != nil {
