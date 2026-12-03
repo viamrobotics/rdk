@@ -121,9 +121,8 @@ func (pc *PlanContext) LinearizeFSMetric(metric motionplan.StateFSMetric) ik.Cos
 type PlanSegmentContext struct {
 	pc *PlanContext
 
-	start    *referenceframe.LinearInputs
-	origGoal referenceframe.FrameSystemPoses // goals are defined in frames willy nilly
-	goal     referenceframe.FrameSystemPoses // all in world
+	start       *referenceframe.LinearInputs
+	goalInWorld referenceframe.FrameSystemPoses
 
 	// Used to reject solutions that come from IK at the `process` stage.
 	rejectedSolutions []referenceframe.FrameSystemInputs
@@ -142,37 +141,39 @@ type PlanSegmentContext struct {
 	staticGeomHash uint64
 }
 
-// NewPlanSegmentContext returns a new PlanSegmentContext.
+// NewPlanSegmentContext returns a new PlanSegmentContext for moving from start to goal. Goals may
+// be in any frame; we determine goal in world at start, so a goal in a frame that moves with the
+// plan, like `PoseInFrame("gripper", {X: 100})`, is not a moving target.
 func NewPlanSegmentContext(ctx context.Context, pc *PlanContext, start *referenceframe.LinearInputs,
 	goal referenceframe.FrameSystemPoses,
+) (*PlanSegmentContext, error) {
+	goalInWorld, err := translateGoalsToWorldPosition(pc.fs, start, goal)
+	if err != nil {
+		return nil, err
+	}
+	return newPlanSegmentContext(ctx, pc, start, goal, goalInWorld)
+}
+
+// newPlanSegmentContext plans toward goalInWorld. goal is the same goal in the frames the caller
+// gave; those frames decide which joints may move.
+func newPlanSegmentContext(ctx context.Context, pc *PlanContext, start *referenceframe.LinearInputs,
+	framedGoal, goalInWorld referenceframe.FrameSystemPoses,
 ) (*PlanSegmentContext, error) {
 	_, span := trace.StartSpan(ctx, "NewPlanSegmentContext")
 	defer span.End()
 	psc := &PlanSegmentContext{
-		pc:       pc,
-		start:    start,
-		origGoal: goal,
+		pc:          pc,
+		start:       start,
+		goalInWorld: goalInWorld,
 	}
 
 	var err error
-	// Translate user-stated goals into the world reference frame. Consider the case where one
-	// desires to move the gripper forward 100mm:
-	//
-	// `Move("gripper", PoseInFrame("gripper", {X: 100}))`.
-	//
-	// We must evaluate the goal position before moving, otherwise we'll be trying to hit a forever
-	// moving target.
-	psc.goal, err = translateGoalsToWorldPosition(pc.fs, psc.start, psc.origGoal)
-	if err != nil {
-		return nil, err
-	}
-
 	psc.startPoses, err = start.ComputePoses(pc.fs)
 	if err != nil {
 		return nil, err
 	}
 
-	psc.motionChains, err = motionChainsFromPlanState(pc.fs, goal)
+	psc.motionChains, err = motionChainsFromPlanState(pc.fs, framedGoal)
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +191,7 @@ func NewPlanSegmentContext(ctx context.Context, pc *PlanContext, start *referenc
 		pc.planOpts.CollisionBufferMM,
 		pc.request.Constraints,
 		psc.startPoses,
-		goal,
+		framedGoal,
 		pc.fs,
 		movingRobotGeometries, staticRobotGeometries,
 		movingFrameNames,
@@ -277,7 +278,7 @@ func (psc *PlanSegmentContext) topoProjectionMetric() motionplan.StateFSMetric {
 	// Precompute per-frame evaluators - the endpoint orientation conversions
 	// are fixed for the plan and this metric runs once per IK gradient sample.
 	evals := map[string][]*motionplan.OrientationConstraintEval{}
-	for f, g := range psc.goal {
+	for f, g := range psc.goalInWorld {
 		s := psc.startPoses[f]
 		if g.Parent() != referenceframe.World || s.Parent() != referenceframe.World {
 			panic(fmt.Errorf("mismatch frame %v %v", g.Parent(), s.Parent()))
@@ -290,7 +291,7 @@ func (psc *PlanSegmentContext) topoProjectionMetric() motionplan.StateFSMetric {
 
 	return func(state *motionplan.StateFS) float64 {
 		score := 0.0
-		for f := range psc.goal {
+		for f := range psc.goalInWorld {
 			// Per-frame FK: this metric runs inside nlopt's gradient loop
 			// (thousands of evaluations per projection), and computing poses
 			// for every frame in the system was the dominant cost of the

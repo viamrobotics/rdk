@@ -458,11 +458,11 @@ func (mp *cBiRRTMotionPlanner) sample(rSeed *node, sampleNum int) (*node, error)
 // it; a deterministic retreat chain lets the search connect to the corridor
 // high in open space instead, with the descent already validated.
 func (mp *cBiRRTMotionPlanner) seedGoalRetreatCorridors(ctx context.Context, rrtMaps *rrtMaps) []*node {
-	if len(mp.psc.goal) != 1 {
+	if len(mp.psc.goalInWorld) != 1 {
 		return nil
 	}
 	var frame string
-	for f := range mp.psc.goal {
+	for f := range mp.psc.goalInWorld {
 		frame = f
 	}
 

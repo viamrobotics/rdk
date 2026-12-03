@@ -187,7 +187,7 @@ func NewSolutionSolvingState(ctx context.Context, psc *PlanSegmentContext, logge
 
 	// For multi-arm systems, `rawRatios` elements will be -1 for non-moving arms. `minRatio` will
 	// be the smallest (currently bumped to a 0.03 minimum) ratio value for joints in moving arms.
-	rawRatios, minRatio, err := sss.computeGoodCost(psc.goal)
+	rawRatios, minRatio, err := sss.computeGoodCost(psc.goalInWorld)
 	if err != nil {
 		return nil, err
 	}
@@ -216,7 +216,7 @@ func NewSolutionSolvingState(ctx context.Context, psc *PlanSegmentContext, logge
 			return nil, fmt.Errorf("cannot create smartSeeder: %w", err)
 		}
 
-		altSeeds, altLimitDivisors, err := ssc.findSeeds(ctx, psc.goal, psc.start, 10 /* TODO */, logger)
+		altSeeds, altLimitDivisors, err := ssc.findSeeds(ctx, psc.goalInWorld, psc.start, 10 /* TODO */, logger)
 		if err != nil {
 			if errors.Is(err, &tooFarError{}) {
 				return nil, err
@@ -641,7 +641,7 @@ func getSolutions(ctx context.Context, psc *PlanSegmentContext, logger logging.L
 		return nil, err
 	}
 
-	minFunc := psc.pc.LinearizeFSMetric(psc.pc.planOpts.GetGoalMetric(psc.goal))
+	minFunc := psc.pc.LinearizeFSMetric(psc.pc.planOpts.GetGoalMetric(psc.goalInWorld))
 
 	// If we're already close to the goal and didn't add smart seeds, the tight
 	// 5% seed is usually all we need. Try one nlopt iteration on it inline —

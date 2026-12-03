@@ -333,7 +333,7 @@ func (pm *planManager) planSingleGoal(
 			reorientDist = motionplan.OrientVecDist
 		}
 		maxReorient := 0.0
-		for f, g := range psc.goal {
+		for f, g := range psc.goalInWorld {
 			if s, ok := psc.startPoses[f]; ok {
 				maxReorient = max(maxReorient, reorientDist(s.Pose().Orientation(), g.Pose().Orientation()))
 			}
@@ -482,7 +482,7 @@ func initRRTSolutions(ctx context.Context, psc *PlanSegmentContext, logger loggi
 	if psc.pc.planMeta.CollectSolutionDiagnostics {
 		perGoal := &psc.pc.planMeta.PerGoal[len(psc.pc.planMeta.PerGoal)-1]
 		perGoal.StartConfiguration = psc.start
-		perGoal.GoalPoses = psc.goal
+		perGoal.GoalPoses = psc.goalInWorld
 		perGoal.ReasonableCost = reasonableCost
 
 		for _, goalNode := range goalNodes {
@@ -784,7 +784,7 @@ func tightestLinearConstraintMM(c *motionplan.Constraints) float64 {
 // frame must cover for this segment, or -1 when it cannot be computed.
 func maxGoalTranslationMM(psc *PlanSegmentContext) float64 {
 	out := -1.0
-	for f, gp := range psc.goal {
+	for f, gp := range psc.goalInWorld {
 		sp, ok := psc.startPoses[f]
 		if !ok {
 			return -1
