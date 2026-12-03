@@ -757,7 +757,7 @@ func TestPlanMotionSequenceSucceedsDespitePoisonedCache(t *testing.T) {
 	// The key decision is where 035 ends, which is where 036 was started from: PlanMotionSequence
 	// sets each later request's StartState in place. This is logged before asserting so it shows up
 	// when 036 fails.
-	if len(plans) > 0 {
+	if requests[1].StartState != nil {
 		fridgeMoveJoint3 := requests[1].StartState.Configuration()["arm"][3]
 		family := "some other family"
 		if math.Abs(fridgeMoveJoint3-poisonedJoint3) < 0.1 {
