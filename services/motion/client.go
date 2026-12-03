@@ -382,7 +382,7 @@ func (c *client) TempStreamArmJointPositions(
 	return nil
 }
 
-// StreamMove opens a servo session for the arm against the server.
+// StreamMove opens a streaming session for the arm against the server.
 //
 // The caller owns the updates channel and responses channel; this function does not close
 // them.

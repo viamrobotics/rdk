@@ -224,6 +224,8 @@ func TestStreamMovePoseVelocityPose(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	test.That(t, endPose(t, a).Point().X, test.ShouldAlmostEqual, mid.Point().X, 2)
 	r.updates <- motion.StreamMoveUpdate{Pose: start}
+	back := r.waitStatus(func(s motion.StreamMoveStatus) bool { return s.Ack != nil && *s.Ack == 27 })
+	test.That(t, back.Rejected, test.ShouldBeNil)
 	close(r.updates) // without this, finish waits for the 8 s dead-man
 	fin, err := r.finish()
 	test.That(t, err, test.ShouldBeNil)

@@ -455,7 +455,7 @@ func (ms *builtIn) startServo(ctx context.Context, p servoParams) (servoStarted,
 		}
 	}
 	if math.IsInf(limits.MaxLinear, 1) {
-		return servoStarted{}, errors.New("servo_start: the arm reports no TCP speed limit; set limits.max_tcp_speed")
+		return servoStarted{}, errors.New("servo_start: no TCP speed limit: the arm reports none; set limits.max_tcp_speed > 0")
 	}
 	task := servo.TaskPose
 	if len(dof) < 6 {
