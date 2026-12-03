@@ -459,11 +459,11 @@ func TestLineFollow(t *testing.T) {
 	test.That(t, err, test.ShouldBeNil)
 	err = fs.AddFrame(markerFrame, m)
 	test.That(t, err, test.ShouldBeNil)
-	goalFrame := fs.World()
-
 	startCfg := referenceframe.FrameSystemInputs{m.Name(): mp1}.ToLinearInputs()
-	from := referenceframe.FrameSystemPoses{markerFrame.Name(): referenceframe.NewPoseInFrame(markerFrame.Name(), p1)}
-	to := referenceframe.FrameSystemPoses{markerFrame.Name(): referenceframe.NewPoseInFrame(goalFrame.Name(), p2)}
+	start, err := fs.Transform(startCfg, referenceframe.NewZeroPoseInFrame(markerFrame.Name()), referenceframe.World)
+	test.That(t, err, test.ShouldBeNil)
+	from := referenceframe.FrameSystemPoses{markerFrame.Name(): start.(*referenceframe.PoseInFrame)}
+	to := referenceframe.FrameSystemPoses{markerFrame.Name(): referenceframe.NewPoseInFrame(referenceframe.World, p2)}
 
 	// Create a simple linear constraint instead of the old line constraint
 	constraints := NewEmptyConstraints()
@@ -518,6 +518,40 @@ func TestLineFollow(t *testing.T) {
 	_, err = opt.CheckStateFSConstraints(ctx, stateCheck)
 	test.That(t, err, test.ShouldNotBeNil)
 	test.That(t, err.Error(), test.ShouldContainSubstring, "marker")
+}
+
+func TestConstraintCheckerRequiresWorldPoses(t *testing.T) {
+	m, err := referenceframe.ParseModelJSONFile(utils.ResolveFile("components/arm/kinematics/xarm6.json"), "")
+	test.That(t, err, test.ShouldBeNil)
+	fs := referenceframe.NewEmptyFrameSystem("test")
+	test.That(t, fs.AddFrame(m, fs.World()), test.ShouldBeNil)
+
+	inWorld := referenceframe.FrameSystemPoses{m.Name(): referenceframe.NewZeroPoseInFrame(referenceframe.World)}
+	inArm := referenceframe.FrameSystemPoses{m.Name(): referenceframe.NewZeroPoseInFrame(m.Name())}
+
+	for _, tc := range []struct {
+		name        string
+		start, goal referenceframe.FrameSystemPoses
+		expectedErr string
+	}{
+		{"both in world", inWorld, inWorld, ""},
+		{"start in arm frame", inArm, inWorld, `start pose of "xArm6" is in frame "xArm6"`},
+		{"goal in arm frame", inWorld, inArm, `goal pose of "xArm6" is in frame "xArm6"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := NewConstraintChecker(
+				1.0, NewEmptyConstraints(), tc.start, tc.goal, fs,
+				[]spatial.Geometry{}, []spatial.Geometry{}, nil,
+				referenceframe.NewNeutralLinearInputs(fs), nil, logging.NewTestLogger(t), nil,
+			)
+			if tc.expectedErr == "" {
+				test.That(t, err, test.ShouldBeNil)
+			} else {
+				test.That(t, err, test.ShouldNotBeNil)
+				test.That(t, err.Error(), test.ShouldContainSubstring, tc.expectedErr)
+			}
+		})
+	}
 }
 
 func TestCollisionConstraints(t *testing.T) {
