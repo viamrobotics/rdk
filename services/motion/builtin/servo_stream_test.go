@@ -174,7 +174,8 @@ func TestStreamMoveStartedAndAcks(t *testing.T) {
 	test.That(t, acks, test.ShouldResemble, []uint64{1, 2, 3})
 
 	// the arm was released
-	id := do(t, ms, DoServoStart, map[string]interface{}{"component_name": "arm", "limits": map[string]interface{}{"max_tcp_speed": 0.25}})["session_id"].(string)
+	req := map[string]interface{}{"component_name": "arm", "limits": map[string]interface{}{"max_tcp_speed": 0.25}}
+	id := do(t, ms, DoServoStart, req)["session_id"].(string)
 	do(t, ms, DoServoStop, map[string]interface{}{"session_id": id})
 }
 
