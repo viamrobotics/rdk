@@ -264,19 +264,25 @@ func TestLoopStreamEndThenStopWithinGraceIsStopped(t *testing.T) {
 	test.That(t, r.l.Status().State, test.ShouldEqual, StateStopped)
 }
 
-func TestLoopResync(t *testing.T) {
-	lag := []float64{0.5, 0, 0, 0, 0, 0} // far more than ResyncDeg (3 ticks at 1 rad/s = 3.4°)
+func TestLoopResyncLeash(t *testing.T) {
+	lag := 0.5 // rad, far more than ResyncDeg (3 ticks at 1 rad/s = 3.4°)
 	r := newRig(t, rigOpts{read: func(*rig) ReadJoints {
 		return func(context.Context) ([]float64, error) {
 			q := append([]float64(nil), ur5eHome...)
-			q[0] += lag[0]
+			q[0] += lag
 			return q, nil
 		}
 	}})
+	leash := r.l.cfg.ResyncDeg * math.Pi / 180
 	test.That(t, r.tick(), test.ShouldBeNil)
 	s := r.l.Status()
 	test.That(t, s.Resyncs, test.ShouldEqual, 1)
-	test.That(t, math.Abs(s.QCmd[0]-s.QMeas[0]), test.ShouldBeLessThan, 1*testDT.Seconds()+1e-9)
+	// pulled back to the leash, not snapped onto the measured joint
+	test.That(t, s.QMeas[0]-s.QCmd[0], test.ShouldAlmostEqual, leash, 1*testDT.Seconds()+1e-9)
+	// a lag inside the leash is left alone
+	lag = leash / 2
+	r.ticks(t, 2)
+	test.That(t, r.l.Status().Resyncs, test.ShouldBeLessThanOrEqualTo, 2)
 }
 
 func TestLoopSolverFailuresFault(t *testing.T) {
