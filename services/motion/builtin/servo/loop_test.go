@@ -355,6 +355,61 @@ func TestLoopStalledWhenDamped(t *testing.T) {
 	test.That(t, r.l.Status().State, test.ShouldEqual, StateStalled)
 }
 
+// A jammed arm raises no limit, so stalled must not depend on one.
+func blockedRead(*rig) ReadJoints {
+	return func(context.Context) ([]float64, error) { return append([]float64(nil), ur5eHome...), nil }
+}
+
+func TestLoopStalledWhenBlockedOnStillTarget(t *testing.T) {
+	r := newRig(t, rigOpts{read: blockedRead})
+	r.l.SetTarget(offset(t, r.model, r3.Vector{X: 100}), [6]float64{})
+	r.ticks(t, 49)
+	test.That(t, r.l.Status().State, test.ShouldEqual, StateRunning)
+	r.ticks(t, 5)
+	test.That(t, r.l.Status().State, test.ShouldEqual, StateStalled)
+}
+
+func TestLoopStalledWhenBlockedOnMovingTarget(t *testing.T) {
+	r := newRig(t, rigOpts{read: blockedRead})
+	for i := 0; i < 60; i++ {
+		r.l.SetVelocity([6]float64{0.05})
+		r.ticks(t, 1)
+	}
+	test.That(t, r.l.Status().State, test.ShouldEqual, StateStalled)
+}
+
+// A client streams its target every tick, as StreamMove clients do.
+func TestLoopStalledWhenBlockedWhileStreaming(t *testing.T) {
+	r := newRig(t, rigOpts{read: blockedRead})
+	tgt := offset(t, r.model, r3.Vector{X: 100})
+	for i := 0; i < 60; i++ {
+		r.l.SetTarget(tgt, [6]float64{})
+		r.ticks(t, 1)
+	}
+	test.That(t, r.l.Status().State, test.ShouldEqual, StateStalled)
+}
+
+// Re-sent pose targets without feed-forward, moving slowly: the arm keeps up with a steady lag.
+func TestLoopNotStalledTrackingStreamedPoses(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	for i := 0; i < 150; i++ {
+		r.l.SetTarget(offset(t, r.model, r3.Vector{X: 0.1 * float64(i)}), [6]float64{}) // 5 mm/s
+		r.ticks(t, 1)
+		test.That(t, r.l.Status().State, test.ShouldNotEqual, StateStalled)
+	}
+}
+
+func TestLoopNotStalledWhileTracking(t *testing.T) {
+	for _, tw := range [][6]float64{{0.05}, {0, 0, 0, 0, 0, 0.5}} { // a linear and an angular velocity
+		r := newRig(t, rigOpts{})
+		for i := 0; i < 150; i++ {
+			r.l.SetVelocity(tw)
+			r.ticks(t, 1)
+			test.That(t, r.l.Status().State, test.ShouldEqual, StateRunning)
+		}
+	}
+}
+
 func TestLoopRunStopsOnCancel(t *testing.T) {
 	r := newRig(t, rigOpts{})
 	ctx, cancel := context.WithCancel(context.Background())
