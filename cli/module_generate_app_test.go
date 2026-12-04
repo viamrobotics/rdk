@@ -53,19 +53,19 @@ func TestAppTemplateCompiles(t *testing.T) {
 	// The generated module resolves its dependencies from scratch, so every step below
 	// reaches the module proxy and checksum database. runGoWithRetry absorbs the
 	// intermittent stream resets those endpoints return.
-	goGetOut, err := runGoWithRetry(appPath, "get", "github.com/erh/vmodutils@latest")
+	goGetOut, err := runGoWithRetry(t.Context(), appPath, "get", "github.com/erh/vmodutils@latest")
 	if err != nil {
 		t.Fatalf("go get vmodutils failed: %v\n%s", err, goGetOut)
 	}
 
 	// Run go mod tidy to resolve dependencies
-	tidyOut, err := runGoWithRetry(appPath, "mod", "tidy")
+	tidyOut, err := runGoWithRetry(t.Context(), appPath, "mod", "tidy")
 	if err != nil {
 		t.Fatalf("go mod tidy failed: %v\n%s", err, tidyOut)
 	}
 
 	// Verify the generated module.go compiles against current rdk
-	buildOut, err := runGoWithRetry(appPath, "build", "./...")
+	buildOut, err := runGoWithRetry(t.Context(), appPath, "build", "./...")
 	if err != nil {
 		t.Fatalf("generated app module does not compile: %v\n%s", err, buildOut)
 	}

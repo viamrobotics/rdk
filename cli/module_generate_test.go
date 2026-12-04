@@ -230,7 +230,7 @@ func TestAddModel(t *testing.T) {
 			modgen.CreateGetResourceCodeRequest = origResource
 		}()
 
-		test.That(t, addGolangModelFile(dir, goModule), test.ShouldBeNil)
+		test.That(t, addGolangModelFile(t.Context(), dir, goModule), test.ShouldBeNil)
 
 		expectedPath := filepath.Join(dir, goModelFileName(goModule.ModelSnake))
 		b, err := os.ReadFile(expectedPath)
@@ -633,7 +633,7 @@ func TestGenerateModuleAction(t *testing.T) {
 		_, err := os.Stat(filepath.Join(modulePath, "src"))
 		test.That(t, err, test.ShouldBeNil)
 
-		err = generateStubs(cCtx, testModule, globalArgs)
+		err = generateStubs(t.Context(), cCtx, testModule, globalArgs)
 		test.That(t, err, test.ShouldBeNil)
 	})
 
@@ -676,7 +676,22 @@ func TestGenerateModuleAction(t *testing.T) {
 			return http.NewRequestWithContext(context.Background(), http.MethodGet, serverResource.URL, nil)
 		}
 
-		err = generateGolangStubs(testModule)
+		// Resolve the SDK from this checkout. Left alone, the `go mod tidy` inside
+		// generateGolangStubs pulls go.viam.com/rdk and its whole dependency graph from the
+		// module proxy, which the module cache this test binary was built from does not hold.
+		rdkRoot := filepath.Dir(dir)
+		goModPath := filepath.Join(modulePath, "go.mod")
+		goMod, err := os.ReadFile(goModPath)
+		test.That(t, err, test.ShouldBeNil)
+		goMod = append(goMod, []byte(fmt.Sprintf("\nrequire go.viam.com/rdk v0.0.0\n\nreplace go.viam.com/rdk => %s\n", rdkRoot))...)
+		test.That(t, os.WriteFile(goModPath, goMod, 0o644), test.ShouldBeNil)
+
+		// A module fetch that stalls rather than fails would otherwise run until the test
+		// binary's own timeout fires, panicking every test in the package.
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+		defer cancel()
+
+		err = generateGolangStubs(ctx, testModule)
 		test.That(t, err, test.ShouldBeNil)
 	})
 
@@ -1272,6 +1287,21 @@ func TestTransientGoFetchFailure(t *testing.T) {
 			test.That(t, transientGoFetchFailure([]byte(tc.output)), test.ShouldEqual, tc.expected)
 		})
 	}
+}
+
+func TestRunGoWithRetryStopsOnCanceledContext(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	start := time.Now()
+	_, err := runGoWithRetry(ctx, t.TempDir(), "mod", "tidy")
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldContainSubstring, "context canceled")
+	// A done context is not a transient fetch failure, so the command is not re-run;
+	// retrying would have slept at least one backoff first.
+	test.That(t, time.Since(start), test.ShouldBeLessThan, goFetchRetryDelay)
 }
 
 // windowsCommandLineLimit is CreateProcess's lpCommandLine limit, including the terminating NUL.

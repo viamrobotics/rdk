@@ -586,7 +586,7 @@ func (c *viamClient) generateModule(ctx context.Context, cmd *cli.Command, args 
 		}
 
 		logTitle(fmt.Sprintf("Generating %s stubs...", newModule.Language))
-		if err = generateStubs(cmd, *newModule, globalArgs); err != nil {
+		if err = generateStubs(ctx, cmd, *newModule, globalArgs); err != nil {
 			warningf(cmd.Root().ErrWriter, err.Error())
 			nonFatalError = true
 		}
@@ -704,7 +704,7 @@ func (c *viamClient) generateModuleAndApp(ctx context.Context, cmd *cli.Command,
 	var fatalError error
 	action := func() {
 		s.Title("Generating webapp component file...")
-		if err := addGoWebappFile(moduleDir, data); err != nil {
+		if err := addGoWebappFile(ctx, moduleDir, data); err != nil {
 			fatalError = errors.Wrap(err, "failed to generate webapp.go")
 			return
 		}
@@ -1302,13 +1302,13 @@ func renderedTemplatePath(filePath string, module modulegen.ModuleInputs) string
 }
 
 // Generate stubs for the resource.
-func generateStubs(cmd *cli.Command, module modulegen.ModuleInputs, globalArgs globalArgs) error {
+func generateStubs(ctx context.Context, cmd *cli.Command, module modulegen.ModuleInputs, globalArgs globalArgs) error {
 	debugf(cmd.Root().Writer, globalArgs.Debug, "Generating %s stubs", module.Language)
 	switch module.Language {
 	case python:
 		return generatePythonStubs(module)
 	case golang:
-		return generateGolangStubs(module)
+		return generateGolangStubs(ctx, module)
 	case cpp:
 		return generateCppStubs(module)
 	default:
@@ -1352,7 +1352,7 @@ func generateCppStubs(module modulegen.ModuleInputs) error {
 	return nil
 }
 
-func generateGolangStubs(module modulegen.ModuleInputs) error {
+func generateGolangStubs(ctx context.Context, module modulegen.ModuleInputs) error {
 	out, err := gen.RenderGoTemplates(module, false)
 	if err != nil {
 		return errors.Wrap(err, "cannot generate go stubs -- generator script encountered an error")
@@ -1370,14 +1370,14 @@ func generateGolangStubs(module modulegen.ModuleInputs) error {
 	}
 
 	// run goimports on module file out here
-	err = runGoImports(moduleFile)
+	err = runGoImports(ctx, moduleFile)
 	if err != nil {
 		return errors.Wrap(err, "cannot generate go stubs -- unable to sort imports")
 	}
 
 	// run go mod tidy
 	if module.Language == golang {
-		if out, err := runGoWithRetry(module.ModuleName, "mod", "tidy"); err != nil {
+		if out, err := runGoWithRetry(ctx, module.ModuleName, "mod", "tidy"); err != nil {
 			return fmt.Errorf("failed to run go mod tidy: %w\n%s", err, out)
 		}
 	}
@@ -1422,24 +1422,37 @@ func transientGoFetchFailure(output []byte) bool {
 
 // runGoWithRetry runs a `go` subcommand in dir, retrying transient module-proxy and
 // checksum-database failures. It returns the combined output of the final attempt so
-// callers can surface the toolchain's own diagnostics.
-func runGoWithRetry(dir string, args ...string) ([]byte, error) {
+// callers can surface the toolchain's own diagnostics. A proxy that stalls instead of
+// failing never returns any output to match, so ctx bounds the wait: it kills the
+// subcommand and ends the retry loop.
+func runGoWithRetry(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	var out []byte
 	var err error
 	for attempt := 1; ; attempt++ {
-		//nolint: gosec,noctx
-		cmd := exec.Command(golang, args...)
+		//nolint: gosec
+		cmd := exec.CommandContext(ctx, golang, args...)
 		cmd.Dir = dir
 		out, err = cmd.CombinedOutput()
-		if err == nil || attempt == goFetchAttempts || !transientGoFetchFailure(out) {
+		if err == nil {
+			return out, nil
+		}
+		// The context killed the subcommand, so the output says nothing about the module
+		// being fetched and another attempt would be killed just as fast.
+		if ctx.Err() != nil {
+			return out, fmt.Errorf("`go %s` did not finish: %w", strings.Join(args, " "), ctx.Err())
+		}
+		if attempt == goFetchAttempts || !transientGoFetchFailure(out) {
 			return out, err
 		}
-		time.Sleep(time.Duration(attempt) * goFetchRetryDelay)
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Duration(attempt) * goFetchRetryDelay):
+		}
 	}
 }
 
 // run goimports to remove unused imports and add necessary imports.
-func runGoImports(moduleFile *os.File) error {
+func runGoImports(ctx context.Context, moduleFile *os.File) error {
 	// check if the gopath is set
 	goPath, err := checkGoPath()
 	if err != nil {
@@ -1454,14 +1467,14 @@ func runGoImports(moduleFile *os.File) error {
 	goImportsPath := filepath.Join(goPath, "bin", goImportsName)
 	if _, err := os.Stat(goImportsPath); os.IsNotExist(err) {
 		// installing goimports
-		if out, err := runGoWithRetry("", "install", "golang.org/x/tools/cmd/goimports@latest"); err != nil {
+		if out, err := runGoWithRetry(ctx, "", "install", "golang.org/x/tools/cmd/goimports@latest"); err != nil {
 			return fmt.Errorf("failed to install goimports: %w\n%s", err, out)
 		}
 	}
 
 	// goimports is installed. Run goimport on the module file
-	//nolint: gosec,noctx
-	formatCmd := exec.Command(goImportsPath, "-w", moduleFile.Name())
+	//nolint: gosec
+	formatCmd := exec.CommandContext(ctx, goImportsPath, "-w", moduleFile.Name())
 	_, err = formatCmd.Output()
 	if err != nil {
 		return fmt.Errorf("failed to run goimports: %w", err)
@@ -1919,7 +1932,7 @@ func goModelFileName(modelSnake string) string {
 
 // addGolangModelFile generates a Go source file with method stubs for the new model.
 // It writes to the file goModelFileName picks, in dir (the module root).
-func addGolangModelFile(dir string, module modulegen.ModuleInputs) error {
+func addGolangModelFile(ctx context.Context, dir string, module modulegen.ModuleInputs) error {
 	out, err := gen.RenderGoTemplates(module, true)
 	if err != nil {
 		return errors.Wrap(err, "generator script encountered an error")
@@ -1935,7 +1948,7 @@ func addGolangModelFile(dir string, module modulegen.ModuleInputs) error {
 	if _, err = modelFile.Write(out); err != nil {
 		return errors.Wrap(err, "unable to write model file")
 	}
-	if err = runGoImports(modelFile); err != nil {
+	if err = runGoImports(ctx, modelFile); err != nil {
 		return errors.Wrap(err, "unable to sort imports")
 	}
 	return nil
@@ -2342,7 +2355,7 @@ func AddModelAction(ctx context.Context, cmd *cli.Command, args addModelArgs) er
 		s.Title(fmt.Sprintf("Generating %s model stubs...", newModel.Language))
 		switch newModel.Language {
 		case golang:
-			if err := addGolangModelFile(".", *newModel); err != nil {
+			if err := addGolangModelFile(ctx, ".", *newModel); err != nil {
 				fatalError = errors.Wrap(err, "failed to generate Go model file")
 				return
 			}
@@ -2351,7 +2364,7 @@ func AddModelAction(ctx context.Context, cmd *cli.Command, args addModelArgs) er
 				return
 			}
 			// A model of another subtype can import packages the module did not depend on yet.
-			if out, err := runGoWithRetry(".", "mod", "tidy"); err != nil {
+			if out, err := runGoWithRetry(ctx, ".", "mod", "tidy"); err != nil {
 				fatalError = fmt.Errorf("failed to run go mod tidy: %w\n%s", err, out)
 				return
 			}
@@ -2403,7 +2416,7 @@ func AddModelAction(ctx context.Context, cmd *cli.Command, args addModelArgs) er
 
 // addGoWebappFile renders the app module.go template into webapp.go in dir.
 // It uses appTemplateData (ModuleLowercase, Namespace, ModuleName) to fill the template.
-func addGoWebappFile(dir string, data appTemplateData) error {
+func addGoWebappFile(ctx context.Context, dir string, data appTemplateData) error {
 	const tmplName = "tmpl-module.go"
 	appPath := path.Join(templatesPath, "app")
 	tFile, err := templates.Open(path.Join(appPath, tmplName))
@@ -2430,7 +2443,7 @@ func addGoWebappFile(dir string, data appTemplateData) error {
 	if err := tmpl.Execute(destFile, data); err != nil {
 		return errors.Wrap(err, "error rendering webapp template")
 	}
-	if err := runGoImports(destFile); err != nil {
+	if err := runGoImports(ctx, destFile); err != nil {
 		return errors.Wrap(err, "unable to sort imports")
 	}
 	return nil
@@ -2614,7 +2627,7 @@ func addAppToManifest(manifestPath string, app *appInputs, data appTemplateData)
 
 // AddAppAction adds a web application to an existing Go module created by `viam module generate`.
 // Run this command from within the module directory.
-func AddAppAction(_ context.Context, cmd *cli.Command, args addAppArgs) error {
+func AddAppAction(ctx context.Context, cmd *cli.Command, args addAppArgs) error {
 	// Read module-level info (language, namespace, name) from .viam-gen-info.
 	genInfo, err := readViamGenInfo(".")
 	if err != nil {
@@ -2674,7 +2687,7 @@ func AddAppAction(_ context.Context, cmd *cli.Command, args addAppArgs) error {
 	var fatalError error
 	action := func() {
 		s.Title("Generating webapp component file...")
-		if err := addGoWebappFile(".", data); err != nil {
+		if err := addGoWebappFile(ctx, ".", data); err != nil {
 			fatalError = errors.Wrap(err, "failed to generate webapp.go")
 			return
 		}
