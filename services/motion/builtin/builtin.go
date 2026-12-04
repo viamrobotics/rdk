@@ -98,12 +98,10 @@ type Config struct {
 	// example { "arm" : { "3" : { "min" : 0, "max" : 2 } } }
 	InputRangeOverride map[string]map[string]referenceframe.Limit `json:"input_range_override"`
 
-	// WorldStateStores names world state store services. Every Move plans around the transforms
-	// they hold, in addition to any world state the request carries. A transform whose metadata
-	// sets `visual_only` to true is not planned around.
-	//
-	// Where two stores name a frame the same, the store listed first here defines it.
-	WorldStateStores []string `json:"world_state_stores"`
+	// WorldStateStore names a world state store service. Every Move plans around the transforms it
+	// holds, in addition to any world state the request carries. A transform whose metadata sets
+	// `visual_only` to true is not planned around.
+	WorldStateStore string `json:"world_state_store"`
 
 	// TeleopInterpolateOverride controls the arm's built-in interpolation for teleop moves.
 	// When false (the default) each batch of joint targets is sent with interpolate=false and
@@ -240,20 +238,14 @@ func (c *Config) Validate(path string) ([]string, []string, error) {
 		return nil, nil, fmt.Errorf("max_cable_twist_degs must be positive (0 selects the default), got %v", c.MaxCableTwistDegs)
 	}
 
-	// The stores are optional dependencies, so the motion service starts without a store that is
-	// not there and is reconfigured when it appears. Until then it refuses moves, and says which
+	// The store is an optional dependency, so the motion service starts without a store that is
+	// not there and is reconfigured when it appears. Until then it refuses moves, and says the
 	// store is missing, where as a required dependency the whole service would be unavailable.
-	var stores []string
-	for idx, name := range c.WorldStateStores {
-		if name == "" {
-			return nil, nil, fmt.Errorf("world_state_stores[%d] is empty", idx)
-		}
-		if slices.Contains(c.WorldStateStores[:idx], name) {
-			return nil, nil, fmt.Errorf("world_state_stores names %q more than once", name)
-		}
-		stores = append(stores, worldstatestore.Named(name).String())
+	var optional []string
+	if c.WorldStateStore != "" {
+		optional = append(optional, worldstatestore.Named(c.WorldStateStore).String())
 	}
-	return []string{framesystem.InternalServiceName.String()}, stores, nil
+	return []string{framesystem.InternalServiceName.String()}, optional, nil
 }
 
 type builtIn struct {
@@ -264,13 +256,11 @@ type builtIn struct {
 	movementSensors map[string]movementsensor.MovementSensor
 	slamServices    map[string]slam.Service
 	visionServices  map[string]vision.Service
-	// worldStateStores are the configured world state stores that are available, in the order the
-	// config lists them. missingWorldStateStores names the ones that are not. A move is refused
-	// while any is missing.
-	worldStateStores        []worldstatestore.Service
-	missingWorldStateStores []string
-	components              map[string]resource.Resource
-	logger                  logging.Logger
+	// worldStateStore is the configured world state store. It is nil if none is configured, and
+	// also while the configured one is not available, during which moves are refused.
+	worldStateStore worldstatestore.Service
+	components      map[string]resource.Resource
+	logger          logging.Logger
 
 	// Teleop pipeline. Protected by teleopMu (separate from mu to simplify lock ordering).
 	teleopMu       sync.RWMutex
@@ -327,7 +317,7 @@ func (ms *builtIn) BuiltInReconfigure(
 	slamServices := make(map[string]slam.Service)
 	visionServices := make(map[string]vision.Service)
 	components := make(map[string]resource.Resource)
-	worldStateStoresByName := make(map[string]worldstatestore.Service)
+	var worldStateStore worldstatestore.Service
 	for name, dep := range deps {
 		switch sub := dep.(type) {
 		case framesystem.Service:
@@ -339,7 +329,9 @@ func (ms *builtIn) BuiltInReconfigure(
 		case vision.Service:
 			visionServices[name.Name] = sub
 		case worldstatestore.Service:
-			worldStateStoresByName[name.Name] = sub
+			if name.Name == config.WorldStateStore {
+				worldStateStore = sub
+			}
 		default:
 			components[name.Name] = dep
 		}
@@ -349,25 +341,14 @@ func (ms *builtIn) BuiltInReconfigure(
 	ms.visionServices = visionServices
 	ms.components = components
 
-	worldStateStores := make([]worldstatestore.Service, 0, len(config.WorldStateStores))
-	var available, missing []string
-	for _, name := range config.WorldStateStores {
-		store, ok := worldStateStoresByName[name]
-		if !ok {
-			missing = append(missing, name)
-			continue
-		}
-		available = append(available, name)
-		worldStateStores = append(worldStateStores, store)
-	}
-	ms.worldStateStores = worldStateStores
-	ms.missingWorldStateStores = missing
-	if len(available) > 0 {
-		ms.logger.CInfow(ctx, "Moves will plan around the world state stores", "stores", available)
-	}
-	if len(missing) > 0 {
-		ms.logger.CWarnw(ctx, "Some configured world state stores are not available. Moves will be refused until they are.",
-			"missing", missing)
+	ms.worldStateStore = worldStateStore
+	switch {
+	case config.WorldStateStore == "":
+	case worldStateStore == nil:
+		ms.logger.CWarnw(ctx, "The configured world state store is not available. Moves will be refused until it is.",
+			"store", config.WorldStateStore)
+	default:
+		ms.logger.CInfow(ctx, "Moves will plan around the world state store", "store", config.WorldStateStore)
 	}
 
 	return nil

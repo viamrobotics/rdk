@@ -98,11 +98,11 @@ func newNamedStore(t *testing.T, name string, transforms ...*commonpb.Transform)
 	return store
 }
 
-// newMotionWithStores returns a motion service that only has what reading stores needs: the
-// stores, in the order given.
-func newMotionWithStores(t *testing.T, stores ...worldstatestore.Service) *builtIn {
+// newMotionWithStore returns a motion service that only has what reading a store needs: the store,
+// which may be nil for a motion service that has none configured.
+func newMotionWithStore(t *testing.T, store worldstatestore.Service) *builtIn {
 	t.Helper()
-	return &builtIn{logger: logging.NewTestLogger(t), conf: &Config{}, worldStateStores: stores}
+	return &builtIn{logger: logging.NewTestLogger(t), conf: &Config{}, worldStateStore: store}
 }
 
 // newFrameSystem returns a frame system with the given frames, each a child of the world frame.
@@ -119,9 +119,9 @@ func newFrameSystem(t *testing.T, frames ...string) *referenceframe.FrameSystem 
 	return ret
 }
 
-// storeWorld is what the stores added to a move's world.
+// storeWorld is what the store added to a move's world.
 type storeWorld struct {
-	// frames maps each frame the stores added to its parent.
+	// frames maps each frame the store added to its parent.
 	frames map[string]string
 	// obstacles maps each obstacle's label to the frame it is in.
 	obstacles map[string]string
@@ -131,7 +131,7 @@ type storeWorld struct {
 	worldState *referenceframe.WorldState
 }
 
-// refusal returns the error with which the motion service refuses a move, given its stores and a
+// refusal returns the error with which the motion service refuses a move, given its store and a
 // frame system that has the given frames. It fails the test if the move would not be refused.
 func refusal(t *testing.T, ms *builtIn, frames ...string) string {
 	t.Helper()
@@ -141,14 +141,14 @@ func refusal(t *testing.T, ms *builtIn, frames ...string) string {
 	return err.Error()
 }
 
-// applyStores runs the motion service's stores against a frame system that has the given frames,
+// applyStore runs the motion service's store against a frame system that has the given frames,
 // with no world state from the request. It fails the test if the move would be refused.
-func applyStores(t *testing.T, ms *builtIn, frames ...string) storeWorld {
+func applyStore(t *testing.T, ms *builtIn, frames ...string) storeWorld {
 	t.Helper()
-	return applyStoresTo(t, ms, nil, newFrameSystem(t, frames...))
+	return applyStoreTo(t, ms, nil, newFrameSystem(t, frames...))
 }
 
-func applyStoresTo(
+func applyStoreTo(
 	t *testing.T, ms *builtIn, request *referenceframe.WorldState, frameSys *referenceframe.FrameSystem,
 ) storeWorld {
 	t.Helper()
@@ -165,7 +165,7 @@ func applyStoresTo(
 		if slices.Contains(before, name) || strings.HasSuffix(name, originSuffix) {
 			continue
 		}
-		// Each frame the stores add sits on an origin frame that holds its pose.
+		// Each frame the store adds sits on an origin frame that holds its pose.
 		origin, err := frameSys.Parent(frameSys.Frame(name))
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, origin.Name(), test.ShouldEqual, name+originSuffix)
@@ -184,7 +184,7 @@ func applyStoresTo(
 		}
 	}
 
-	// Whatever the stores added, the planner has to be able to place every obstacle.
+	// Whatever the store added, the planner has to be able to place every obstacle.
 	_, err = ret.worldState.ObstaclesInWorldFrame(frameSys, referenceframe.NewZeroInputs(frameSys))
 	test.That(t, err, test.ShouldBeNil)
 	return ret
@@ -205,7 +205,7 @@ func TestStoreWorld(t *testing.T) {
 		storeTransform("box-on-marker", "marker", r3.Vector{X: 1}, 10),
 		storeTransform("box-on-box", "box-on-marker", r3.Vector{Z: 10}, 10),
 	)
-	world := applyStores(t, newMotionWithStores(t, store), "gripper")
+	world := applyStore(t, newMotionWithStore(t, store), "gripper")
 
 	test.That(t, world.obstacles, test.ShouldResemble, map[string]string{
 		"box-in-world":          referenceframe.World,
@@ -235,14 +235,14 @@ func TestStoreWorld(t *testing.T) {
 }
 
 // TestStoreWorldRefuses asserts that a move is refused when it could not be planned around
-// everything the stores hold, and that the refusal says which store and why.
+// everything the store holds, and that the refusal says which store and why.
 func TestStoreWorldRefuses(t *testing.T) {
 	t.Run("obstacle whose parent frame does not exist", func(t *testing.T) {
 		store := newStore(t,
 			storeTransform("known", "gripper", r3.Vector{}, 10),
 			storeTransform("orphan", "nonexistent", r3.Vector{}, 10),
 		)
-		err := refusal(t, newMotionWithStores(t, store), "gripper")
+		err := refusal(t, newMotionWithStore(t, store), "gripper")
 		test.That(t, err, test.ShouldContainSubstring, `obstacle "orphan" of world state store "store"`)
 		test.That(t, err, test.ShouldContainSubstring, `parent frame "nonexistent" does not exist`)
 	})
@@ -252,7 +252,7 @@ func TestStoreWorldRefuses(t *testing.T) {
 			storeTransform("orphan-frame", "nonexistent", r3.Vector{}, 0),
 			storeTransform("on-orphan-frame", "orphan-frame", r3.Vector{}, 10),
 		)
-		err := refusal(t, newMotionWithStores(t, store))
+		err := refusal(t, newMotionWithStore(t, store))
 		test.That(t, err, test.ShouldContainSubstring, `obstacle "on-orphan-frame"`)
 	})
 
@@ -261,8 +261,7 @@ func TestStoreWorldRefuses(t *testing.T) {
 		broken.ListUUIDsFunc = func(ctx context.Context, extra map[string]any) ([][]byte, error) {
 			return nil, errors.New("boom")
 		}
-		working := newStore(t, storeTransform("box", referenceframe.World, r3.Vector{}, 10))
-		err := refusal(t, newMotionWithStores(t, working, broken))
+		err := refusal(t, newMotionWithStore(t, broken))
 		test.That(t, err, test.ShouldContainSubstring, `world state store "broken", which could not be read`)
 		test.That(t, err, test.ShouldContainSubstring, "boom")
 	})
@@ -279,7 +278,7 @@ func TestStoreWorldRefuses(t *testing.T) {
 			}
 			return answer[string(uuid)], nil
 		}
-		err := refusal(t, newMotionWithStores(t, flaky))
+		err := refusal(t, newMotionWithStore(t, flaky))
 		test.That(t, err, test.ShouldContainSubstring, `world state store "flaky"`)
 		test.That(t, err, test.ShouldContainSubstring, `getting transform "gone", after 1 of 3: not found`)
 
@@ -288,7 +287,7 @@ func TestStoreWorldRefuses(t *testing.T) {
 		flaky.GetTransformFunc = func(ctx context.Context, uuid []byte, extra map[string]any) (*commonpb.Transform, error) {
 			return answer[string(uuid)], nil
 		}
-		err = refusal(t, newMotionWithStores(t, flaky))
+		err = refusal(t, newMotionWithStore(t, flaky))
 		test.That(t, err, test.ShouldContainSubstring, `getting transform "nothing": the store listed it but returned nothing`)
 	})
 
@@ -299,15 +298,15 @@ func TestStoreWorldRefuses(t *testing.T) {
 			WorldStateStoreService: inject.NewWorldStateStoreService("snapshot"),
 			transforms:             []*commonpb.Transform{malformed},
 		}
-		err := refusal(t, newMotionWithStores(t, store))
+		err := refusal(t, newMotionWithStore(t, store))
 		test.That(t, err, test.ShouldContainSubstring, `transform "malformed" is malformed`)
 	})
 
 	t.Run("configured store that is not available", func(t *testing.T) {
-		ms := newMotionWithStores(t, newStore(t))
-		ms.missingWorldStateStores = []string{"detections", "scene"}
+		ms := newMotionWithStore(t, nil)
+		ms.conf.WorldStateStore = "detections"
 		err := refusal(t, ms)
-		test.That(t, err, test.ShouldContainSubstring, "configured but not available: detections, scene")
+		test.That(t, err, test.ShouldContainSubstring, `world state store "detections", which is configured but not available`)
 	})
 }
 
@@ -318,7 +317,7 @@ func TestStoreWorldSkips(t *testing.T) {
 			storeTransform("known", "gripper", r3.Vector{}, 10),
 			storeTransform("orphan-frame", "nonexistent", r3.Vector{}, 0),
 		)
-		world := applyStores(t, newMotionWithStores(t, store), "gripper")
+		world := applyStore(t, newMotionWithStore(t, store), "gripper")
 		test.That(t, world.obstacles, test.ShouldResemble, map[string]string{"known": "gripper"})
 		test.That(t, world.frames, test.ShouldBeEmpty)
 	})
@@ -326,19 +325,20 @@ func TestStoreWorldSkips(t *testing.T) {
 	t.Run("name the frame system already has", func(t *testing.T) {
 		// Each of these would need a frame, and each name is taken: by the robot, by the origin
 		// frame the frame system made for the robot's, and by a transform earlier in the store.
+		// The store is read in the order of its uuids, so the first "marker" is the earlier one.
+		secondMarker := storeTransform("marker", referenceframe.World, r3.Vector{X: 9}, 10)
+		secondMarker.Uuid = []byte("marker-2")
 		store := newStore(t,
 			storeTransform("gripper", referenceframe.World, r3.Vector{X: 5}, 10),
 			storeTransform("on-gripper", "gripper", r3.Vector{}, 10),
 			storeTransform("gripper_origin", referenceframe.World, r3.Vector{}, 0),
-			// The origin frame of the "marker" below already has this name.
+			// The origin frame of the first "marker" already has this name.
 			storeTransform("marker_origin", referenceframe.World, r3.Vector{}, 0),
 			storeTransform("marker", referenceframe.World, r3.Vector{X: 1}, 0),
-		)
-		clashing := newNamedStore(t, "clashing",
-			storeTransform("marker", referenceframe.World, r3.Vector{X: 9}, 10),
+			secondMarker,
 			storeTransform("on-marker", "marker", r3.Vector{}, 10),
 		)
-		world := applyStores(t, newMotionWithStores(t, store, clashing), "gripper")
+		world := applyStore(t, newMotionWithStore(t, store), "gripper")
 
 		// Only the first definition of "marker" became a frame.
 		test.That(t, world.frames, test.ShouldResemble, map[string]string{"marker": referenceframe.World})
@@ -376,7 +376,7 @@ func TestStoreWorldVisualOnly(t *testing.T) {
 		withMetadata(t, storeTransform("other-metadata", referenceframe.World, r3.Vector{}, 10),
 			map[string]interface{}{"color": "red"}),
 	)
-	world := applyStores(t, newMotionWithStores(t, store))
+	world := applyStore(t, newMotionWithStore(t, store))
 
 	test.That(t, world.obstacles, test.ShouldResemble, map[string]string{
 		"box-on-visual":        "visual-parent",
@@ -386,51 +386,6 @@ func TestStoreWorldVisualOnly(t *testing.T) {
 		"other-metadata":       referenceframe.World,
 	})
 	test.That(t, world.frames, test.ShouldResemble, map[string]string{"visual-parent": referenceframe.World})
-}
-
-// TestStoreWorldAcrossStores asserts that which store a transform is in does not limit what can
-// be parented to it, and that the order of the stores alone decides whose definition of a frame
-// name stands.
-func TestStoreWorldAcrossStores(t *testing.T) {
-	// Each store's transforms are parented to ones that only the other store has.
-	first := newNamedStore(t, "first",
-		storeTransform("first-box", "second-frame", r3.Vector{}, 10),
-		storeTransform("first-frame", referenceframe.World, r3.Vector{X: 1}, 0),
-		storeTransform("first-on-second", "second-frame", r3.Vector{X: 3}, 0),
-	)
-	second := newNamedStore(t, "second",
-		storeTransform("second-frame", "first-frame", r3.Vector{X: 2}, 0),
-	)
-	world := applyStores(t, newMotionWithStores(t, first, second))
-	test.That(t, world.frames, test.ShouldResemble, map[string]string{
-		"first-frame":     referenceframe.World,
-		"first-on-second": "second-frame",
-		"second-frame":    "first-frame",
-	})
-	test.That(t, world.obstacles, test.ShouldResemble, map[string]string{"first-box": "second-frame"})
-
-	// Both stores define "contested". The first store's definition stands even though its parent
-	// only exists once the second store's frames do.
-	first = newNamedStore(t, "first",
-		storeTransform("contested", "from-second", r3.Vector{X: 10}, 0),
-	)
-	second = newNamedStore(t, "second",
-		storeTransform("from-second", referenceframe.World, r3.Vector{}, 0),
-		storeTransform("contested", referenceframe.World, r3.Vector{X: 999}, 0),
-	)
-	contestedAt := func(stores ...worldstatestore.Service) r3.Vector {
-		world := applyStores(t, newMotionWithStores(t, stores...))
-		pose, err := world.frameSys.Frame("contested" + originSuffix).Transform(nil)
-		test.That(t, err, test.ShouldBeNil)
-		return pose.Point()
-	}
-	test.That(t, contestedAt(first, second), test.ShouldResemble, r3.Vector{X: 10})
-	// Read the other way round, the other store's definition stands.
-	test.That(t, contestedAt(second, first), test.ShouldResemble, r3.Vector{X: 999})
-
-	// A frame the frame system already has stands over both.
-	world = applyStores(t, newMotionWithStores(t, first, second), "contested")
-	test.That(t, world.frames, test.ShouldResemble, map[string]string{"from-second": referenceframe.World})
 }
 
 // snapshotStore is a world state store that can hand over its transforms in one call, as the
@@ -473,7 +428,7 @@ func TestStoreWorldReadDirectly(t *testing.T) {
 		t.Error("a transform was fetched, though the store offers a snapshot")
 		return nil, nil
 	}
-	world := applyStores(t, newMotionWithStores(t, store))
+	world := applyStore(t, newMotionWithStore(t, store))
 	test.That(t, world.obstacles, test.ShouldResemble, map[string]string{
 		"box": referenceframe.World, "centered": referenceframe.World,
 	})
@@ -503,7 +458,7 @@ func TestStoreWorldAndRequest(t *testing.T) {
 		storeTransform("shared-label", "from-request", r3.Vector{X: 7}, 10),
 		storeTransform("from-request", referenceframe.World, r3.Vector{X: 999}, 0),
 	)
-	world := applyStoresTo(t, newMotionWithStores(t, store), request, requestFrameSystem())
+	world := applyStoreTo(t, newMotionWithStore(t, store), request, requestFrameSystem())
 
 	// The request's obstacle and transform are there, and its transform is the one that stands.
 	test.That(t, world.worldState.ObstacleNames(), test.ShouldResemble, map[string]bool{
@@ -520,16 +475,16 @@ func TestStoreWorldAndRequest(t *testing.T) {
 
 	// With no obstacles to add, the request's world state is handed back as it came.
 	for _, ms := range []*builtIn{
-		newMotionWithStores(t),
-		newMotionWithStores(t, newNamedStore(t, "empty")),
-		newMotionWithStores(t, newNamedStore(t, "frames-only", storeTransform("marker", referenceframe.World, r3.Vector{}, 0))),
+		newMotionWithStore(t, nil),
+		newMotionWithStore(t, newNamedStore(t, "empty")),
+		newMotionWithStore(t, newNamedStore(t, "frames-only", storeTransform("marker", referenceframe.World, r3.Vector{}, 0))),
 	} {
-		test.That(t, applyStoresTo(t, ms, request, requestFrameSystem()).worldState, test.ShouldEqual, request)
+		test.That(t, applyStoreTo(t, ms, request, requestFrameSystem()).worldState, test.ShouldEqual, request)
 	}
 }
 
-// TestWorldStateStoreConfig asserts that naming stores makes them optional dependencies, and that
-// the motion service uses the ones that are there, in the order the config names them.
+// TestWorldStateStoreConfig asserts that naming a store makes it an optional dependency, and that
+// the motion service uses the one that is named, when it is there.
 func TestWorldStateStoreConfig(t *testing.T) {
 	ctx := context.Background()
 
@@ -539,64 +494,45 @@ func TestWorldStateStoreConfig(t *testing.T) {
 	test.That(t, required, test.ShouldResemble, []string{framesystem.InternalServiceName.String()})
 	test.That(t, optional, test.ShouldBeEmpty)
 
-	// Named stores are optional, so the motion service does not need them to start.
-	conf := &Config{WorldStateStores: []string{"second", "first"}}
+	// A named store is optional, so the motion service does not need it to start.
+	conf := &Config{WorldStateStore: "store"}
 	required, optional, err = conf.Validate("")
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, required, test.ShouldResemble, []string{framesystem.InternalServiceName.String()})
-	test.That(t, optional, test.ShouldResemble, []string{
-		worldstatestore.Named("second").String(),
-		worldstatestore.Named("first").String(),
-	})
+	test.That(t, optional, test.ShouldResemble, []string{worldstatestore.Named("store").String()})
 
-	// A name that is empty or repeated is rejected.
-	_, _, err = (&Config{WorldStateStores: []string{"store", ""}}).Validate("")
-	test.That(t, err, test.ShouldNotBeNil)
-	test.That(t, err.Error(), test.ShouldContainSubstring, "world_state_stores[1] is empty")
-	_, _, err = (&Config{WorldStateStores: []string{"store", "store"}}).Validate("")
-	test.That(t, err, test.ShouldNotBeNil)
-	test.That(t, err.Error(), test.ShouldContainSubstring, `names "store" more than once`)
-
-	// The stores that are named are the ones used, in the config's order, whatever else is among
-	// the dependencies.
-	first, second := newNamedStore(t, "first"), newNamedStore(t, "second")
+	// The store that is named is the one used, whatever else is among the dependencies.
+	store := newStore(t)
 	other := inject.NewWorldStateStoreService("other")
 	resourceConf := resource.Config{Name: "builtin", API: motion.API, ConvertedAttributes: conf}
 	ms := &builtIn{logger: logging.NewTestLogger(t)}
 	err = ms.BuiltInReconfigure(ctx, resource.Dependencies{
-		worldstatestore.Named("first"):  first,
-		worldstatestore.Named("other"):  other,
-		worldstatestore.Named("second"): second,
+		worldstatestore.Named("other"): other,
+		worldstatestore.Named("store"): store,
 	}, resourceConf)
 	test.That(t, err, test.ShouldBeNil)
-	test.That(t, ms.worldStateStores, test.ShouldHaveLength, 2)
-	test.That(t, ms.worldStateStores[0], test.ShouldEqual, second)
-	test.That(t, ms.worldStateStores[1], test.ShouldEqual, first)
+	test.That(t, ms.worldStateStore, test.ShouldEqual, store)
 
-	// A named store that is missing does not stop the motion service being configured. It is
-	// remembered as missing, and moves are refused while it is.
-	err = ms.BuiltInReconfigure(ctx, resource.Dependencies{worldstatestore.Named("first"): first}, resourceConf)
+	// A named store that is missing does not stop the motion service being configured, and moves
+	// are refused while it is missing. Another store among the dependencies does not stand in.
+	err = ms.BuiltInReconfigure(ctx, resource.Dependencies{worldstatestore.Named("other"): other}, resourceConf)
 	test.That(t, err, test.ShouldBeNil)
-	test.That(t, ms.worldStateStores, test.ShouldHaveLength, 1)
-	test.That(t, ms.worldStateStores[0], test.ShouldEqual, first)
-	test.That(t, ms.missingWorldStateStores, test.ShouldResemble, []string{"second"})
-	test.That(t, refusal(t, ms), test.ShouldContainSubstring, "configured but not available: second")
+	test.That(t, ms.worldStateStore, test.ShouldBeNil)
+	test.That(t, refusal(t, ms), test.ShouldContainSubstring, `world state store "store", which is configured but not available`)
 
 	// When it appears, the motion service is reconfigured and uses it again.
-	err = ms.BuiltInReconfigure(ctx, resource.Dependencies{
-		worldstatestore.Named("first"):  first,
-		worldstatestore.Named("second"): second,
-	}, resourceConf)
+	err = ms.BuiltInReconfigure(ctx, resource.Dependencies{worldstatestore.Named("store"): store}, resourceConf)
 	test.That(t, err, test.ShouldBeNil)
-	test.That(t, ms.worldStateStores, test.ShouldHaveLength, 2)
-	test.That(t, ms.missingWorldStateStores, test.ShouldBeEmpty)
+	test.That(t, ms.worldStateStore, test.ShouldEqual, store)
 	_, err = ms.withStoreWorldState(ctx, nil, newFrameSystem(t))
 	test.That(t, err, test.ShouldBeNil)
 
-	// Reconfiguring without stores named stops using them.
+	// Reconfiguring without a store named stops using it, and moves are planned without one.
 	resourceConf.ConvertedAttributes = &Config{}
 	test.That(t, ms.BuiltInReconfigure(ctx, nil, resourceConf), test.ShouldBeNil)
-	test.That(t, ms.worldStateStores, test.ShouldBeEmpty)
+	test.That(t, ms.worldStateStore, test.ShouldBeNil)
+	_, err = ms.withStoreWorldState(ctx, nil, newFrameSystem(t))
+	test.That(t, err, test.ShouldBeNil)
 }
 
 // TestStoreWorldSlowStore asserts that a store which stops answering refuses the move promptly,
@@ -622,7 +558,7 @@ func TestStoreWorldSlowStore(t *testing.T) {
 	}
 
 	start := time.Now()
-	err := refusal(t, newMotionWithStores(t, slow))
+	err := refusal(t, newMotionWithStore(t, slow))
 	test.That(t, time.Since(start), test.ShouldBeLessThan, 5*time.Second)
 	test.That(t, err, test.ShouldContainSubstring, `world state store "slow", which could not be read`)
 	test.That(t, err, test.ShouldContainSubstring, `getting transform "stuck", after 1 of 3: context deadline exceeded`)
@@ -636,7 +572,7 @@ func planRequestWithStore(t *testing.T, req motion.MoveReq, transforms ...*commo
 
 	ms, teardown := setupMotionServiceFromConfig(t, "../data/moving_arm.json")
 	defer teardown()
-	ms.(*builtIn).worldStateStores = []worldstatestore.Service{newStore(t, transforms...)}
+	ms.(*builtIn).worldStateStore = newStore(t, transforms...)
 	_, _, err := ms.(*builtIn).plan(context.Background(), req, logging.NewTestLogger(t))
 	return err
 }
@@ -766,7 +702,7 @@ func TestMoveWithConfiguredWorldStateStore(t *testing.T) {
 			"name":       "builtin",
 			"api":        motion.API.String(),
 			"model":      "rdk:builtin:builtin",
-			"attributes": map[string]interface{}{"world_state_stores": []interface{}{"world-state"}},
+			"attributes": map[string]interface{}{"world_state_store": "world-state"},
 		},
 	}
 	raw, err = json.Marshal(cfg)
@@ -776,8 +712,7 @@ func TestMoveWithConfiguredWorldStateStore(t *testing.T) {
 
 	ms, teardown := setupMotionServiceFromConfig(t, cfgPath)
 	defer teardown()
-	test.That(t, ms.(*builtIn).worldStateStores, test.ShouldHaveLength, 1)
-	store := ms.(*builtIn).worldStateStores[0]
+	store := ms.(*builtIn).worldStateStore
 	test.That(t, store, test.ShouldNotBeNil)
 	test.That(t, store.Name(), test.ShouldResemble, worldstatestore.Named("world-state"))
 
@@ -833,14 +768,12 @@ func TestMoveWithMissingWorldStateStore(t *testing.T) {
 		test.That(t, err, test.ShouldBeNil)
 		return ret
 	}
-	storeService := func(name string) interface{} {
-		return map[string]interface{}{"name": name, "api": worldstatestore.API.String(), "model": "rdk:builtin:builtin"}
-	}
+	storeService := map[string]interface{}{"name": "world-state", "api": worldstatestore.API.String(), "model": "rdk:builtin:builtin"}
 	motionService := map[string]interface{}{
 		"name":       "builtin",
 		"api":        motion.API.String(),
 		"model":      "rdk:builtin:builtin",
-		"attributes": map[string]interface{}{"world_state_stores": []interface{}{"late", "world-state"}},
+		"attributes": map[string]interface{}{"world_state_store": "world-state"},
 	}
 	moveReq := motion.MoveReq{
 		ComponentName: "pieceArm",
@@ -855,23 +788,23 @@ func TestMoveWithMissingWorldStateStore(t *testing.T) {
 		return err
 	}
 
-	// The motion service names two stores and only one exists. It starts, and refuses the move
-	// with an error that names the missing store.
-	myRobot, err := robotimpl.New(ctx, writeConfig(storeService("world-state"), motionService), nil, logger)
+	// The motion service names a store that does not exist. It starts, and refuses the move with
+	// an error that names the missing store.
+	myRobot, err := robotimpl.New(ctx, writeConfig(motionService), nil, logger)
 	test.That(t, err, test.ShouldBeNil)
 	defer func() { test.That(t, myRobot.Close(ctx), test.ShouldBeNil) }()
 	err = plan(myRobot)
 	test.That(t, err, test.ShouldNotBeNil)
-	test.That(t, err.Error(), test.ShouldContainSubstring, "configured but not available: late")
+	test.That(t, err.Error(), test.ShouldContainSubstring, `world state store "world-state", which is configured but not available`)
 
 	// The store is added to the machine. The motion service picks it up and plans again.
-	myRobot.Reconfigure(ctx, writeConfig(storeService("world-state"), storeService("late"), motionService))
+	myRobot.Reconfigure(ctx, writeConfig(storeService, motionService))
 	test.That(t, plan(myRobot), test.ShouldBeNil)
 
-	// What the late store holds is planned around: a slab in it blocks the same move.
-	late, err := worldstatestore.FromProvider(myRobot, "late")
+	// What the store holds is planned around: a slab in it blocks the same move.
+	store, err := worldstatestore.FromProvider(myRobot, "world-state")
 	test.That(t, err, test.ShouldBeNil)
-	_, err = late.DoCommand(ctx, map[string]interface{}{wssbuiltin.DoAdd: []interface{}{
+	_, err = store.DoCommand(ctx, map[string]interface{}{wssbuiltin.DoAdd: []interface{}{
 		map[string]interface{}{
 			"referenceFrame": "slab",
 			"poseInObserverFrame": map[string]interface{}{
@@ -889,10 +822,10 @@ func TestMoveWithMissingWorldStateStore(t *testing.T) {
 	test.That(t, err.Error(), test.ShouldNotContainSubstring, "refusing to plan")
 
 	// The store is taken away again, and moves are refused again.
-	myRobot.Reconfigure(ctx, writeConfig(storeService("world-state"), motionService))
+	myRobot.Reconfigure(ctx, writeConfig(motionService))
 	err = plan(myRobot)
 	test.That(t, err, test.ShouldNotBeNil)
-	test.That(t, err.Error(), test.ShouldContainSubstring, "configured but not available: late")
+	test.That(t, err.Error(), test.ShouldContainSubstring, `world state store "world-state", which is configured but not available`)
 }
 
 // TestMoveWithStoreConfiguredTransforms asserts that an obstacle listed in the store's config
@@ -924,7 +857,7 @@ func TestMoveWithStoreConfiguredTransforms(t *testing.T) {
 			"name":       "builtin",
 			"api":        motion.API.String(),
 			"model":      "rdk:builtin:builtin",
-			"attributes": map[string]interface{}{"world_state_stores": []interface{}{"world-state"}},
+			"attributes": map[string]interface{}{"world_state_store": "world-state"},
 		},
 	}
 	raw, err = json.Marshal(cfg)
@@ -936,7 +869,7 @@ func TestMoveWithStoreConfiguredTransforms(t *testing.T) {
 	defer teardown()
 
 	// The store holds the configured slab, under its reference frame name.
-	slab, err := ms.(*builtIn).worldStateStores[0].GetTransform(context.Background(), []byte("slab"), nil)
+	slab, err := ms.(*builtIn).worldStateStore.GetTransform(context.Background(), []byte("slab"), nil)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, slab.GetPhysicalObject().GetBox().GetDimsMm().GetX(), test.ShouldEqual, 2000)
 
