@@ -421,15 +421,15 @@ func TestTargetFeedForwardMovesTarget(t *testing.T) {
 	test.That(t, math.Abs(r.snap().target.Point().X-r.start.Point().X), test.ShouldBeLessThan, 0.2)
 }
 
-func TestTargetFeedForwardOverLimitRejected(t *testing.T) {
+func TestTargetFeedForwardOverLimitClamped(t *testing.T) {
 	r := newSessRig(t, TaskPose, nil)
-	before := r.snap()
-	_, err := r.s.Target(r.tgt(r3.Vector{X: 5}), i64(1), &FeedForward{Lin: r3.Vector{X: 100}, Frame: "base"})
-	errHas(t, err, "linear 100 m/s exceeds max")
-	_, err = r.s.Target(r.tgt(r3.Vector{X: 5}), i64(1), &FeedForward{Ang: r3.Vector{Z: 100}, Frame: "base"})
-	errHas(t, err, "angular 100 rad/s exceeds max")
-	test.That(t, r.snap(), test.ShouldResemble, before)
-	test.That(t, r.s.Status().LastSeq, test.ShouldEqual, 0)
+	lim := r.l.Status().Limits
+	_, err := r.s.Target(r.tgt(r3.Vector{X: 5}), i64(1), &FeedForward{Lin: r3.Vector{X: 100}, Ang: r3.Vector{Z: 100}, Frame: "base"})
+	test.That(t, err, test.ShouldBeNil)
+	ff := r.snap().ff
+	test.That(t, r3.Vector{X: ff[0], Y: ff[1], Z: ff[2]}.Norm(), test.ShouldAlmostEqual, lim.MaxLinear, 1e-9)
+	test.That(t, r3.Vector{X: ff[3], Y: ff[4], Z: ff[5]}.Norm(), test.ShouldAlmostEqual, lim.MaxAngular, 1e-9)
+	test.That(t, r.s.Status().LastSeq, test.ShouldEqual, 1)
 }
 
 func TestTargetFeedForwardNotFinite(t *testing.T) {

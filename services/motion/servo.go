@@ -48,6 +48,9 @@ type StreamMoveConfig struct {
 // StreamMoveUpdate is one command. With Pose set, it is a pose target and the velocities are its
 // feed-forward; otherwise it is a velocity command. A nil velocity is zero. Frame applies to all
 // of them; "" is world.
+//
+// A velocity command over the session's limits is rejected; a pose's feed-forward over them is
+// scaled down to them and the pose accepted.
 type StreamMoveUpdate struct {
 	Pose              spatialmath.Pose
 	LinearMMPerSec    *r3.Vector
