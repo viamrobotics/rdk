@@ -20,8 +20,11 @@ type CollectorConstructor func(resource interface{}, params CollectorParams) (Co
 
 // CollectorParams contain the parameters needed to construct a Collector.
 type CollectorParams struct {
-	BufferSize      int
-	Clock           clock.Clock
+	BufferSize int
+	Clock      clock.Clock
+	// CaptureClock, when set, is what the collector ticks and timestamps from instead of
+	// Clock and the wall clock.
+	CaptureClock    CaptureClock
 	ComponentName   string
 	ComponentType   string
 	DataType        CaptureType
