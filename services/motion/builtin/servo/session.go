@@ -171,7 +171,14 @@ func (s *Session) Target(t *referenceframe.PoseInFrame, seq *int64, ff *FeedForw
 	}
 	var ff6 [6]float64
 	if ff != nil {
-		if ff6, err = s.twistToBase(ff.Lin, ff.Ang, ff.Frame); err != nil {
+		// A feed-forward only helps the pose along, so one over the limits is scaled down to them rather than
+		// rejecting the pose; the tick's twist cap then reports tcp_speed. Non-finite ones are still rejected.
+		lin, ang := ff.Lin, ff.Ang
+		if finite(lin.X, lin.Y, lin.Z, ang.X, ang.Y, ang.Z) {
+			l := s.loop.Status().Limits
+			lin, ang = clampNorm(lin, l.MaxLinear), clampNorm(ang, l.MaxAngular)
+		}
+		if ff6, err = s.twistToBase(lin, ang, ff.Frame); err != nil {
 			return Reply{}, fmt.Errorf("feed-forward: %w", err)
 		}
 	}
@@ -258,10 +265,10 @@ func (s *Session) twistToBase(lin, ang r3.Vector, frame string) ([6]float64, err
 		return [6]float64{}, errors.New("velocity is not finite")
 	}
 	l := s.loop.Status().Limits
-	if n := lin.Norm(); n > l.MaxLinear {
+	if n := lin.Norm(); n > l.MaxLinear*(1+1e-9) { // the slack lets a clampNorm result through
 		return [6]float64{}, fmt.Errorf("linear %.3g m/s exceeds max %.3g m/s", n, l.MaxLinear)
 	}
-	if n := ang.Norm(); n > l.MaxAngular {
+	if n := ang.Norm(); n > l.MaxAngular*(1+1e-9) {
 		return [6]float64{}, fmt.Errorf("angular %.3g rad/s exceeds max %.3g rad/s", n, l.MaxAngular)
 	}
 	if frame != "" { // rotate by the frame's orientation in the base frame
@@ -273,6 +280,14 @@ func (s *Session) twistToBase(lin, ang r3.Vector, frame string) ([6]float64, err
 		lin, ang = rotate(q, lin), rotate(q, ang)
 	}
 	return [6]float64{lin.X, lin.Y, lin.Z, ang.X, ang.Y, ang.Z}, nil
+}
+
+// clampNorm scales v down to a norm of maxNorm when it is longer.
+func clampNorm(v r3.Vector, maxNorm float64) r3.Vector {
+	if n := v.Norm(); n > maxNorm {
+		return v.Mul(maxNorm / n)
+	}
+	return v
 }
 
 // Err is the cause of a FAULTED end; nil otherwise.
