@@ -345,9 +345,18 @@ func tryOnlyMovingComponentsThatNeedToMove(ctx context.Context, psc *PlanSegment
 ) []*referenceframe.LinearInputs {
 	moving, _ := psc.motionChains.framesFilteredByMovingAndNonmoving()
 
-	for idx := 1; idx < len(steps); idx++ {
-		curr := steps[idx]
-		prev := steps[idx-1]
+	// Pinning a step rewrites the segment leaving it as well as the one
+	// entering it, so after a run of pinned steps the segment into the next
+	// unpinned step - where the pinned components finally travel - must be
+	// checked too. If it is blocked, return the original path the search
+	// already validated: smoothing must never hand back a path it has not
+	// verified, or the full-resolution finalization pass rejects it and fails
+	// the plan.
+	out := slices.Clone(steps)
+	pinned := false
+	for idx := 1; idx < len(out); idx++ {
+		curr := out[idx]
+		prev := out[idx-1]
 
 		updated := curr.Copy()
 
@@ -369,17 +378,19 @@ func tryOnlyMovingComponentsThatNeedToMove(ctx context.Context, psc *PlanSegment
 			updated.Put(component, prevInputs)
 			changed = true
 		}
-		// Nothing to pin down (the non-moving components already hold still):
-		// skip the full path check entirely.
-		if !changed {
+		// When there is nothing to pin down (the non-moving components already
+		// hold still), skip the pinned-segment check entirely.
+		if changed && psc.CheckPath(ctx, prev, updated, false, nil) == nil {
+			out[idx] = updated
+			pinned = true
 			continue
 		}
 
-		err := psc.CheckPath(ctx, prev, updated, false, nil)
-		if err == nil {
-			steps[idx] = updated
+		if pinned && psc.CheckPath(ctx, prev, curr, false, nil) != nil {
+			return steps
 		}
+		pinned = false
 	}
 
-	return steps
+	return out
 }
