@@ -32,7 +32,6 @@ const (
 	// TODO: RSDK-6683.
 	quietFlag = "quiet"
 
-	logsFlagFormat     = "format"
 	logsFlagOutputFile = "output"
 	logsFlagKeyword    = "keyword"
 	logsFlagLevels     = "levels"
@@ -91,6 +90,7 @@ const (
 	generalFlagAliasResource     = "resource"
 	generalFlagAddress           = "address"
 	generalFlagLatest            = "latest"
+	generalFlagFormat            = "format"
 
 	moduleFlagLanguage        = "language"
 	moduleFlagPublicNamespace = "public-namespace"
@@ -964,8 +964,9 @@ Note: There is no progress meter while copying is in progress.
 				{
 					Name:      "list",
 					Usage:     "list organizations for the current user",
-					UsageText: createUsageText("organizations list", nil, false, false),
-					Action:    createActionCommandWithT[emptyArgs](ListOrganizationsAction),
+					UsageText: createUsageText("organizations list", nil, true, false),
+					Flags:     []cli.Flag{outputFormatFlag()},
+					Action:    createActionCommandWithT[listOrganizationsArgs](ListOrganizationsAction),
 				},
 				{
 					Name:            "logo",
@@ -1215,7 +1216,7 @@ Note: There is no progress meter while copying is in progress.
 					Name:  "list",
 					Usage: "list locations for the current user",
 					// use custom usage text to show default organization flag usage even if it isn't required
-					UsageText: "viam [global options] locations list [--organization=<organization>]",
+					UsageText: "viam [global options] locations list [--organization=<organization>] [--format=<text|json>]",
 					Flags: []cli.Flag{
 						&AliasStringFlag{
 							cli.StringFlag{
@@ -1224,6 +1225,7 @@ Note: There is no progress meter while copying is in progress.
 								DefaultText: "the org set by `viam defaults set-org` if it exists, else the first one alphabetically",
 							},
 						},
+						outputFormatFlag(),
 					},
 					Action: createActionCommandWithT[listLocationsArgs](ListLocationsAction),
 				},
@@ -2849,6 +2851,7 @@ Note: There is no progress meter while copying is in progress.
 							Name:  flagAll,
 							Usage: "list all machines in the organization. overrides location flag",
 						},
+						outputFormatFlag(),
 					},
 					Action: createActionCommandWithT[listRobotsActionArgs](ListRobotsAction),
 				},
@@ -2925,6 +2928,7 @@ Note: There is no progress meter while copying is in progress.
 								DefaultText: "default-location value if set, else the first location alphabetically",
 							},
 						},
+						outputFormatFlag(),
 					},
 					Action: createActionCommandWithT[robotsStatusArgs](RobotsStatusAction),
 				},
@@ -2960,7 +2964,7 @@ Note: There is no progress meter while copying is in progress.
 							Usage: "path to output file",
 						},
 						&cli.StringFlag{
-							Name:  logsFlagFormat,
+							Name:  generalFlagFormat,
 							Usage: "file format (text or json)",
 						},
 						&cli.StringFlag{
@@ -3442,6 +3446,7 @@ Organization and location are required flags if the machine/part name are not un
 									Name:    generalFlagLocation,
 									Aliases: []string{generalFlagLocationID, generalFlagAliasLocationName},
 								},
+								outputFormatFlag(),
 							},
 							Action: createActionCommandWithT[machinesPartListArgs](MachinesPartListAction),
 						},

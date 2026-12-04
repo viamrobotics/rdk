@@ -277,7 +277,7 @@ func TestListOrganizationsAction(t *testing.T) {
 	}
 	cCtx, ac, out, errOut := setup(asc, nil, nil, nil, "token")
 
-	test.That(t, ac.listOrganizationsAction(context.Background(), cCtx), test.ShouldBeNil)
+	test.That(t, ac.listOrganizationsAction(context.Background(), cCtx, false), test.ShouldBeNil)
 	test.That(t, len(errOut.messages), test.ShouldEqual, 0)
 	test.That(t, len(out.messages), test.ShouldEqual, 3)
 	test.That(t, out.messages[0], test.ShouldEqual, fmt.Sprintf("Organizations for %q:\n", testEmail))
@@ -1310,7 +1310,7 @@ func TestRobotsLogsActionLargeExport(t *testing.T) {
 		generalFlagStart:   start,
 		generalFlagEnd:     end,
 		logsFlagOutputFile: outputFile,
-		logsFlagFormat:     "text",
+		generalFlagFormat:  "text",
 		generalFlagCount:   requestedLogs,
 	}
 	cCtx, ac, _, _ := setup(asc, nil, nil, flags, "")
