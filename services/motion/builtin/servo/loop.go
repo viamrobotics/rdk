@@ -66,14 +66,17 @@ var errDone = errors.New("servo loop done")
 
 // LoopConfig holds the loop's knobs. Zero values take the defaults noted.
 type LoopConfig struct {
-	RateHz    float64       // default 50, lowered to the arm's operating_freq_hz by the glue
-	Timeout   time.Duration // dead-man; required
-	Ramp      time.Duration // stop ramp, 0 to 1 s
-	Gain      float64       // 1/s; default 2
-	Task      Task
-	Lead      time.Duration // how far ahead each point is stamped; default 5 ms
-	Grace     time.Duration // stream-end grace before FAULTED; default 100 ms
-	ResyncDeg float64       // 0: 3 x the largest joint velocity cap (deg/s) / RateHz
+	RateHz  float64       // default 50, lowered to the arm's operating_freq_hz by the glue
+	Timeout time.Duration // dead-man; required
+	Ramp    time.Duration // stop ramp, 0 to 1 s
+	Gain    float64       // 1/s; default 2
+	Task    Task
+	Lead    time.Duration // how far ahead each point is stamped; default 5 ms
+	Grace   time.Duration // stream-end grace before FAULTED; default 100 ms
+	// ResyncDeg is the leash on q_cmd: a joint commanded further than this from its measured position is
+	// pulled back to this distance, not snapped to it, so a lagging arm keeps a steady lead instead of
+	// stuttering. 0: 3 x the largest joint velocity cap (deg/s) / RateHz.
+	ResyncDeg float64
 	// T0 is the stream time origin: the moment the glue sent the t=0 hold point. Every point is stamped
 	// now-T0+Lead, so times stay strictly increasing. Zero: the clock at NewLoop.
 	T0 time.Time
@@ -403,11 +406,11 @@ func (l *Loop) Tick(ctx context.Context) error {
 		return l.fault(ctx, fmt.Errorf("reading joints: %w", err))
 	}
 	resynced := false
+	leash := l.cfg.ResyncDeg * math.Pi / 180
 	for i := range qm {
-		if math.Abs(qm[i]-l.qCmd[i]) > l.cfg.ResyncDeg*math.Pi/180 {
-			copy(l.qCmd, qm)
+		if d := l.qCmd[i] - qm[i]; math.Abs(d) > leash {
+			l.qCmd[i] = qm[i] + math.Copysign(leash, d)
 			resynced = true
-			break
 		}
 	}
 

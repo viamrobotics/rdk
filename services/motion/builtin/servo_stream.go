@@ -16,7 +16,8 @@ import (
 )
 
 // servoParamsFromConfig turns StreamMove's Init into servoParams, with the same defaults as servo_start.
-// extra may carry "solver", "resync_deg" and "ramp_ms".
+// extra may carry "solver", "resync_deg" (how far, in degrees, the commanded joints may lead the measured
+// ones; raise it for an arm that lags its commands) and "ramp_ms".
 func servoParamsFromConfig(name string, cfg motion.StreamMoveConfig, extra map[string]interface{}) (servoParams, error) {
 	p := servoParams{arm: name, streamed: true}
 	orDef := func(v *float64, i int) float64 {
