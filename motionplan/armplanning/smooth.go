@@ -375,10 +375,13 @@ func tryOnlyMovingComponentsThatNeedToMove(ctx context.Context, psc *PlanSegment
 			continue
 		}
 
-		err := psc.CheckPath(ctx, prev, updated, false, nil)
-		if err == nil {
-			steps[idx] = updated
+		if psc.CheckPath(ctx, prev, updated, false, nil) != nil {
+			continue
 		}
+		if idx+1 < len(steps) && psc.CheckPath(ctx, updated, steps[idx+1], false, nil) != nil {
+			continue
+		}
+		steps[idx] = updated
 	}
 
 	return steps
