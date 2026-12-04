@@ -50,6 +50,7 @@ const (
 	maxSolverFail = 3   // consecutive solver failures that fault the loop
 	tolMM, tolDeg = 2.0, 2.0
 	tickWindow    = 100
+	stallTravel   = 2.0 // mm + deg the target must cover in the stall window for the arm's progress to be judged
 )
 
 // holdFor is how long an update's velocity or feed-forward holds: twice the interval since the previous
@@ -107,7 +108,7 @@ type Status struct {
 	Damping           float64
 	Ticks, Overruns   int
 	SolverFailures    int
-	Resyncs           int
+	Resyncs           int    // ticks on which the ResyncDeg leash pulled q_cmd back
 	Limits            Limits // effective limits, for servo_status
 	LastTick, TickP99 time.Duration
 }
@@ -145,7 +146,7 @@ type Loop struct {
 	terminal    bool
 	cause       error
 	done        chan struct{}
-	errRing     []float64
+	errRing     []stallSample
 	tickDurs    []time.Duration
 	status      Status
 
@@ -230,7 +231,6 @@ func (l *Loop) SetTarget(p spatialmath.Pose, ff [6]float64) bool {
 	l.lastSet, l.lastUpdate = now, now
 	l.target, l.ff = p, ff
 	l.velocity, l.resetTarget = false, false
-	l.errRing = l.errRing[:0]
 	return true
 }
 
@@ -514,7 +514,7 @@ func (l *Loop) Tick(ctx context.Context) error {
 	}
 	st.QCmd, st.QMeas = slices.Clone(l.qCmd), slices.Clone(qm)
 	l.lastReach = ms.convDeg * math.Pi / 180
-	l.state = l.nextState(ms, limited || info.Damping > 0, ff != [6]float64{})
+	l.state = l.nextState(ms, ff != [6]float64{})
 	return nil
 }
 
@@ -576,7 +576,7 @@ func (l *Loop) advance(cp r3.Vector, cq quat.Number, ramping bool) (spatialmath.
 type measured struct {
 	posMM, angDeg float64 // angDeg: pointing angle (pointing) or orientation error norm (pose)
 	convDeg       float64 // angular error for convergence: reach (pointing) or orientation error (pose)
-	stallNorm     float64
+	stall         stallSample
 }
 
 var unitWeights = [6]float64{1, 1, 1, 1, 1, 1}
@@ -595,7 +595,10 @@ func (l *Loop) measure(target spatialmath.Pose, qm []float64) (measured, error) 
 			norm += v * v
 		}
 		ang := activeAngDeg(em, unitWeights)
-		return measured{posMM: activePosMM(em, unitWeights), angDeg: ang, convDeg: ang, stallNorm: math.Sqrt(norm)}, nil
+		return measured{
+			posMM: activePosMM(em, unitWeights), angDeg: ang, convDeg: ang,
+			stall: stallSample{norm: math.Sqrt(norm), tp: tp, mp: mp, tq: tq, mq: mq},
+		}, nil
 	}
 	Jm, err := Jacobian(l.model, qm)
 	if err != nil {
@@ -617,13 +620,28 @@ func (l *Loop) measure(target spatialmath.Pose, qm []float64) (measured, error) 
 	}
 	e1 := tp.Sub(mp).Norm()
 	return measured{
-		posMM: e1 * mmPerM, angDeg: r.Norm() * 180 / math.Pi, convDeg: reach * 180 / math.Pi, stallNorm: math.Hypot(e1, reach),
+		posMM: e1 * mmPerM, angDeg: r.Norm() * 180 / math.Pi, convDeg: reach * 180 / math.Pi,
+		stall: stallSample{norm: math.Hypot(e1, reach), tp: tp, mp: mp, tq: tq, mq: mq},
 	}, nil
 }
 
-// nextState picks converged, stalled or running. moving means a feed-forward twist is active.
-// Caller holds l.mu.
-func (l *Loop) nextState(ms measured, limited, moving bool) State {
+// stallSample is one tick of the stall window: the error norm and the target and measured tool poses.
+type stallSample struct {
+	norm   float64
+	tp, mp r3.Vector // m
+	tq, mq quat.Number
+}
+
+// travel is how far a pose moved, in the tolerances' mix of mm and degrees.
+func travel(p0, p1 r3.Vector, q0, q1 quat.Number) float64 {
+	return p1.Sub(p0).Norm()*mmPerM + rotVec(q1, q0).Norm()*180/math.Pi
+}
+
+// nextState picks converged, stalled or running. moving means a feed-forward twist is active. Stalled is
+// no progress over the last second while out of tolerance, whatever limited the step (a jammed or
+// out-of-reach arm raises no limit): with a moving target, fed forward or re-sent, the arm covered less
+// than half of the target's travel; with a still one, the error didn't shrink. Caller holds l.mu.
+func (l *Loop) nextState(ms measured, moving bool) State {
 	if !moving && ms.posMM <= tolMM && ms.convDeg <= tolDeg {
 		l.errRing = l.errRing[:0]
 		return StateConverged
@@ -632,8 +650,19 @@ func (l *Loop) nextState(ms measured, limited, moving bool) State {
 	if len(l.errRing) == window {
 		l.errRing = l.errRing[1:]
 	}
-	l.errRing = append(l.errRing, ms.stallNorm)
-	if limited && len(l.errRing) == window && ms.stallNorm > 0.99*l.errRing[0] {
+	l.errRing = append(l.errRing, ms.stall)
+	if len(l.errRing) < window {
+		return StateRunning
+	}
+	a, b := l.errRing[0], l.errRing[len(l.errRing)-1]
+	off := ms.posMM > tolMM || ms.convDeg > tolDeg
+	if t := travel(a.tp, b.tp, a.tq, b.tq); t > stallTravel {
+		if off && travel(a.mp, b.mp, a.mq, b.mq) < 0.5*t {
+			return StateStalled
+		}
+		return StateRunning
+	}
+	if off && b.norm > 0.99*a.norm {
 		return StateStalled
 	}
 	return StateRunning

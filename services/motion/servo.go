@@ -15,6 +15,8 @@ const (
 	StreamMoveStateUnspecified StreamMoveState = iota
 	StreamMoveStateRunning
 	StreamMoveStateConverged
+	// StreamMoveStateStalled: no progress for a second while out of tolerance (jammed, or chasing an
+	// unreachable target). The session keeps running.
 	StreamMoveStateStalled
 	StreamMoveStateStopped
 	StreamMoveStateStoppedTimeout
