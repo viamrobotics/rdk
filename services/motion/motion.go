@@ -436,6 +436,14 @@ type Service interface {
 	// nil, except after FAULTED, when it returns the cause, and on a canceled ctx, when it returns
 	// ctx's error. An error before Started means nothing moved.
 	//
+	// It does no collision checking: obstacles, the world state, and the arm's own links are not
+	// consulted. Only an accepted update resets the dead-man; a client whose every update is rejected
+	// is timed out. A velocity, or a feed-forward, holds for twice the interval since the previous
+	// update (100 to 200 ms), then the target stops; keep sending to keep moving. A zero velocity
+	// freezes the target, it does not stop the arm at once: the arm still closes on it. The arm follows
+	// a target late (about 240 ms on a simulated UR5e), so a client tracking a moving object should
+	// aim that far ahead or send the object's velocity as feed-forward.
+	//
 	// Acknowledgements arrive in order. Once the session begins to end, updates still in flight are
 	// not acknowledged; the final Status (no ack, terminal state) ends the stream, and any update after
 	// the last ack was not applied.
