@@ -100,44 +100,13 @@ func QuatToOV(q quat.Number) *OrientationVector {
 	ov.OZ = newZ.Kmag
 
 	if !inPoleRadius(*ov) {
-		v1 := mgl64.Vec3{newZ.Imag, newZ.Jmag, newZ.Kmag}
-		v2 := mgl64.Vec3{newX.Imag, newX.Jmag, newX.Kmag}
-
-		// Get the vector normal to the local-x, local-z, origin plane
-		norm1 := v1.Cross(v2)
-
-		// Get the vector normal to the global-z, local-z, origin plane
-		norm2 := v1.Cross(mgl64.Vec3{zAxis.Imag, zAxis.Jmag, zAxis.Kmag})
-
-		// For theta, we find the angle between the planes defined by local-x, global-z, origin and local-x, local-z, origin
-		cosTheta := norm1.Dot(norm2) / (norm1.Len() * norm2.Len())
-		// Account for floating point error
-		if cosTheta > 1 {
-			cosTheta = 1
-		}
-		if cosTheta < -1 {
-			cosTheta = -1
-		}
-
-		theta := math.Acos(cosTheta)
-		if theta > orientationVectorPoleRadius {
-			// Acos will always produce a positive number, we need to determine directionality of the angle
-			// We rotate newZ by -theta around the newX axis and see if we wind up coplanar with local-x, global-z, origin
-			// If so theta is negative, otherwise positive
-			// An R4AA is a convenient way to rotate a point by an amount around an arbitrary axis
-			aa := R4AA{-theta, ov.OX, ov.OY, ov.OZ}
-			q2 := aa.ToQuat()
-			testZ := quat.Mul(quat.Mul(q2, zAxis), quat.Conj(q2))
-			norm3 := v1.Cross(mgl64.Vec3{testZ.Imag, testZ.Jmag, testZ.Kmag})
-			cosTest := norm1.Dot(norm3) / (norm1.Len() * norm3.Len())
-			if 1-cosTest < defaultAngleEpsilon*defaultAngleEpsilon {
-				ov.Theta = -theta
-			} else {
-				ov.Theta = theta
-			}
-		} else {
-			ov.Theta = 0
-		}
+		// Solve q = Rz(lon) Ry(lat) Rz(theta) directly, matching OrientationVector.Quaternion()
+		// without theta snapping or near-pi sign ambiguity.
+		lon := math.Atan2(ov.OY, ov.OX)
+		lat := math.Atan2(math.Hypot(ov.OX, ov.OY), ov.OZ)
+		lonLat := mgl64.AnglesToQuat(lon, lat, 0, mgl64.ZYZ)
+		twist := quat.Mul(quat.Conj(quat.Number{Real: lonLat.W, Imag: lonLat.X(), Jmag: lonLat.Y(), Kmag: lonLat.Z()}), q)
+		ov.Theta = math.Remainder(2*math.Atan2(twist.Kmag, twist.Real), 2*math.Pi)
 	} else {
 		// Special case for when we point directly along the Z axis
 		// Get the vector normal to the local-x, global-z, origin plane
