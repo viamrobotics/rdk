@@ -729,8 +729,7 @@ func (c *viamClient) performActionOnBinaryDataFromFilter(ctx context.Context,
 	go func() {
 		defer wg.Done()
 		// If limit is too high the request can time out, so limit each call to a maximum value of 100.
-		limit := min(parallelActions, maxLimit)
-		if err := getMatchingBinaryIDs(ctx, c.dataClient, filter, ids, limit); err != nil {
+		if err := getMatchingBinaryIDs(ctx, c.dataClient, filter, ids, maxLimit); err != nil {
 			errs <- err
 			cancel()
 		}

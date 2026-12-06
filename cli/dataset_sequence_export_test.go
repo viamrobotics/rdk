@@ -525,3 +525,19 @@ func mustReadFile(t *testing.T, path string) []byte {
 	test.That(t, err, test.ShouldBeNil)
 	return b
 }
+
+func TestDownloadDataset_ScopesFilterToDatasetOrg(t *testing.T) {
+	dsClient, shutdown := startMockDatasetServer(t, &fakeDatasetServer{
+		listResponse: &datasetpb.ListDatasetsByIDsResponse{
+			Datasets: []*datasetpb.Dataset{{Id: "ds-1", OrganizationId: "org-1"}},
+		},
+	})
+	defer shutdown()
+	data := &binaryFilterFake{}
+
+	c := &viamClient{datasetClient: dsClient, dataClient: data.client(), c: noopCLICtx(t)}
+	err := c.downloadDataset(context.Background(), t.TempDir(), "ds-1", true, false, 1, 30)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, data.filter.GetDatasetId(), test.ShouldEqual, "ds-1")
+	test.That(t, data.filter.GetOrganizationIds(), test.ShouldResemble, []string{"org-1"})
+}

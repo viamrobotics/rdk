@@ -336,6 +336,8 @@ func (c *viamClient) downloadDataset(
 		},
 		&datapb.Filter{
 			DatasetId: datasetID,
+			// Without an org, the server enumerates every resource the caller can reach on each page.
+			OrganizationIds: []string{resp.GetDatasets()[0].GetOrganizationId()},
 		}, parallelDownloads,
 		func(i int32) {
 			printf(c.c.Root().Writer, "Downloaded %d %s", i, pluralize(int(i), "file"))
