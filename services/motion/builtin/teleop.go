@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/motionplan"
 	"go.viam.com/rdk/referenceframe"
+	"go.viam.com/rdk/resource"
 	"go.viam.com/rdk/robot/framesystem"
 	"go.viam.com/rdk/services/motion"
 	"go.viam.com/rdk/services/motion/builtin/teleop"
@@ -220,7 +223,6 @@ type teleopPipeline struct {
 	streamWG       sync.WaitGroup
 	armsMu         sync.Mutex
 	arms           map[string]*teleopArmState
-	armUsers       map[string]int
 	streamsStopped bool
 
 	// Components being teleop'd. Protected by componentsMu.
@@ -250,7 +252,7 @@ type teleopPipeline struct {
 	planCount         atomic.Int64
 	execCount         atomic.Int64
 
-	// Last joint positions commanded per component. Only accessed by the executor goroutine.
+	// Last joint positions commanded per component. Protected by planningHeadMu.
 	commandedJoints map[string][]referenceframe.Input
 
 	// Lifecycle.
@@ -480,19 +482,19 @@ func (tp *teleopPipeline) executeTeleop(ctx context.Context, ms *builtIn, traj m
 			continue
 		}
 
-		if armComp, ok := ie.(arm.Arm); ok {
-			sent, err := tp.executeStreamed(ctx, name, armComp, steps)
+		if _, ok := ie.(arm.Arm); ok {
+			sent, err := tp.executeStreamed(ctx, name, traj[0][name], steps)
 			if err != nil {
 				mu.Lock()
 				errs = append(errs, fmt.Errorf("teleop stream for %q: %w", name, err))
 				mu.Unlock()
 			} else if sent {
-				tp.commandedJoints[name] = steps[len(steps)-1]
+				tp.setCommanded(name, steps[len(steps)-1])
 			}
 			continue
 		}
 
-		tp.commandedJoints[name] = steps[len(steps)-1]
+		tp.setCommanded(name, steps[len(steps)-1])
 		wg.Add(1)
 		go func(name string, ie framesystem.InputEnabled, steps [][]referenceframe.Input) {
 			defer wg.Done()
@@ -511,14 +513,27 @@ func (tp *teleopPipeline) executeTeleop(ctx context.Context, ms *builtIn, traj m
 	return errors.Join(errs...)
 }
 
+func (tp *teleopPipeline) setCommanded(name string, joints []referenceframe.Input) {
+	tp.planningHeadMu.Lock()
+	tp.commandedJoints[name] = joints
+	tp.planningHeadMu.Unlock()
+}
+
 func (tp *teleopPipeline) executeStreamed(
 	ctx context.Context,
 	name string,
-	a arm.Arm,
+	start []referenceframe.Input,
 	steps [][]referenceframe.Input,
 ) (bool, error) {
 	comp := tp.armState(name)
 	if comp == nil {
+		return false, nil
+	}
+	tp.planningHeadMu.RLock()
+	commanded, ok := tp.commandedJoints[name]
+	tp.planningHeadMu.RUnlock()
+	// A trajectory planned before teleop_start reseeded this arm would jump it.
+	if ok && !slices.Equal(start, commanded) {
 		return false, nil
 	}
 
@@ -530,26 +545,12 @@ func (tp *teleopPipeline) executeStreamed(
 	if comp.failed != nil {
 		return false, comp.failed
 	}
-
 	s := comp.stream
-	if s == nil {
-		var err error
-		s, err = tp.openArmStream(ctx, a, comp)
-		if errors.Is(err, errTeleopNoStreamLimits) {
-			comp.failed = err
-			tp.logger.CWarnf(ctx, "teleop executor: cannot teleoperate %q: %v", name, err)
-			return false, err
-		}
-		if err != nil {
-			return false, fmt.Errorf("opening arm stream: %w", err)
-		}
-	}
-
 	for _, step := range steps {
 		if err := s.push(ctx, step); err != nil {
 			if s.isDone() {
 				comp.failed = s.closedErr()
-				tp.logger.CWarnf(ctx, "teleop executor: arm stream for %q died; %q stays stopped until teleop restarts on it: %v",
+				tp.logger.CWarnf(ctx, "teleop executor: arm stream for %q died; %q stays stopped until teleop is started on it again: %v",
 					name, name, s.err)
 			}
 			return false, err
@@ -558,21 +559,21 @@ func (tp *teleopPipeline) executeStreamed(
 	return true, nil
 }
 
-func (tp *teleopPipeline) openArmStream(ctx context.Context, a arm.Arm, comp *teleopArmState) (*teleopArmStream, error) {
+func (tp *teleopPipeline) openArmStream(ctx context.Context, a arm.Arm, name string) (*teleopArmState, []referenceframe.Input, error) {
 	model, err := a.Kinematics(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("reading arm kinematics for its joint limits: %w", err)
+		return nil, nil, fmt.Errorf("reading arm kinematics for its joint limits: %w", err)
 	}
 	vel, acc, err := tp.streamConf.jointLimits(model.DoF())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	chase := tp.streamConf.chase()
 	chase.VelMax, chase.AccMax = vel, acc
 
 	seed, err := a.JointPositions(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("reading seed joint positions: %w", err)
+		return nil, nil, fmt.Errorf("reading seed joint positions: %w", err)
 	}
 
 	streamCtx, cancel := context.WithCancel(tp.streamCtx)
@@ -581,14 +582,7 @@ func (tp *teleopPipeline) openArmStream(ctx context.Context, a arm.Arm, comp *te
 		done:    make(chan struct{}),
 		cancel:  cancel,
 	}
-	comp.stream = s
 
-	tp.planningHeadMu.Lock()
-	tp.planningHead[comp.name] = seed
-	tp.planningHeadMu.Unlock()
-	tp.commandedJoints[comp.name] = seed
-
-	name := comp.name
 	tp.streamWG.Add(1)
 	go func() {
 		defer tp.streamWG.Done()
@@ -600,57 +594,98 @@ func (tp *teleopPipeline) openArmStream(ctx context.Context, a arm.Arm, comp *te
 			tp.logger.CWarnf(streamCtx, "teleop arm stream for %q ended: %v", name, err)
 		}
 	}()
-	tp.logger.CInfof(ctx, "teleop executor: opened arm stream for %q with joint limits %.0f deg/s, %.0f deg/s^2",
+	tp.logger.CInfof(ctx, "teleop: opened arm stream for %q with joint limits %.0f deg/s, %.0f deg/s^2",
 		name, inputsToDeg(vel), inputsToDeg(acc))
-	return s, nil
+	return &teleopArmState{name: name, stream: s}, seed, nil
+}
+
+// armsMovingFrame answers which arms move this frame: the arms in its frame-system chain.
+func armsMovingFrame(fs *referenceframe.FrameSystem, components map[string]resource.Resource, name string) []string {
+	f := fs.Frame(name)
+	if f == nil {
+		return nil
+	}
+	chain, err := fs.TracebackFrame(f)
+	if err != nil {
+		return nil
+	}
+	var arms []string
+	for _, link := range chain {
+		if _, ok := components[link.Name()].(arm.Arm); ok {
+			arms = append(arms, link.Name())
+		}
+	}
+	return arms
+}
+
+// openArmStreams opens a stream for every given arm that has no live one, replacing dead streams.
+// If any arm fails to open, it closes the streams it opened.
+func (tp *teleopPipeline) openArmStreams(ctx context.Context, components map[string]resource.Resource, arms []string) error {
+	var opened []*teleopArmState
+	seeds := map[string][]referenceframe.Input{}
+	for _, armName := range arms {
+		if st := tp.armState(armName); st != nil && st.live() {
+			continue
+		}
+		st, seed, err := tp.openArmStream(ctx, components[armName].(arm.Arm), armName)
+		if err != nil {
+			for _, st := range opened {
+				st.stream.close()
+			}
+			return fmt.Errorf("cannot teleoperate %q: %w", armName, err)
+		}
+		opened = append(opened, st)
+		seeds[armName] = seed
+	}
+	if len(opened) == 0 {
+		return nil
+	}
+
+	tp.planningHeadMu.Lock()
+	head := maps.Clone(tp.planningHead)
+	for armName, seed := range seeds {
+		head[armName] = seed
+		tp.commandedJoints[armName] = seed
+	}
+	tp.planningHead = head
+	tp.planningHeadMu.Unlock()
+
+	var replaced []*teleopArmState
+	tp.armsMu.Lock()
+	for _, st := range opened {
+		if old := tp.arms[st.name]; old != nil {
+			replaced = append(replaced, old)
+		}
+		tp.arms[st.name] = st
+	}
+	tp.armsMu.Unlock()
+	releaseArmStates(replaced)
+	return nil
+}
+
+func (st *teleopArmState) live() bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.failed == nil && !st.stream.isDone()
 }
 
 func (tp *teleopPipeline) armState(name string) *teleopArmState {
 	tp.armsMu.Lock()
 	defer tp.armsMu.Unlock()
-	if tp.streamsStopped || tp.armUsers[name] == 0 {
+	if tp.streamsStopped {
 		return nil
 	}
-	st, ok := tp.arms[name]
-	if !ok {
-		st = &teleopArmState{name: name}
-		tp.arms[name] = st
-	}
-	return st
+	return tp.arms[name]
 }
 
-func (tp *teleopPipeline) useArms(names []string) {
-	tp.armsMu.Lock()
-	defer tp.armsMu.Unlock()
-	for _, name := range names {
-		tp.armUsers[name]++
-	}
-}
-
-func (tp *teleopPipeline) releaseArms(names []string) {
-	var unused []*teleopArmState
-	tp.armsMu.Lock()
-	for _, name := range names {
-		tp.armUsers[name]--
-		if tp.armUsers[name] > 0 {
-			continue
-		}
-		delete(tp.armUsers, name)
-		if st, ok := tp.arms[name]; ok {
-			delete(tp.arms, name)
-			unused = append(unused, st)
-		}
-	}
-	tp.armsMu.Unlock()
-
-	for _, st := range unused {
+// releaseArmStates closes the given arms' streams gracefully, so a push already holding one is
+// skipped rather than treated as a failure.
+func releaseArmStates(states []*teleopArmState) {
+	for _, st := range states {
 		st.mu.Lock()
 		st.released = true
-		s := st.stream
 		st.mu.Unlock()
-		if s != nil {
-			s.close()
-		}
+		st.stream.close()
 	}
 }
 
@@ -741,13 +776,12 @@ func (tp *teleopPipeline) resetPlanningHead(ctx context.Context, ms *builtIn) {
 
 	tp.planningHeadMu.Lock()
 	tp.planningHead = fsInputs
+	clear(tp.commandedJoints)
 	select {
 	case <-tp.trajCh:
 	default:
 	}
 	tp.planningHeadMu.Unlock()
-
-	clear(tp.commandedJoints)
 }
 
 // stop halts the planner and executor, then drains every arm stream.
@@ -761,12 +795,7 @@ func (tp *teleopPipeline) closeStreams(ctx context.Context) {
 	tp.streamsStopped = true
 	tp.armsMu.Unlock()
 	for _, st := range tp.armStates() {
-		st.mu.Lock()
-		s := st.stream
-		st.mu.Unlock()
-		if s != nil {
-			s.close()
-		}
+		st.stream.close()
 	}
 
 	streamsDone := make(chan struct{})
@@ -793,13 +822,13 @@ func (tp *teleopPipeline) streamStatus() map[string]any {
 	for _, comp := range comps {
 		comp.mu.Lock()
 		info := map[string]any{
-			"open":   comp.stream != nil && !comp.stream.isDone(),
+			"open":   !comp.stream.isDone(),
 			"failed": comp.failed != nil,
 		}
 		switch {
 		case comp.failed != nil:
 			info["failure_reason"] = comp.failed.Error()
-		case comp.stream != nil && comp.stream.isDone():
+		case comp.stream.isDone():
 			info["failed"] = true
 			info["failure_reason"] = comp.stream.closedErr().Error()
 		}
@@ -815,24 +844,23 @@ func (ms *builtIn) addTeleopComponent(cmdCtx context.Context, req motion.MoveReq
 	defer ms.teleopMu.Unlock()
 
 	ms.mu.RLock()
+	defer ms.mu.RUnlock()
 	// Validate the component.
 	if _, ok := ms.components[req.ComponentName]; !ok || req.Destination == nil {
-		ms.mu.RUnlock()
 		return fmt.Errorf("component must exist and destination must be set. Component: %v Destination: %v",
 			req.ComponentName, req.Destination)
 	}
 
-	if ms.teleopPipeline == nil {
+	tp := ms.teleopPipeline
+	if tp == nil {
 		// Create a new pipeline.
 		fsInputs, err := ms.fsService.CurrentInputs(cmdCtx)
 		if err != nil {
-			ms.mu.RUnlock()
 			return err
 		}
 
 		frameSys, err := ms.getFrameSystem(cmdCtx, req.WorldState.Transforms())
 		if err != nil {
-			ms.mu.RUnlock()
 			return err
 		}
 
@@ -848,11 +876,9 @@ func (ms *builtIn) addTeleopComponent(cmdCtx context.Context, req motion.MoveReq
 		if runArmStream == nil {
 			runArmStream = runTeleopChase
 		}
-		carryingArms := armsCarrying(frameSys, ms.components, req.ComponentName)
-		ms.mu.RUnlock()
 
 		streamCtx, streamCancel := context.WithCancel(context.Background())
-		tp := &teleopPipeline{
+		tp = &teleopPipeline{
 			logger:           ms.logger.Sublogger("teleop"),
 			cachedFrameSys:   frameSys,
 			cachedBaseInputs: fsInputs,
@@ -866,30 +892,26 @@ func (ms *builtIn) addTeleopComponent(cmdCtx context.Context, req motion.MoveReq
 			planningHead:     fsInputs,
 			commandedJoints:  make(map[string][]referenceframe.Input),
 			arms:             make(map[string]*teleopArmState),
-			armUsers:         make(map[string]int),
 		}
-		tp.setComponent(req, carryingArms)
+	}
 
-		// Send initial notification to trigger first plan.
-		trySendNotify(tp.notify)
+	arms := armsMovingFrame(tp.cachedFrameSys, ms.components, req.ComponentName)
+	if err := tp.openArmStreams(cmdCtx, ms.components, arms); err != nil {
+		if ms.teleopPipeline == nil {
+			tp.closeStreams(cmdCtx)
+		}
+		return err
+	}
+	tp.setComponent(req, arms)
+	trySendNotify(tp.notify)
 
+	if ms.teleopPipeline == nil {
 		tp.workers = goutils.NewBackgroundStoppableWorkers(
 			func(pipelineCtx context.Context) { tp.runPlanner(pipelineCtx, ms) },
 			func(pipelineCtx context.Context) { tp.runExecutor(pipelineCtx, ms) },
 		)
-
 		ms.teleopPipeline = tp
-	} else {
-		// Add component to existing pipeline.
-		tp := ms.teleopPipeline
-		carryingArms := armsCarrying(tp.cachedFrameSys, ms.components, req.ComponentName)
-		ms.mu.RUnlock()
-		tp.setComponent(req, carryingArms)
-
-		// Trigger a replan with the new component included.
-		trySendNotify(tp.notify)
 	}
-
 	return nil
 }
 
@@ -902,18 +924,12 @@ func (tp *teleopPipeline) setComponent(req motion.MoveReq, arms []string) {
 	comp.latestPose.Store(req.Destination)
 
 	tp.componentsMu.Lock()
-	old := tp.components[req.ComponentName]
 	tp.components[req.ComponentName] = comp
 	tp.componentsMu.Unlock()
-
-	tp.useArms(arms)
-	if old != nil {
-		tp.releaseArms(old.arms)
-	}
 }
 
-// removeTeleopComponent removes a component from the pipeline.
-// If no components remain, the pipeline is stopped.
+// removeTeleopComponent removes a component from the pipeline and releases the arms no remaining
+// component can move. If no components remain, the pipeline is stopped.
 func (ms *builtIn) removeTeleopComponent(ctx context.Context, componentName string) {
 	ms.teleopMu.Lock()
 	defer ms.teleopMu.Unlock()
@@ -924,9 +940,15 @@ func (ms *builtIn) removeTeleopComponent(ctx context.Context, componentName stri
 	}
 
 	tp.componentsMu.Lock()
-	comp := tp.components[componentName]
+	stopped := tp.components[componentName]
 	delete(tp.components, componentName)
 	remaining := len(tp.components)
+	stillMoved := map[string]bool{}
+	for _, comp := range tp.components {
+		for _, armName := range comp.arms {
+			stillMoved[armName] = true
+		}
+	}
 	tp.componentsMu.Unlock()
 
 	if remaining == 0 {
@@ -934,9 +956,20 @@ func (ms *builtIn) removeTeleopComponent(ctx context.Context, componentName stri
 		ms.teleopPipeline = nil
 		return
 	}
-	if comp != nil {
-		tp.releaseArms(comp.arms)
+	if stopped == nil {
+		return
 	}
+
+	var unused []*teleopArmState
+	tp.armsMu.Lock()
+	for _, armName := range stopped.arms {
+		if st := tp.arms[armName]; st != nil && !stillMoved[armName] {
+			delete(tp.arms, armName)
+			unused = append(unused, st)
+		}
+	}
+	tp.armsMu.Unlock()
+	releaseArmStates(unused)
 }
 
 // handleTeleopCommand handles teleop DoCommand requests.

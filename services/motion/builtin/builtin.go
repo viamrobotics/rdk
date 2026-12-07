@@ -159,8 +159,21 @@ func armsCarryingCameras(fs *referenceframe.FrameSystem, components map[string]r
 		if r.Name().API != cameraAPI {
 			continue
 		}
-		for _, armName := range armsCarrying(fs, components, name) {
-			found[armName] = true
+		f := fs.Frame(name)
+		if f == nil {
+			continue
+		}
+		chain, err := fs.TracebackFrame(f)
+		if err != nil {
+			continue
+		}
+		for _, ancestor := range chain[1:] {
+			if _, isModel := ancestor.(referenceframe.Model); !isModel {
+				continue
+			}
+			if a, ok := components[ancestor.Name()]; ok && a.Name().API == arm.API {
+				found[ancestor.Name()] = true
+			}
 		}
 	}
 	arms := make([]string, 0, len(found))
@@ -168,29 +181,6 @@ func armsCarryingCameras(fs *referenceframe.FrameSystem, components map[string]r
 		arms = append(arms, name)
 	}
 	slices.Sort(arms)
-	return arms
-}
-
-// armsCarrying returns the arms whose motion moves the named frame: every arm in its
-// frame-system chain, including the frame itself when it is an arm.
-func armsCarrying(fs *referenceframe.FrameSystem, components map[string]resource.Resource, name string) []string {
-	f := fs.Frame(name)
-	if f == nil {
-		return nil
-	}
-	chain, err := fs.TracebackFrame(f)
-	if err != nil {
-		return nil
-	}
-	var arms []string
-	for _, link := range chain {
-		if _, isModel := link.(referenceframe.Model); !isModel {
-			continue
-		}
-		if a, ok := components[link.Name()]; ok && a.Name().API == arm.API {
-			arms = append(arms, link.Name())
-		}
-	}
 	return arms
 }
 
