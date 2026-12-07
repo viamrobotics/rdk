@@ -3,18 +3,14 @@ package referenceframe
 import "fmt"
 
 // ChainFrom returns the frames from base out to tip, in order, so that composing them gives tip in
-// the frame of base, with the schema of the inputs the frames' offsets index. A name is a frame of
-// the frame system, with part:frame naming a frame inside a part the way a config's parent does.
-// A part's name stands for its output frame, so a chain to or from a part runs through the part's
-// own frames, and an empty base means the world frame. The walk goes up the parents from tip and
-// has to meet base on the way, since a path that climbs through a joint is not a chain, and the
-// same frame for both gives an empty chain.
+// the frame of base, and the schema of the inputs the frames' offsets index. A name is a frame of
+// the frame system, part:frame for a frame inside a part, a part's name for its output frame and
+// "" for the world frame. The frame system is a tree and tip has to hang under base, so two arms
+// on one table are an error rather than a chain through the table.
 //
-// The schema holds each part the chain moves, whole, in the order the chain meets them, so a
-// joint's Offset and a mimic's Source index the vector GetLinearInputs lays out from a
-// FrameSystemInputs. A frame inside a part comes back as the part's own frame, unwrapped since the
-// name wrapper hides the axis methods, and the part it belongs to is the one whose span in the
-// schema holds its Offset.
+// The schema lists each part the chain moves, at the part's full DoF, and GetLinearInputs lays
+// out one vector from a FrameSystemInputs with it. A joint's Offset and a mimic's Source index
+// that vector.
 func (sfs *FrameSystem) ChainFrom(base, tip string) ([]ChainFrame, *LinearInputsSchema, error) {
 	if base == "" {
 		base = World
@@ -78,11 +74,11 @@ func (sfs *FrameSystem) ChainFrom(base, tip string) ([]ChainFrame, *LinearInputs
 		name := names[i]
 		frame := sfs.lookupFrame(name)
 		entry := ChainFrame{Frame: frame}
+		// the name wrapper hides the axis methods
 		if asFlattenableModel(frame) == nil {
 			entry.Frame = unwrapNamed(frame)
 		}
 		switch mm := sfs.mimicFrames[name]; {
-		case len(frame.DoF()) == 0:
 		case mm != nil:
 			source, err := slot(mm.sourceFrameName)
 			if err != nil {
@@ -90,6 +86,7 @@ func (sfs *FrameSystem) ChainFrom(base, tip string) ([]ChainFrame, *LinearInputs
 			}
 			entry.Offset = -1
 			entry.Mimic = &MimicInput{Source: source, ValueMultiplier: mm.multiplier, ValueOffset: mm.offset}
+		case len(frame.DoF()) == 0:
 		default:
 			offset, err := slot(name)
 			if err != nil {
