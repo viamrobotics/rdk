@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -397,6 +398,101 @@ func TestLoopNotStalledTrackingStreamedPoses(t *testing.T) {
 		r.ticks(t, 1)
 		test.That(t, r.l.Status().State, test.ShouldNotEqual, StateStalled)
 	}
+}
+
+// delayedRead is an arm that reaches each commanded point k ticks late, like a real arm's actuator lag.
+func delayedRead(k int) func(*rig) ReadJoints {
+	return func(r *rig) ReadJoints {
+		return func(context.Context) ([]float64, error) {
+			if p := r.out.points(); len(p) > k {
+				return p[len(p)-1-k].Positions, nil
+			}
+			return ur5eHome, nil
+		}
+	}
+}
+
+// A target that reverses inside the stall window: the net displacements of a lagging arm and the target
+// fall out of phase though the arm follows the whole path (seen on an xArm6 replaying teleop).
+func TestLoopNotStalledOnReversals(t *testing.T) {
+	r := newRig(t, rigOpts{read: delayedRead(3)})
+	const amp, period = 30.0, 1.05 // mm, s
+	for i := 0; i < 300; i++ {
+		ts := float64(i) * testDT.Seconds()
+		w := 2 * math.Pi / period
+		ff := [6]float64{amp * w * math.Cos(w*ts) / mmPerM}
+		r.l.SetTarget(offset(t, r.model, r3.Vector{X: amp * math.Sin(w*ts)}), ff)
+		r.ticks(t, 1)
+		test.That(t, r.l.Status().State, test.ShouldNotEqual, StateStalled)
+	}
+}
+
+// Re-sent poses without feed-forward that speed up from a crawl: the arm trails by 1/gain, so in the first
+// second of the faster move it covers well under half of the target's displacement while converging normally.
+func TestLoopNotStalledWhenALaggingArmSpeedsUp(t *testing.T) {
+	r := newRig(t, rigOpts{read: delayedRead(3)})
+	x := 0.0
+	for i := 0; i < 200; i++ {
+		v := 5.0 // mm/s
+		if i >= 75 {
+			v = 100
+		}
+		x += v * testDT.Seconds()
+		r.l.SetTarget(offset(t, r.model, r3.Vector{X: x}), [6]float64{})
+		r.ticks(t, 1)
+		test.That(t, r.l.Status().State, test.ShouldNotEqual, StateStalled)
+	}
+}
+
+// A target that sits nearly still, then steps: the arm answers the step only after its actuator lag, which
+// must not read as a stall at the edge of the window (seen on an xArm6 replaying teleop).
+func TestLoopNotStalledOnAStepAfterRest(t *testing.T) {
+	r := newRig(t, rigOpts{read: delayedRead(5)})
+	x := 0.0
+	for i := 0; i < 120; i++ {
+		ff := [6]float64{0.0005} // 0.5 mm/s: never converged, so the window stays full
+		x += 0.5 * testDT.Seconds()
+		if i == 80 {
+			x += 5
+		}
+		r.l.SetTarget(offset(t, r.model, r3.Vector{X: x}), ff)
+		r.ticks(t, 1)
+		test.That(t, r.l.Status().State, test.ShouldNotEqual, StateStalled)
+	}
+}
+
+// An xArm6 in servo mode answers a start from rest ~200 ms late: a tag slid off quickly from a near
+// stop read as stalled for 160 ms when stallLag was 100 ms.
+func TestLoopNotStalledWhenALateArmSetsOffFast(t *testing.T) {
+	r := newRig(t, rigOpts{read: delayedRead(10), lim: func(l *Limits) { l.MaxLinear = 0.1 }})
+	x, v := 0.0, 0.0005
+	for i := 0; i < 150; i++ {
+		if i >= 80 {
+			v = min(0.15, v+0.15*testDT.Seconds()/0.2) // up to 150 mm/s over 200 ms
+		}
+		x += v * mmPerM * testDT.Seconds()
+		r.l.SetTarget(offset(t, r.model, r3.Vector{X: x}), [6]float64{v})
+		r.ticks(t, 1)
+		test.That(t, r.l.Status().State, test.ShouldNotEqual, StateStalled)
+	}
+}
+
+// An arm held to its joint speed cap is moving as fast as it may: progress, not a stall.
+func TestLoopNotStalledAtTheJointSpeedCap(t *testing.T) {
+	r := newRig(t, rigOpts{lim: func(l *Limits) {
+		for i := range l.Vel {
+			l.Vel[i] = 0.05 // rad/s
+		}
+	}})
+	sawCap := false
+	for i := 0; i < 150; i++ {
+		r.l.SetVelocity([6]float64{0.2}) // far faster than 0.05 rad/s allows
+		r.ticks(t, 1)
+		s := r.l.Status()
+		sawCap = sawCap || slices.Contains(s.LimitedBy, LimitJointSpeed)
+		test.That(t, s.State, test.ShouldNotEqual, StateStalled)
+	}
+	test.That(t, sawCap, test.ShouldBeTrue)
 }
 
 func TestLoopNotStalledWhileTracking(t *testing.T) {

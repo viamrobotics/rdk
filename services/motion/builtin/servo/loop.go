@@ -50,7 +50,8 @@ const (
 	maxSolverFail = 3   // consecutive solver failures that fault the loop
 	tolMM, tolDeg = 2.0, 2.0
 	tickWindow    = 100
-	stallTravel   = 2.0 // mm + deg the target must cover in the stall window for the arm's progress to be judged
+	stallTravel   = 2.0                    // mm + deg the loop must ask for in the stall window for the arm's progress to be judged
+	stallLag      = 250 * time.Millisecond // newest asks the stall check leaves out: an xArm6 answers a start from rest ~200 ms late
 )
 
 // holdFor is how long an update's velocity or feed-forward holds: twice the interval since the previous
@@ -514,6 +515,7 @@ func (l *Loop) Tick(ctx context.Context) error {
 	}
 	st.QCmd, st.QMeas = slices.Clone(l.qCmd), slices.Clone(qm)
 	l.lastReach = ms.convDeg * math.Pi / 180
+	ms.stall.asked = l.asked(ms, ff, scale*speedCapFraction(dq, step, by))
 	l.state = l.nextState(ms, ff != [6]float64{})
 	return nil
 }
@@ -590,14 +592,10 @@ func (l *Loop) measure(target spatialmath.Pose, qm []float64) (measured, error) 
 	}
 	if l.cfg.Task != TaskPointing {
 		em := poseError(tp, tq, mp, mq)
-		norm := 0.0
-		for _, v := range em {
-			norm += v * v
-		}
 		ang := activeAngDeg(em, unitWeights)
 		return measured{
 			posMM: activePosMM(em, unitWeights), angDeg: ang, convDeg: ang,
-			stall: stallSample{norm: math.Sqrt(norm), tp: tp, mp: mp, tq: tq, mq: mq},
+			stall: stallSample{tp: tp, mp: mp, tq: tq, mq: mq},
 		}, nil
 	}
 	Jm, err := Jacobian(l.model, qm)
@@ -621,15 +619,48 @@ func (l *Loop) measure(target spatialmath.Pose, qm []float64) (measured, error) 
 	e1 := tp.Sub(mp).Norm()
 	return measured{
 		posMM: e1 * mmPerM, angDeg: r.Norm() * 180 / math.Pi, convDeg: reach * 180 / math.Pi,
-		stall: stallSample{norm: math.Hypot(e1, reach), tp: tp, mp: mp, tq: tq, mq: mq},
+		stall: stallSample{tp: tp, mp: mp, tq: tq, mq: mq},
 	}, nil
 }
 
-// stallSample is one tick of the stall window: the error norm and the target and measured tool poses.
+// stallSample is one tick of the stall window: the target and measured tool poses, and how far the
+// control law asked the tool to move on that tick (mm + deg).
 type stallSample struct {
-	norm   float64
 	tp, mp r3.Vector // m
 	tq, mq quat.Number
+	asked  float64
+}
+
+// speedCapFraction is the share of the solver's step dq that the joint speed and acceleration caps let
+// through (1 when they didn't bind). A joint position limit leaves it at 1, so an arm pinned at a limit
+// short of its target still reads as stalled.
+func speedCapFraction(dq, step []float64, by Limited) float64 {
+	if by&LimitedJointSpeed == 0 || by&LimitedJointPosition != 0 {
+		return 1
+	}
+	var want, got float64
+	for i := range dq {
+		want, got = want+dq[i]*dq[i], got+step[i]*step[i]
+	}
+	if want == 0 {
+		return 1
+	}
+	return math.Min(1, math.Sqrt(got/want))
+}
+
+// asked is how far, in mm + deg, this tick's control law asks the tool to move: the feed-forward plus gain
+// x the measured error, capped at the TCP speed limits and scaled by frac (the stop ramp times the share
+// the joint speed caps let through). A pointing task's roll is left out, as advance leaves it out of the
+// target.
+func (l *Loop) asked(ms measured, ff [6]float64, frac float64) float64 {
+	lin := r3.Vector{X: ff[0], Y: ff[1], Z: ff[2]}.Add(ms.stall.tp.Sub(ms.stall.mp).Mul(l.cfg.Gain)).Norm()
+	va := r3.Vector{X: ff[3], Y: ff[4], Z: ff[5]}
+	if l.cfg.Task == TaskPointing {
+		at := toolAxis(ms.stall.tq)
+		va = va.Sub(at.Mul(va.Dot(at)))
+	}
+	ang := va.Norm() + l.cfg.Gain*ms.convDeg*math.Pi/180
+	return frac * l.dt * (math.Min(lin, l.limits.MaxLinear)*mmPerM + math.Min(ang, l.limits.MaxAngular)*180/math.Pi)
 }
 
 // travel is how far a pose moved, in the tolerances' mix of mm and degrees.
@@ -639,8 +670,11 @@ func travel(p0, p1 r3.Vector, q0, q1 quat.Number) float64 {
 
 // nextState picks converged, stalled or running. moving means a feed-forward twist is active. Stalled is
 // no progress over the last second while out of tolerance, whatever limited the step (a jammed or
-// out-of-reach arm raises no limit): with a moving target, fed forward or re-sent, the arm covered less
-// than half of the target's travel; with a still one, the error didn't shrink. Caller holds l.mu.
+// out-of-reach arm raises no limit): the arm's measured path covered less than half of the travel the
+// control law asked for, leaving out the newest stallLag of asks. Comparing path lengths, not net
+// displacements, keeps a reversing target and the 1/gain lag of a target that sets off from being read as
+// a stall; the asks are discounted when the joint speed caps bind. An out-of-tolerance error always asks
+// for gain x tolerance, so a window that asked for under stallTravel had nothing to judge. Caller holds l.mu.
 func (l *Loop) nextState(ms measured, moving bool) State {
 	if !moving && ms.posMM <= tolMM && ms.convDeg <= tolDeg {
 		l.errRing = l.errRing[:0]
@@ -654,15 +688,17 @@ func (l *Loop) nextState(ms measured, moving bool) State {
 	if len(l.errRing) < window {
 		return StateRunning
 	}
-	a, b := l.errRing[0], l.errRing[len(l.errRing)-1]
 	off := ms.posMM > tolMM || ms.convDeg > tolDeg
-	if t := travel(a.tp, b.tp, a.tq, b.tq); t > stallTravel {
-		if off && travel(a.mp, b.mp, a.mq, b.mq) < 0.5*t {
-			return StateStalled
+	var asked, moved float64
+	recent := len(l.errRing) - int(math.Round(stallLag.Seconds()*l.cfg.RateHz))
+	for i := 1; i < len(l.errRing); i++ {
+		p, c := l.errRing[i-1], l.errRing[i]
+		if i < recent {
+			asked += c.asked
 		}
-		return StateRunning
+		moved += travel(p.mp, c.mp, p.mq, c.mq)
 	}
-	if off && b.norm > 0.99*a.norm {
+	if off && asked > stallTravel && moved < 0.5*asked {
 		return StateStalled
 	}
 	return StateRunning
