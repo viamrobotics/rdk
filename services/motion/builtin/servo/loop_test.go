@@ -603,3 +603,166 @@ func TestLoopVelocityAfterTargetDropsTarget(t *testing.T) {
 	cp, _ := mustFK(t, r.model, pts[len(pts)-1].Positions)
 	test.That(t, cp.X*mmPerM, test.ShouldAlmostEqual, x, 2) // no drift back toward the old target
 }
+
+// movingRig is a loop whose solver pushes every joint steadily, so it is mid-motion when stopped.
+func movingRig(t *testing.T, o rigOpts) *rig {
+	t.Helper()
+	if o.solver == nil {
+		o.solver = &scriptedSolver{dq: func(int) []float64 { return []float64{0.004, 0.004, 0.004, 0.004, 0.004, 0.004} }}
+	}
+	return newRig(t, o)
+}
+
+// requireTail checks the stream's last batch: more than one point, strictly increasing times at dt
+// spacing continuing from the point before it, rest at the end, and closed once.
+func requireTail(t *testing.T, r *rig) {
+	t.Helper()
+	pts := r.out.points()
+	n := r.out.batches[len(r.out.batches)-1]
+	test.That(t, n, test.ShouldBeGreaterThan, 1)
+	test.That(t, len(pts), test.ShouldBeGreaterThan, n)
+	for i := len(pts) - n; i < len(pts); i++ {
+		test.That(t, pts[i].Time-pts[i-1].Time, test.ShouldEqual, testDT)
+	}
+	last := pts[len(pts)-1]
+	for i := range last.Velocities {
+		test.That(t, last.Velocities[i], test.ShouldEqual, 0)
+		test.That(t, last.Accelerations[i], test.ShouldEqual, 0)
+	}
+	test.That(t, r.out.closed, test.ShouldEqual, 1)
+}
+
+func TestLoopRunCancelSendsTail(t *testing.T) {
+	r := movingRig(t, rigOpts{})
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for len(r.out.points()) < 10 {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
+	test.That(t, r.l.Run(ctx), test.ShouldEqual, context.Canceled)
+	requireTail(t, r)
+}
+
+func TestLoopRunFaultSendsTail(t *testing.T) {
+	var r *rig
+	r = movingRig(t, rigOpts{read: func(r *rig) ReadJoints {
+		return func(context.Context) ([]float64, error) {
+			if p := r.out.points(); len(p) >= 10 {
+				return nil, errors.New("read broke")
+			} else if len(p) > 0 {
+				return p[len(p)-1].Positions, nil
+			}
+			return ur5eHome, nil
+		}
+	}})
+	err := r.l.Run(context.Background())
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldContainSubstring, "read broke")
+	test.That(t, r.l.Status().State, test.ShouldEqual, StateFaulted)
+	requireTail(t, r)
+}
+
+func TestLoopRunArmEndedSendsNoTail(t *testing.T) {
+	r := movingRig(t, rigOpts{cfg: func(c *LoopConfig) { c.Grace = time.Nanosecond }})
+	go func() {
+		for len(r.out.points()) < 10 {
+			time.Sleep(time.Millisecond)
+		}
+		r.out.End(errors.New("arm closed"))
+		for !isDone(r.l) { // let the grace period lapse on the fake clock
+			r.clk.Advance(testDT)
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	err := r.l.Run(context.Background())
+	test.That(t, err, test.ShouldNotBeNil)
+	for _, n := range r.out.batches {
+		test.That(t, n, test.ShouldEqual, 1)
+	}
+}
+
+func TestLoopRunTailErrorStillCloses(t *testing.T) {
+	r := movingRig(t, rigOpts{})
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for len(r.out.points()) < 10 {
+			time.Sleep(time.Millisecond)
+		}
+		r.out.sendErr = errors.New("tail broke")
+		cancel()
+	}()
+	err := r.l.Run(ctx)
+	test.That(t, errors.Is(err, context.Canceled), test.ShouldBeTrue)
+	test.That(t, err.Error(), test.ShouldContainSubstring, "tail broke")
+	test.That(t, r.out.closed, test.ShouldEqual, 1)
+}
+
+func TestLoopRunStopAndDeadmanEndAtRest(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		want State
+		cfg  func(*LoopConfig)
+		stop bool
+	}{
+		{"stop", StateStopped, nil, true},
+		{"deadman", StateStoppedTimeout, func(c *LoopConfig) { c.Timeout = 300 * time.Millisecond }, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var r *rig
+			s := &scriptedSolver{dq: func(int) []float64 { return []float64{0.004, 0.004, 0.004, 0.004, 0.004, 0.004} }}
+			s.onRun = func() { r.clk.Advance(testDT) } // the clock follows the ticks, so the exit is prompt
+			r = movingRig(t, rigOpts{cfg: c.cfg, solver: s})
+			go func() {
+				for len(r.out.points()) < 10 {
+					time.Sleep(time.Millisecond)
+				}
+				if c.stop {
+					r.l.BeginStop(StateStopped)
+				}
+			}()
+			test.That(t, r.l.Run(context.Background()), test.ShouldBeNil)
+			test.That(t, r.l.Status().State, test.ShouldEqual, c.want)
+			pts := r.out.points()
+			for _, v := range pts[len(pts)-1].Velocities {
+				test.That(t, v, test.ShouldEqual, 0)
+			}
+			test.That(t, r.out.closed, test.ShouldEqual, 1)
+		})
+	}
+}
+
+func isDone(l *Loop) bool {
+	select {
+	case <-l.Done():
+		return true
+	default:
+		return false
+	}
+}
+
+func TestLoopRunLateExitSendsNoTail(t *testing.T) {
+	var r *rig
+	r = movingRig(t, rigOpts{
+		cfg: func(c *LoopConfig) { c.TickTimeout = 30 * time.Millisecond },
+		read: func(r *rig) ReadJoints {
+			return func(ctx context.Context) ([]float64, error) {
+				if p := r.out.points(); len(p) >= 10 {
+					r.clk.Advance(500 * time.Millisecond) // the hang
+					<-ctx.Done()
+					return nil, ctx.Err()
+				} else if len(p) > 0 {
+					return p[len(p)-1].Positions, nil
+				}
+				return ur5eHome, nil
+			}
+		},
+	})
+	err := r.l.Run(context.Background())
+	test.That(t, errors.Is(err, context.DeadlineExceeded), test.ShouldBeTrue)
+	for _, n := range r.out.batches {
+		test.That(t, n, test.ShouldEqual, 1)
+	}
+	test.That(t, r.out.closed, test.ShouldEqual, 1)
+}

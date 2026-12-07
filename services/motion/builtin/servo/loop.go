@@ -710,6 +710,9 @@ loop:
 	l.mu.Lock()
 	cause = l.cause
 	l.mu.Unlock()
+	if terr := l.sendTail(ctx, period); terr != nil {
+		cause = errors.Join(cause, terr)
+	}
 	closed := make(chan error, 1)
 	go func() { closed <- l.out.Close() }() // a hung driver can block Close; the goroutine is abandoned on timeout
 	select {
@@ -721,4 +724,49 @@ loop:
 		return errors.Join(cause, errors.New("servo: closing arm stream timed out"))
 	}
 	return cause
+}
+
+// sendTail streams the braking tail for the last commanded step as one batch continuing from lastTime,
+// so the arm's buffer ends at rest. It does nothing if the arm ended the stream, or if the exit is more
+// than a period past lastTime (a hung tick): the buffer is dry and a stale tail would be in the past. It uses a context
+// detached from ctx (Run may be cancelled) bounded by CloseTimeout, and advances qCmd, lastStep and
+// lastTime on success.
+func (l *Loop) sendTail(ctx context.Context, period time.Duration) error {
+	select {
+	case <-l.out.Done():
+		return nil
+	default:
+	}
+	if l.clock().Sub(l.cfg.T0) > l.lastTime+period {
+		return nil
+	}
+	tail := l.limits.BrakeTail(l.qCmd, l.lastStep, l.dt)
+	if len(tail) == 0 {
+		return nil
+	}
+	q, prev, t := slices.Clone(l.qCmd), slices.Clone(l.lastStep), l.lastTime
+	pts := make([]streaming.Point, len(tail))
+	for k, step := range tail {
+		n := len(step)
+		pt := streaming.Point{Positions: make([]float64, n), Velocities: make([]float64, n), Accelerations: make([]float64, n)}
+		for i, s := range step {
+			q[i] += s
+			pt.Positions[i], pt.Velocities[i], pt.Accelerations[i] = q[i], s/l.dt, (s-prev[i])/(l.dt*l.dt)
+		}
+		if k == len(tail)-1 { // the zero step: rest, not the deceleration that reached it
+			clear(pt.Accelerations)
+		}
+		t += period
+		pt.Time = t
+		pts[k], prev = pt, step
+	}
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), l.cfg.CloseTimeout)
+	defer cancel()
+	if err := l.out.Send(sctx, pts); err != nil {
+		return fmt.Errorf("sending braking tail: %w", err)
+	}
+	l.lastTime = t
+	copy(l.qCmd, q)
+	clear(l.lastStep)
+	return nil
 }

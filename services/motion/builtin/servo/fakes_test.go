@@ -35,6 +35,7 @@ type fakeStreamer struct {
 	closed  int
 	block   chan struct{} // if set, Close waits for it
 	sendErr error         // if set, Send fails with it
+	batches []int         // size of each Send
 }
 
 func newFakeStreamer() *fakeStreamer { return &fakeStreamer{done: make(chan struct{})} }
@@ -50,6 +51,7 @@ func (f *fakeStreamer) Send(_ context.Context, p []streaming.Point) error {
 	}
 	f.mu.Lock()
 	f.pts = append(f.pts, p...)
+	f.batches = append(f.batches, len(p))
 	f.mu.Unlock()
 	return nil
 }

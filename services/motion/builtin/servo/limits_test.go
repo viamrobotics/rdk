@@ -168,3 +168,58 @@ func TestApplyReportsWhichLimit(t *testing.T) {
 	_, by = l.Apply([]float64{0.9999}, []float64{0.02}, []float64{0.02}, dt) // braking at Hi
 	test.That(t, by&LimitedJointPosition, test.ShouldNotEqual, Limited(0))
 }
+
+func tailLimits() Limits {
+	return Limits{
+		Lo: []float64{-10, -10}, Hi: []float64{10, 10}, Vel: []float64{5, 5}, Acc: []float64{4, 1},
+	}
+}
+
+func TestBrakeTail(t *testing.T) {
+	const dt = 0.02
+	l := tailLimits()
+	q, last := []float64{0, 0}, []float64{0.05, 0.03}
+	tail := l.BrakeTail(q, last, dt)
+	test.That(t, len(tail), test.ShouldBeGreaterThan, 1)
+	test.That(t, len(tail), test.ShouldEqual, int(math.Ceil(0.03/(1*dt*dt)))) // joint 1 decelerates slowest
+	prev := last
+	for k, s := range tail {
+		for i := range s {
+			test.That(t, math.Abs(s[i]-prev[i]), test.ShouldBeLessThanOrEqualTo, l.Acc[i]*dt*dt*(1+1e-9))
+		}
+		if k < len(tail)-1 {
+			test.That(t, s[0]/last[0], test.ShouldAlmostEqual, s[1]/last[1]) // same direction and zero together
+		}
+		prev = s
+	}
+	for _, v := range tail[len(tail)-1] {
+		test.That(t, v, test.ShouldEqual, 0)
+	}
+}
+
+func TestBrakeTailRespectsPositionLimit(t *testing.T) {
+	const dt = 0.02
+	l := tailLimits()
+	c := l.Acc[0] * dt * dt
+	q := []float64{l.Hi[0] - 5*c, 0} // a few ticks of braking room, moving fast toward the limit
+	last := []float64{brakeCap(5*c, c), 0}
+	test.That(t, last[0], test.ShouldBeGreaterThan, 0)
+	tail := l.BrakeTail(q, last, dt)
+	for _, s := range tail {
+		q[0] += s[0]
+		test.That(t, q[0], test.ShouldBeLessThanOrEqualTo, l.Hi[0]+1e-12)
+	}
+	test.That(t, tail[len(tail)-1][0], test.ShouldEqual, 0)
+}
+
+func TestBrakeTailAtRest(t *testing.T) {
+	test.That(t, len(tailLimits().BrakeTail([]float64{0, 0}, []float64{0, 0}, 0.02)), test.ShouldEqual, 0)
+}
+
+func TestBrakeTailDegenerate(t *testing.T) {
+	l := tailLimits()
+	test.That(t, l.BrakeTail([]float64{0, 0}, []float64{math.NaN(), 0}, 0.02), test.ShouldBeNil)
+	test.That(t, l.BrakeTail([]float64{0, 0}, []float64{math.Inf(1), 0}, 0.02), test.ShouldBeNil)
+	l.Acc[1] = 0
+	test.That(t, l.BrakeTail([]float64{0, 0}, []float64{0.01, 0}, 0.02), test.ShouldBeNil)
+}

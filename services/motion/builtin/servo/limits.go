@@ -3,6 +3,7 @@ package servo
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"go.viam.com/rdk/components/arm"
 	"go.viam.com/rdk/referenceframe"
@@ -166,4 +167,39 @@ func (l Limits) Apply(q, dq, last []float64, dt float64) (step []float64, by Lim
 		}
 	}
 	return step, by
+}
+
+// BrakeTail returns the joint steps (rad per tick) that bring a joint set at q, last moving at step
+// last, to rest: each tick is Apply with a zero target, so all joints decelerate together at the
+// acceleration limits (keeping the direction), stop within the position limits, and the final step is
+// zero. It is empty if last is all zero, and nil if last is non-finite or the arm is not at rest
+// within ceil(max|last|/min(a·dt²))+2 steps (a degenerate acceleration limit).
+func (l Limits) BrakeTail(q, last []float64, dt float64) [][]float64 {
+	peak, c := 0.0, math.Inf(1)
+	for i, v := range last {
+		peak = math.Max(peak, math.Abs(v))
+		c = math.Min(c, l.Acc[i]*dt*dt)
+	}
+	if peak == 0 {
+		return nil
+	}
+	if math.IsNaN(peak) || math.IsInf(peak, 0) || !(c > 0) {
+		return nil
+	}
+	bound := int(math.Ceil(peak/c)) + 2
+	var tail [][]float64
+	q, last = slices.Clone(q), slices.Clone(last)
+	zero := make([]float64, len(q))
+	for len(tail) < bound {
+		step, _ := l.Apply(q, zero, last, dt)
+		for i, s := range step {
+			q[i] += s
+		}
+		tail = append(tail, step)
+		last = step
+		if !slices.ContainsFunc(last, func(v float64) bool { return v != 0 }) {
+			return tail
+		}
+	}
+	return nil
 }
