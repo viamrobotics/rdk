@@ -369,7 +369,9 @@ func tryOnlyMovingComponentsThatNeedToMove(ctx context.Context, psc *PlanSegment
 			updatedStep.Put(component, prevInputs)
 		}
 
-		if backErr := psc.CheckPath(ctx, prevStep, updatedStep, false, nil); backErr != nil {
+		checkFinalPosition := idx == len(steps)-1
+		if backErr := psc.CheckPath(ctx, prevStep, updatedStep, checkFinalPosition, nil); backErr != nil {
+			// The final position on the forward check was already validated.
 			if forwardErr := psc.CheckPath(ctx, prevStep, currStep, false, nil); forwardErr != nil {
 				// We could try to more selectively unwind, but for simplicity just return with the
 				// original, already checked values.
