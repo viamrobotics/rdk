@@ -25,6 +25,7 @@ import (
 
 	"github.com/jhump/protoreflect/desc"
 	"github.com/pkg/errors"
+	commonpb "go.viam.com/api/common/v1"
 
 	"go.viam.com/rdk/cloud"
 	"go.viam.com/rdk/spatialmath"
@@ -249,6 +250,22 @@ type Shaped interface {
 	// Geometries returns the list of geometries associated with the resource, in any order. The poses of the geometries reflect their
 	// current location relative to the frame of the resource.
 	Geometries(context.Context, map[string]interface{}) ([]spatialmath.Geometry, error)
+}
+
+// Modeled3D is any resource that can serve 3D models (meshes) of itself, keyed by the name of the
+// link or part each mesh belongs to. It is the mesh counterpart of [Shaped].
+//
+// Get3DModels example:
+//
+//	// This example shows using Get3DModels with a gripper component.
+//	myGripper, err := gripper.FromProvider(machine, "my_gripper")
+//
+//	if modeled, ok := myGripper.(resource.Modeled3D); ok {
+//	   models, err := modeled.Get3DModels(context.Background(), nil)
+//	}
+type Modeled3D interface {
+	// Get3DModels returns the 3D models of the resource keyed by link or part name.
+	Get3DModels(ctx context.Context, extra map[string]interface{}) (map[string]*commonpb.Mesh, error)
 }
 
 // ErrDoUnimplemented is returned if the DoCommand methods is not implemented.

@@ -79,3 +79,19 @@ func (c *client) Geometries(ctx context.Context, extra map[string]interface{}) (
 	}
 	return referenceframe.NewGeometriesFromProto(resp.GetGeometries())
 }
+
+// Get3DModels returns the 3D models of the generic component.
+func (c *client) Get3DModels(ctx context.Context, extra map[string]interface{}) (map[string]*commonpb.Mesh, error) {
+	ext, err := protoutils.StructToStructPb(extra)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.client.Get3DModels(ctx, &commonpb.Get3DModelsRequest{
+		Name:  c.name,
+		Extra: ext,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp.GetModels(), nil
+}

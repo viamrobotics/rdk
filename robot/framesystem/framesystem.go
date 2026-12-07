@@ -8,6 +8,7 @@ import (
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/pkg/errors"
+	commonpb "go.viam.com/api/common/v1"
 	"go.viam.com/utils/trace"
 
 	rdkgrpc "go.viam.com/rdk/grpc"
@@ -91,6 +92,39 @@ func GeometriesWithFallback(ctx context.Context, res ShapedInputEnabled, extra m
 		return nil, err
 	}
 	return GeometriesFromKinematics(ctx, res)
+}
+
+// Get3DModelsWithFallback asks a resource for its 3D models and, when it has none of its own or
+// says the method is not implemented, serves the visual meshes its kinematic model carries. A
+// resource that is not a [resource.Modeled3D] and has no visual meshes gets an empty result; any
+// other error from the resource is returned as is.
+func Get3DModelsWithFallback(
+	ctx context.Context,
+	res resource.Resource,
+	extra map[string]interface{},
+) (map[string]*commonpb.Mesh, error) {
+	var models map[string]*commonpb.Mesh
+	var err error
+	if modeled, ok := res.(resource.Modeled3D); ok {
+		models, err = modeled.Get3DModels(ctx, extra)
+		if err != nil && !rdkgrpc.IsUnimplementedError(err) {
+			return nil, err
+		}
+		if len(models) > 0 {
+			return models, nil
+		}
+	}
+	if kinematic, ok := res.(InputEnabled); ok {
+		if model, kerr := kinematic.Kinematics(ctx); kerr == nil {
+			if fromModel := referenceframe.VisualMeshes(model); len(fromModel) > 0 {
+				return fromModel, nil
+			}
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return models, nil
 }
 
 // GeometriesFromKinematics poses a resource's collision geometry at its current inputs. A
