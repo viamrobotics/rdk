@@ -28,8 +28,28 @@ const (
 // out of reach.
 var benchScale = map[string]float64{"so101/policy_aligned": 0.5}
 
+// limiter turns a solver's raw joint step into the step to command, as Limits.Apply does in the loop.
+type limiter interface {
+	Name() string
+	Step(q, dq, last []float64) ([]float64, Limited)
+	Close()
+}
+
+type applyLimiter struct{ l Limits }
+
+func (a applyLimiter) Name() string { return "apply" }
+func (a applyLimiter) Step(q, dq, last []float64) ([]float64, Limited) {
+	return a.l.Apply(q, dq, last, benchDt)
+}
+func (applyLimiter) Close() {}
+
+// newLimiter builds a limiter for one run, given that run's limits and start joints.
+type newLimiter func(t testing.TB, l Limits, q0 []float64) limiter
+
+func newApply(_ testing.TB, l Limits, _ []float64) limiter { return applyLimiter{l} }
+
 type benchResult struct {
-	Model, Path, Solver          string
+	Model, Path, Solver, Limiter string
 	TickP50, TickP99, TickMax    time.Duration
 	RMSmm, MaxMM                 float64
 	LimitedTicks, BranchChanges  int
@@ -256,7 +276,7 @@ func pctile[T int | time.Duration](v []T, p float64) T {
 
 // runPath steps the solver through Limits.Apply against a perfect arm at 50 Hz, holding the latest target
 // between path samples with zero feed-forward.
-func runPath(t testing.TB, model string, path benchPath, s Solver) benchResult {
+func runPath(t testing.TB, model string, path benchPath, s Solver, nl newLimiter) benchResult {
 	t.Helper()
 	m := loadModel(t, model)
 	l, task := testLimits(t, m), benchTask(model)
@@ -278,6 +298,9 @@ func runPath(t testing.TB, model string, path benchPath, s Solver) benchResult {
 	if path.Start != nil {
 		q = append([]float64(nil), path.Start...)
 	}
+	lim := nl(t, l, q)
+	defer lim.Close()
+	res.Limiter = lim.Name()
 	var ticks []time.Duration
 	var evals []int
 	var sumSq, clampSq float64
@@ -316,7 +339,7 @@ func runPath(t testing.TB, model string, path benchPath, s Solver) benchResult {
 		for _, d := range dq {
 			res.RawStepMaxRad = math.Max(res.RawStepMaxRad, math.Abs(d))
 		}
-		step, by := l.Apply(q, dq, last, benchDt)
+		step, by := lim.Step(q, dq, last)
 		if by != 0 {
 			res.LimitedTicks++
 			var c float64
@@ -376,7 +399,7 @@ func TestSolverBench(t *testing.T) {
 		for _, path := range paths {
 			for _, name := range names {
 				runtime.GC() // keep harness allocations out of the timed ticks
-				r := runPath(t, model, path, solvers[name])
+				r := runPath(t, model, path, solvers[name], newApply)
 				t.Logf("%-6s %-15s %-9s p99=%-9v rms=%6.2f max=%7.2f lim=%4d br=%d evalsP99=%d fail=%d over=%d",
 					r.Model, r.Path, r.Solver, r.TickP99, r.RMSmm, r.MaxMM, r.LimitedTicks, r.BranchChanges, r.EvalsP99, r.Failures, r.Overruns)
 				results = append(results, r)
