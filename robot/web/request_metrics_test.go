@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"testing"
+	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -27,11 +28,12 @@ import (
 )
 
 type durationPoint struct {
-	resourceName, method string
-	code                 codes.Code
+	resourceName, service, method string
+	code                          codes.Code
 }
 
-// collectDurations returns the number of recorded requests per resource, method, and status code.
+// collectDurations returns the number of recorded requests per resource, service, method, and
+// status code.
 func collectDurations(t *testing.T, reader *sdkmetric.ManualReader) map[durationPoint]uint64 {
 	t.Helper()
 	var rm metricdata.ResourceMetrics
@@ -51,6 +53,7 @@ func collectDurations(t *testing.T, reader *sdkmetric.ManualReader) map[duration
 				}
 				counts[durationPoint{
 					resourceName: value(ResourceNameAttribute).AsString(),
+					service:      value(semconv.RPCServiceKey).AsString(),
 					method:       value(semconv.RPCMethodKey).AsString(),
 					code:         codes.Code(value(semconv.RPCGRPCStatusCodeKey).AsInt64()),
 				}] += dp.Count
@@ -59,6 +62,13 @@ func collectDurations(t *testing.T, reader *sdkmetric.ManualReader) map[duration
 	}
 	return counts
 }
+
+const (
+	robotService     = "viam.robot.v1.RobotService"
+	echoService      = "viam.component.testecho.v1.TestEchoService"
+	genericComponent = "viam.component.generic.v1.GenericService"
+	genericService   = "viam.service.generic.v1.GenericService"
+)
 
 func TestRequestDurationMetric(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
@@ -127,11 +137,34 @@ func TestRequestDurationMetric(t *testing.T) {
 	test.That(t, status.Code(err), test.ShouldEqual, codes.Unknown)
 
 	test.That(t, collectDurations(t, reader), test.ShouldResemble, map[durationPoint]uint64{
-		{resourceName: "", method: "GetMachineStatus", code: codes.OK}:           1,
-		{resourceName: "test1", method: "Echo", code: codes.OK}:                  2,
-		{resourceName: "test2", method: "Echo", code: codes.OK}:                  1,
-		{resourceName: "test1", method: "EchoMultiple", code: codes.OK}:          1,
-		{resourceName: "generictest", method: "DoCommand", code: codes.Unknown}:  1,
-		{resourceName: "generictest", method: "DoCommand", code: codes.Internal}: 1,
+		{"", robotService, "GetMachineStatus", codes.OK}:             1,
+		{"test1", echoService, "Echo", codes.OK}:                     2,
+		{"test2", echoService, "Echo", codes.OK}:                     1,
+		{"test1", echoService, "EchoMultiple", codes.OK}:             1,
+		{"generictest", genericService, "DoCommand", codes.Unknown}:  1,
+		{"generictest", genericService, "DoCommand", codes.Internal}: 1,
+	})
+}
+
+func TestRequestDurationSeparatesAmbiguousShortPaths(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	defer func() { test.That(t, provider.Shutdown(context.Background()), test.ShouldBeNil) }()
+	histogram, err := provider.Meter("test").Float64Histogram(RequestDurationMetric)
+	test.That(t, err, test.ShouldBeNil)
+	d := &requestDuration{histogram: histogram}
+
+	component := extractViamAPI("/" + genericComponent + "/DoCommand")
+	service := extractViamAPI("/" + genericService + "/DoCommand")
+	test.That(t, component.shortPath, test.ShouldEqual, service.shortPath)
+
+	ctx := context.Background()
+	d.record(ctx, "", component, time.Millisecond, nil)
+	d.record(ctx, "", service, time.Millisecond, nil)
+	d.record(ctx, "", service, time.Millisecond, nil)
+
+	test.That(t, collectDurations(t, reader), test.ShouldResemble, map[durationPoint]uint64{
+		{"", genericComponent, "DoCommand", codes.OK}: 1,
+		{"", genericService, "DoCommand", codes.OK}:   2,
 	})
 }

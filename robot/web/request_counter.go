@@ -477,7 +477,7 @@ func (rc *RequestCounter) UnaryInterceptor(
 			if panicked {
 				recordErr = errHandlerPanicked
 			}
-			rc.duration.record(ctx, requestCounterKey, resourceName, apiMethod, elapsed, recordErr)
+			rc.duration.record(ctx, resourceName, apiMethod, elapsed, recordErr)
 		}()
 	}
 
@@ -613,11 +613,11 @@ func (rc *RequestCounter) StreamInterceptor(
 			if panicked {
 				err = errHandlerPanicked
 			}
-			requestKey, resourceName := apiMethod.shortPath, ""
+			resourceName := ""
 			if target := wrappedStream.target.Load(); target != nil {
-				requestKey, resourceName = target.requestKey, target.resourceName
+				resourceName = target.resourceName
 			}
-			rc.duration.record(ss.Context(), requestKey, resourceName, apiMethod, time.Since(start), err)
+			rc.duration.record(ss.Context(), resourceName, apiMethod, time.Since(start), err)
 		}()
 		err = handler(srv, &wrappedStream)
 		panicked = false

@@ -30,9 +30,11 @@ const (
 // returns to the client.
 var errHandlerPanicked = status.Error(codes.Internal, "handler panicked")
 
+// requestDurationKey uses the full method because short paths are ambiguous: the generic component
+// and generic service APIs are both GenericService.
 type requestDurationKey struct {
-	requestKey string
-	code       codes.Code
+	fullMethod, resourceName string
+	code                     codes.Code
 }
 
 type requestDuration struct {
@@ -54,15 +56,14 @@ func (rc *RequestCounter) initMetrics() {
 	rc.duration = &requestDuration{histogram: histogram}
 }
 
-// record records a finished request to method on resourceName ("" for none). requestKey must
-// uniquely identify the resource and method; see buildRCKey.
+// record records a finished request to method on resourceName ("" for none).
 func (d *requestDuration) record(
-	ctx context.Context, requestKey, resourceName string, method apiMethod, elapsed time.Duration, err error,
+	ctx context.Context, resourceName string, method apiMethod, elapsed time.Duration, err error,
 ) {
 	if d == nil {
 		return
 	}
-	key := requestDurationKey{requestKey, status.Code(err)}
+	key := requestDurationKey{method.full, resourceName, status.Code(err)}
 	opt, ok := d.attrs.Load(key)
 	if !ok {
 		kvs := []attribute.KeyValue{
