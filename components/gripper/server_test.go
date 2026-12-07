@@ -185,6 +185,63 @@ func TestServer(t *testing.T) {
 		test.That(t, err, test.ShouldBeError, errBroken)
 	})
 
+	t.Run("Get3DModels", func(t *testing.T) {
+		t.Cleanup(func() {
+			injectGripper.Get3DModelsFunc = nil
+			injectGripper2.Get3DModelsFunc = nil
+		})
+		var gotExtra map[string]interface{}
+		injectGripper.Get3DModelsFunc = func(ctx context.Context, extra map[string]interface{}) (map[string]*pbcommon.Mesh, error) {
+			gotExtra = extra
+			return map[string]*pbcommon.Mesh{"finger": {ContentType: "glb", Mesh: []byte("finger glb")}}, nil
+		}
+		ext, err := protoutils.StructToStructPb(map[string]interface{}{"foo": "bar"})
+		test.That(t, err, test.ShouldBeNil)
+		resp, err := gripperServer.Get3DModels(context.Background(), &pbcommon.Get3DModelsRequest{Name: testGripperName, Extra: ext})
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, resp.GetModels(), test.ShouldHaveLength, 1)
+		test.That(t, string(resp.GetModels()["finger"].GetMesh()), test.ShouldEqual, "finger glb")
+		test.That(t, gotExtra, test.ShouldResemble, map[string]interface{}{"foo": "bar"})
+
+		errModelsFailed := errors.New("can't get 3d models")
+		injectGripper2.Get3DModelsFunc = func(ctx context.Context, extra map[string]interface{}) (map[string]*pbcommon.Mesh, error) {
+			return nil, errModelsFailed
+		}
+		_, err = gripperServer.Get3DModels(context.Background(), &pbcommon.Get3DModelsRequest{Name: testGripperName2})
+		test.That(t, err, test.ShouldBeError, errModelsFailed)
+
+		_, err = gripperServer.Get3DModels(context.Background(), &pbcommon.Get3DModelsRequest{Name: missingGripperName})
+		test.That(t, err.Error(), test.ShouldContainSubstring, errGripperNotFound.Error())
+
+		// with no models of its own the gripper answers Unimplemented, unless its model carries visual meshes
+		t.Cleanup(func() { injectGripper.KinematicsFunc = nil })
+		jawModel := func(withVisual bool) (referenceframe.Model, error) {
+			box, err := spatialmath.NewBox(spatialmath.NewZeroPose(), r3.Vector{X: 1, Y: 1, Z: 1}, "jaw")
+			if err != nil {
+				return nil, err
+			}
+			model, err := gripper.MakeModel(testGripperName, []spatialmath.Geometry{box})
+			if err != nil || !withVisual {
+				return model, err
+			}
+			sm, ok := model.(*referenceframe.SimpleModel)
+			test.That(t, ok, test.ShouldBeTrue)
+			return sm, sm.SetVisualGeometries("jaw", []spatialmath.GeometryConfig{
+				{Type: spatialmath.MeshType, MeshData: []byte("visual glb"), MeshContentType: "glb"},
+			})
+		}
+		injectGripper.Get3DModelsFunc = nil
+		injectGripper.KinematicsFunc = func(ctx context.Context) (referenceframe.Model, error) { return jawModel(false) }
+		_, err = gripperServer.Get3DModels(context.Background(), &pbcommon.Get3DModelsRequest{Name: testGripperName})
+		test.That(t, rdkgrpc.IsUnimplementedError(err), test.ShouldBeTrue)
+
+		injectGripper.KinematicsFunc = func(ctx context.Context) (referenceframe.Model, error) { return jawModel(true) }
+		resp, err = gripperServer.Get3DModels(context.Background(), &pbcommon.Get3DModelsRequest{Name: testGripperName})
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, resp.GetModels(), test.ShouldHaveLength, 1)
+		test.That(t, string(resp.GetModels()["jaw"].GetMesh()), test.ShouldEqual, "visual glb")
+	})
+
 	t.Run("GetCurrentInputs", func(t *testing.T) {
 		expectedInputs := []referenceframe.Input{1.5, 2.5}
 		injectGripper.CurrentInputsFunc = func(ctx context.Context) ([]referenceframe.Input, error) {
