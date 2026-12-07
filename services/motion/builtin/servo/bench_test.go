@@ -58,6 +58,10 @@ type benchResult struct {
 	EvalsP50, EvalsP99, Failures int
 	Overruns                     int // ticks whose solve exceeded the tick period (benchDt)
 
+	VelViolations, AccViolations int     // ticks where a joint's |step|/dt or |Δstep|/dt² exceeds 1.001 × its cap
+	ReactionMs                   float64 // reversal path: ms from the reversal until the TCP's x velocity turns negative; -1 when not measured or never
+	PathReversals                int     // trajex only: waypoints that turned the path back on itself
+
 	// Rotation error of the arm against the held target, each tick before the step: rotVec(target, FK) for
 	// TaskPose, the tool-axis angle for TaskPointing.
 	RotRMSDeg, RotMaxDeg float64
@@ -93,6 +97,8 @@ type benchPath struct {
 	Abs  []spatialmath.Pose
 	// Start overrides the anchor as the arm's initial joints (the first Abs target is FK of Start).
 	Start []float64
+	// ReverseAt is the time in seconds from the path start of a target reversal in x; 0 means none.
+	ReverseAt float64
 }
 
 func (p benchPath) len() int {
@@ -217,7 +223,20 @@ func adversarialPaths(t testing.TB, model string) []benchPath {
 		pl.T = append(pl.T, end0+float64(i)*benchDt)
 		pl.Abs = append(pl.Abs, pl.Abs[len(pl.Abs)-1])
 	}
-	return []benchPath{sw, pl}
+	// reversal: +x at 50 mm/s for 1 s, then back at 50 mm/s, then hold 1 s; amplitude capped by reach.
+	amp := math.Min(50, xFail-10)
+	test.That(t, amp, test.ShouldBeGreaterThan, 10) // else ReverseAt <= 0 reads as "no reversal"
+	rv := benchPath{Name: "reversal", ReverseAt: amp / 50}
+	for i := 0; ; i++ {
+		ts := float64(i) * benchDt
+		if ts > 2*rv.ReverseAt+1 {
+			break
+		}
+		x := 50 * math.Max(0, math.Min(ts, 2*rv.ReverseAt-ts))
+		rv.T = append(rv.T, ts)
+		rv.Abs = append(rv.Abs, at(x))
+	}
+	return []benchPath{sw, pl, rv}
 }
 
 // countBranchChanges counts windows of benchWindow ticks where some joint changes by more than 30° (endpoint to
@@ -301,6 +320,8 @@ func runPath(t testing.TB, model string, path benchPath, s Solver, nl newLimiter
 	lim := nl(t, l, q)
 	defer lim.Close()
 	res.Limiter = lim.Name()
+	res.ReactionMs = -1
+	prevX := benchPose(t, m, q).Point().X
 	var ticks []time.Duration
 	var evals []int
 	var sumSq, clampSq float64
@@ -316,6 +337,11 @@ func runPath(t testing.TB, model string, path benchPath, s Solver, nl newLimiter
 		}
 		tgt := target(idx)
 		qs, tgts = append(qs, append([]float64(nil), q...)), append(tgts, tgt)
+		x := benchPose(t, m, q).Point().X
+		if path.ReverseAt > 0 && now-t0 >= path.ReverseAt && res.ReactionMs < 0 && (x-prevX)/benchDt < 0 {
+			res.ReactionMs = (now - t0 - path.ReverseAt) * 1000
+		}
+		prevX = x
 		e := benchPose(t, m, q).Point().Distance(tgt.Point())
 		sumSq += e * e
 		res.MaxMM = math.Max(res.MaxMM, e)
@@ -340,6 +366,18 @@ func runPath(t testing.TB, model string, path benchPath, s Solver, nl newLimiter
 			res.RawStepMaxRad = math.Max(res.RawStepMaxRad, math.Abs(d))
 		}
 		step, by := lim.Step(q, dq, last)
+		for i := range step {
+			if math.Abs(step[i])/benchDt > 1.001*l.Vel[i] {
+				res.VelViolations++
+				break
+			}
+		}
+		for i := range step {
+			if math.Abs(step[i]-last[i])/(benchDt*benchDt) > 1.001*l.Acc[i] {
+				res.AccViolations++
+				break
+			}
+		}
 		if by != 0 {
 			res.LimitedTicks++
 			var c float64
