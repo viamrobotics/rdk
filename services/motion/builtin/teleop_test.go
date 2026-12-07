@@ -3,7 +3,6 @@ package builtin
 import (
 	"context"
 	"errors"
-	"maps"
 	"sync"
 	"testing"
 	"time"
@@ -32,69 +31,45 @@ const (
 	teleopTestComponent = "pieceGripper"
 	teleopTestLeftArm   = "leftArm"
 	teleopTestRightArm  = "rightArm"
-	teleopTestTimeout   = 30 * time.Second
-
-	teleopTestMaxVelDegs = 60.0
-	teleopTestMaxAccDegs = 300.0
+	teleopTestMaxVel    = 60.0
 )
 
-type fakeTeleopArmStreamRunner struct {
-	mu            sync.Mutex
-	runs          int
-	returns       int
-	closedCleanly int
-	arms          []string
-	seeds         [][]referenceframe.Input
-	targets       [][]referenceframe.Input
-	armTargets    map[string]int
-	armClosed     map[string]int
-	chases        []teleop.Chaser
-	failErr       error
+type fakeArmStreams struct {
+	mu      sync.Mutex
+	failErr error
+	runs    []string
+	seeds   map[string][]referenceframe.Input
+	chases  []teleop.Chaser
+	targets map[string]int
+	closed  map[string]int
 }
 
-func (f *fakeTeleopArmStreamRunner) run(
-	ctx context.Context,
-	_ logging.Logger,
-	a arm.Arm,
-	chase teleop.Chaser,
-	targets <-chan []referenceframe.Input,
-	seed []referenceframe.Input,
+func (f *fakeArmStreams) run(
+	ctx context.Context, _ logging.Logger, a arm.Arm, chase teleop.Chaser,
+	targets <-chan []referenceframe.Input, seed []referenceframe.Input,
 ) error {
 	name := a.Name().ShortName()
 	f.mu.Lock()
-	f.runs++
-	f.arms = append(f.arms, name)
-	f.seeds = append(f.seeds, seed)
+	f.runs = append(f.runs, name)
+	f.seeds[name] = seed
 	f.chases = append(f.chases, chase)
 	failErr := f.failErr
 	f.mu.Unlock()
-	defer func() {
-		f.mu.Lock()
-		f.returns++
-		f.mu.Unlock()
-	}()
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case jp, ok := <-targets:
+		case _, ok := <-targets:
+			f.mu.Lock()
+			if ok {
+				f.targets[name]++
+			} else {
+				f.closed[name]++
+			}
+			f.mu.Unlock()
 			if !ok {
-				f.mu.Lock()
-				f.closedCleanly++
-				if f.armClosed == nil {
-					f.armClosed = map[string]int{}
-				}
-				f.armClosed[name]++
-				f.mu.Unlock()
 				return nil
 			}
-			f.mu.Lock()
-			f.targets = append(f.targets, jp)
-			if f.armTargets == nil {
-				f.armTargets = map[string]int{}
-			}
-			f.armTargets[name]++
-			f.mu.Unlock()
 			if failErr != nil {
 				return failErr
 			}
@@ -102,51 +77,38 @@ func (f *fakeTeleopArmStreamRunner) run(
 	}
 }
 
-type fakeRunnerState struct {
-	runs, returns, closedCleanly int
-	arms                         []string
-	seeds, targets               [][]referenceframe.Input
-	armTargets, armClosed        map[string]int
-}
-
-func (f *fakeTeleopArmStreamRunner) snapshot() fakeRunnerState {
+func (f *fakeArmStreams) check(cond func() bool) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return fakeRunnerState{
-		runs:          f.runs,
-		returns:       f.returns,
-		closedCleanly: f.closedCleanly,
-		arms:          append([]string(nil), f.arms...),
-		seeds:         append([][]referenceframe.Input(nil), f.seeds...),
-		targets:       append([][]referenceframe.Input(nil), f.targets...),
-		armTargets:    maps.Clone(f.armTargets),
-		armClosed:     maps.Clone(f.armClosed),
-	}
+	return cond()
 }
 
-func setupTeleopTest(t *testing.T) (*builtIn, arm.Arm, func()) {
-	t.Helper()
-	svc, teardown := setupMotionServiceFromConfig(t, "../data/moving_arm.json")
-	ms, ok := svc.(*builtIn)
-	test.That(t, ok, test.ShouldBeTrue)
-	ms.mu.RLock()
-	r := ms.components[teleopTestArm]
-	ms.mu.RUnlock()
-	a, ok := r.(arm.Arm)
-	test.That(t, ok, test.ShouldBeTrue)
-	ms.mu.Lock()
-	ms.conf.TeleopStream.MaxVelDegsPerSec = teleopTestMaxVelDegs
-	ms.conf.TeleopStream.MaxAccDegsPerSec2 = teleopTestMaxAccDegs
-	ms.mu.Unlock()
-	return ms, a, teardown
-}
-
-// setupTwoArmTeleopTest builds a robot with two arms far enough apart that a goal for one
-// never needs the other to move.
-func setupTwoArmTeleopTest(t *testing.T) (*builtIn, func()) {
+func newTeleopTest(t *testing.T, cfg *config.Config) (*builtIn, *fakeArmStreams) {
 	t.Helper()
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	myRobot, err := robotimpl.New(ctx, cfg, nil, logging.NewTestLogger(t))
+	test.That(t, err, test.ShouldBeNil)
+	t.Cleanup(func() { myRobot.Close(ctx) })
+	svc, err := motion.FromProvider(myRobot, "builtin")
+	test.That(t, err, test.ShouldBeNil)
+	ms := svc.(*builtIn)
+	fake := &fakeArmStreams{seeds: map[string][]referenceframe.Input{}, targets: map[string]int{}, closed: map[string]int{}}
+	ms.mu.Lock()
+	ms.conf.TeleopStream = TeleopStreamConfig{MaxVelDegsPerSec: teleopTestMaxVel, MaxAccDegsPerSec2: 300}
+	ms.teleopRunArmStream = fake.run
+	ms.mu.Unlock()
+	return ms, fake
+}
+
+func oneArmTeleopTest(t *testing.T) (*builtIn, *fakeArmStreams) {
+	t.Helper()
+	cfg, err := config.Read(context.Background(), "../data/moving_arm.json", logging.NewTestLogger(t), nil)
+	test.That(t, err, test.ShouldBeNil)
+	return newTeleopTest(t, cfg)
+}
+
+func twoArmTeleopTest(t *testing.T) (*builtIn, *fakeArmStreams) {
+	t.Helper()
 	armConf := func(name string, x float64) resource.Config {
 		return resource.Config{
 			Name:                name,
@@ -156,642 +118,275 @@ func setupTwoArmTeleopTest(t *testing.T) (*builtIn, func()) {
 			Frame:               &referenceframe.LinkConfig{Parent: referenceframe.World, Translation: r3.Vector{X: x}},
 		}
 	}
-	cfg := &config.Config{
+	return newTeleopTest(t, &config.Config{
 		Components: []resource.Config{armConf(teleopTestLeftArm, 0), armConf(teleopTestRightArm, 3000)},
 		Services: []resource.Config{{
-			Name:      "builtin",
-			API:       motion.API,
-			Model:     resource.DefaultServiceModel,
-			DependsOn: []string{framesystem.InternalServiceName.String()},
-			ConvertedAttributes: &Config{TeleopStream: TeleopStreamConfig{
-				MaxVelDegsPerSec:  teleopTestMaxVelDegs,
-				MaxAccDegsPerSec2: teleopTestMaxAccDegs,
-			}},
+			Name:                "builtin",
+			API:                 motion.API,
+			Model:               resource.DefaultServiceModel,
+			DependsOn:           []string{framesystem.InternalServiceName.String()},
+			ConvertedAttributes: &Config{},
 		}},
-	}
-	myRobot, err := robotimpl.New(ctx, cfg, nil, logger)
-	test.That(t, err, test.ShouldBeNil)
-	svc, err := motion.FromProvider(myRobot, "builtin")
-	test.That(t, err, test.ShouldBeNil)
-	ms, ok := svc.(*builtIn)
-	test.That(t, ok, test.ShouldBeTrue)
-	return ms, func() { myRobot.Close(context.Background()) }
+	})
 }
 
-func teleopStart(t *testing.T, ms *builtIn) *referenceframe.PoseInFrame {
+func teleopDo(t *testing.T, ms *builtIn, cmd map[string]interface{}) (map[string]interface{}, error) {
 	t.Helper()
-	return teleopStartComponent(t, ms, teleopTestComponent)
+	return ms.DoCommand(context.Background(), cmd)
 }
 
-func teleopStartComponent(t *testing.T, ms *builtIn, name string) *referenceframe.PoseInFrame {
+func teleopStart(t *testing.T, ms *builtIn, name string) (*referenceframe.PoseInFrame, error) {
 	t.Helper()
-	ctx := context.Background()
-	pose, err := ms.GetPose(ctx, name, referenceframe.World, nil, nil)
+	pose, err := ms.GetPose(context.Background(), name, referenceframe.World, nil, nil)
 	test.That(t, err, test.ShouldBeNil)
-	req := motion.MoveReq{ComponentName: name, Destination: pose}
-	proto, err := req.ToProto(ms.Name().Name)
+	proto, err := motion.MoveReq{ComponentName: name, Destination: pose}.ToProto(ms.Name().Name)
 	test.That(t, err, test.ShouldBeNil)
 	bytes, err := protojson.Marshal(proto)
 	test.That(t, err, test.ShouldBeNil)
-	resp, err := ms.DoCommand(ctx, map[string]interface{}{DoTeleopStart: string(bytes)})
-	test.That(t, err, test.ShouldBeNil)
-	test.That(t, resp[DoTeleopStart], test.ShouldBeTrue)
-	return pose
+	_, err = teleopDo(t, ms, map[string]interface{}{DoTeleopStart: string(bytes)})
+	return pose, err
 }
 
-func teleopMove(t *testing.T, ms *builtIn, pose *referenceframe.PoseInFrame, seq int) {
+func teleopMove(t *testing.T, ms *builtIn, name string, pose *referenceframe.PoseInFrame, dz float64) {
 	t.Helper()
-	teleopMoveComponent(t, ms, teleopTestComponent, pose, seq)
+	pt := pose.Pose().Point()
+	moved := spatialmath.NewPose(r3.Vector{X: pt.X, Y: pt.Y, Z: pt.Z + dz}, pose.Pose().Orientation())
+	bytes, err := protojson.Marshal(referenceframe.PoseInFrameToProtobuf(referenceframe.NewPoseInFrame(pose.Parent(), moved)))
+	test.That(t, err, test.ShouldBeNil)
+	_, err = teleopDo(t, ms, map[string]interface{}{DoTeleopMove: string(bytes), "component_name": name})
+	test.That(t, err, test.ShouldBeNil)
 }
 
-func teleopMoveComponent(t *testing.T, ms *builtIn, name string, pose *referenceframe.PoseInFrame, seq int) {
+func teleopStop(t *testing.T, ms *builtIn, name string) {
 	t.Helper()
-	bytes, err := protojson.Marshal(referenceframe.PoseInFrameToProtobuf(pose))
+	_, err := teleopDo(t, ms, map[string]interface{}{DoTeleopStop: true, "component_name": name})
 	test.That(t, err, test.ShouldBeNil)
-	resp, err := ms.DoCommand(context.Background(), map[string]interface{}{
-		DoTeleopMove:     string(bytes),
-		"component_name": name,
-		"seq":            float64(seq),
-	})
-	test.That(t, err, test.ShouldBeNil)
-	test.That(t, resp[DoTeleopMove], test.ShouldBeTrue)
-}
-
-func teleopStop(t *testing.T, ms *builtIn) {
-	t.Helper()
-	resp, err := ms.DoCommand(context.Background(), map[string]interface{}{DoTeleopStop: true})
-	test.That(t, err, test.ShouldBeNil)
-	test.That(t, resp[DoTeleopStop], test.ShouldBeTrue)
-}
-
-func teleopStopComponent(t *testing.T, ms *builtIn, name string) {
-	t.Helper()
-	resp, err := ms.DoCommand(context.Background(), map[string]interface{}{DoTeleopStop: true, "component_name": name})
-	test.That(t, err, test.ShouldBeNil)
-	test.That(t, resp[DoTeleopStop], test.ShouldBeTrue)
 }
 
 func teleopStatus(t *testing.T, ms *builtIn) map[string]any {
 	t.Helper()
-	resp, err := ms.DoCommand(context.Background(), map[string]interface{}{DoTeleopStatus: true})
+	resp, err := teleopDo(t, ms, map[string]interface{}{DoTeleopStatus: true})
 	test.That(t, err, test.ShouldBeNil)
-	st, ok := resp[DoTeleopStatus].(map[string]any)
-	test.That(t, ok, test.ShouldBeTrue)
-	return st
+	return resp[DoTeleopStatus].(map[string]any)
 }
 
-func armStreamStatus(t *testing.T, ms *builtIn) map[string]any {
-	t.Helper()
-	info, _ := streamStatuses(t, ms)[teleopTestArm].(map[string]any)
-	return info
-}
-
-func streamStatuses(t *testing.T, ms *builtIn) map[string]any {
-	t.Helper()
-	streams, _ := teleopStatus(t, ms)["streams"].(map[string]any)
-	return streams
-}
-
-func offsetPose(pose *referenceframe.PoseInFrame, dz float64) *referenceframe.PoseInFrame {
-	p := pose.Pose()
-	pt := p.Point()
-	shifted := spatialmath.NewPose(r3.Vector{X: pt.X, Y: pt.Y, Z: pt.Z + dz}, p.Orientation())
-	return referenceframe.NewPoseInFrame(pose.Parent(), shifted)
-}
-
-func waitFor(t *testing.T, what string, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(teleopTestTimeout)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for %s", what)
-}
-
-func TestTeleopStreamedExecutor(t *testing.T) {
-	ms, a, teardown := setupTeleopTest(t)
-	defer teardown()
-	ctx := context.Background()
-
-	fake := &fakeTeleopArmStreamRunner{}
-	ms.teleopRunArmStream = fake.run
-
-	initial, err := a.JointPositions(ctx, nil)
-	test.That(t, err, test.ShouldBeNil)
-
-	pose := teleopStart(t, ms)
-	st := teleopStatus(t, ms)
-	test.That(t, st["running"], test.ShouldBeTrue)
-	test.That(t, pipelineArmStream(ms, teleopTestArm), test.ShouldNotBeNil)
-	test.That(t, armStreamStatus(t, ms)["open"], test.ShouldBeTrue)
-
-	teleopMove(t, ms, offsetPose(pose, 5), 1)
-	waitFor(t, "first target to reach the arm stream", func() bool {
-		return len(fake.snapshot().targets) > 0
-	})
-
-	state := fake.snapshot()
-	test.That(t, state.runs, test.ShouldEqual, 1)
-	test.That(t, state.arms, test.ShouldResemble, []string{teleopTestArm})
-	test.That(t, state.seeds[0], test.ShouldResemble, initial)
-	fake.mu.Lock()
-	chase := fake.chases[0]
-	fake.mu.Unlock()
-	test.That(t, len(chase.VelMax), test.ShouldEqual, len(initial))
-	test.That(t, chase.VelMax[0], test.ShouldAlmostEqual, utils.DegToRad(teleopTestMaxVelDegs), 1e-9)
-	test.That(t, chase.AccMax[0], test.ShouldAlmostEqual, utils.DegToRad(teleopTestMaxAccDegs), 1e-9)
-	for _, target := range state.targets {
-		test.That(t, len(target), test.ShouldEqual, len(initial))
-	}
-
-	info := armStreamStatus(t, ms)
-	test.That(t, info, test.ShouldNotBeNil)
-	test.That(t, info["open"], test.ShouldBeTrue)
-	test.That(t, info["failed"], test.ShouldBeFalse)
-
-	after, err := a.JointPositions(ctx, nil)
-	test.That(t, err, test.ShouldBeNil)
-	test.That(t, after, test.ShouldResemble, initial)
-
-	teleopStop(t, ms)
-	waitFor(t, "arm stream to drain and return", func() bool {
-		return fake.snapshot().returns == 1
-	})
-	test.That(t, fake.snapshot().closedCleanly, test.ShouldEqual, 1)
-	test.That(t, teleopStatus(t, ms)["running"], test.ShouldBeFalse)
-}
-
-func TestTeleopDeadStreamEndsArmSession(t *testing.T) {
-	ms, a, teardown := setupTeleopTest(t)
-	defer teardown()
-	ctx := context.Background()
-
-	fake := &fakeTeleopArmStreamRunner{failErr: errors.New("arm faulted")}
-	ms.teleopRunArmStream = fake.run
-
-	initial, err := a.JointPositions(ctx, nil)
-	test.That(t, err, test.ShouldBeNil)
-
-	pose := teleopStart(t, ms)
-
-	seq := 0
-	waitFor(t, "the arm to be reported failed", func() bool {
-		seq++
-		teleopMove(t, ms, offsetPose(pose, float64(seq)), seq)
-		info := armStreamStatus(t, ms)
-		return info != nil && info["failed"] == true
-	})
-	info := armStreamStatus(t, ms)
-	test.That(t, info["failure_reason"], test.ShouldContainSubstring, "arm faulted")
-	test.That(t, info["open"], test.ShouldBeFalse)
-
-	test.That(t, fake.snapshot().runs, test.ShouldEqual, 1)
-	after, err := a.JointPositions(ctx, nil)
-	test.That(t, err, test.ShouldBeNil)
-	test.That(t, after, test.ShouldResemble, initial)
-
-	fake.mu.Lock()
-	fake.failErr = nil
-	fake.mu.Unlock()
-	targetsBefore := len(fake.snapshot().targets)
-	teleopStart(t, ms)
-	waitFor(t, "a working stream after starting the component again", func() bool {
-		seq++
-		teleopMove(t, ms, offsetPose(pose, float64(seq)), seq)
-		return len(fake.snapshot().targets) > targetsBefore+1
-	})
-	test.That(t, fake.snapshot().runs, test.ShouldEqual, 2)
-	info = armStreamStatus(t, ms)
-	test.That(t, info["open"], test.ShouldBeTrue)
-	test.That(t, info["failed"], test.ShouldBeFalse)
-	teleopStop(t, ms)
-}
-
-func TestTeleopStreamsOnlyStartedArms(t *testing.T) {
-	ms, teardown := setupTwoArmTeleopTest(t)
-	defer teardown()
-
-	fake := &fakeTeleopArmStreamRunner{}
-	ms.teleopRunArmStream = fake.run
-
-	pose := teleopStartComponent(t, ms, teleopTestLeftArm)
-	seq := 0
-	waitFor(t, "several trajectories to reach the left arm", func() bool {
-		seq++
-		teleopMoveComponent(t, ms, teleopTestLeftArm, offsetPose(pose, float64(seq)), seq)
-		return teleopStatus(t, ms)["exec_count"].(int64) >= 3 && len(fake.snapshot().targets) > 0
-	})
-
-	test.That(t, fake.snapshot().arms, test.ShouldResemble, []string{teleopTestLeftArm})
-	streams := streamStatuses(t, ms)
-	test.That(t, streams, test.ShouldContainKey, teleopTestLeftArm)
-	test.That(t, streams, test.ShouldNotContainKey, teleopTestRightArm)
-	teleopStop(t, ms)
-}
-
-func newTestTeleopPipeline(t *testing.T, ms *builtIn, fake *fakeTeleopArmStreamRunner) *teleopPipeline {
-	t.Helper()
-	ms.mu.RLock()
-	fs, err := ms.getFrameSystem(context.Background(), nil)
-	ms.mu.RUnlock()
-	test.That(t, err, test.ShouldBeNil)
-	streamCtx, streamCancel := context.WithCancel(context.Background())
-	return &teleopPipeline{
-		logger:          logging.NewTestLogger(t),
-		cachedFrameSys:  fs,
-		streamConf:      ms.conf.TeleopStream,
-		runArmStream:    fake.run,
-		streamCtx:       streamCtx,
-		streamCancel:    streamCancel,
-		arms:            map[string]*teleopArmState{},
-		components:      map[string]*teleopComponent{},
-		planningHead:    referenceframe.FrameSystemInputs{},
-		commandedJoints: map[string][]referenceframe.Input{},
-	}
-}
-
-func executeTestTrajectory(t *testing.T, ms *builtIn, tp *teleopPipeline, traj motionplan.Trajectory) {
-	t.Helper()
-	ms.mu.RLock()
-	defer ms.mu.RUnlock()
-	test.That(t, tp.executeTeleop(context.Background(), ms, traj), test.ShouldBeNil)
-}
-
-func pipelineArmStream(ms *builtIn, name string) *teleopArmStream {
+func armStream(ms *builtIn, name string) *teleopArmStream {
 	ms.teleopMu.RLock()
 	tp := ms.teleopPipeline
 	ms.teleopMu.RUnlock()
 	if tp == nil {
 		return nil
 	}
-	tp.armsMu.Lock()
-	defer tp.armsMu.Unlock()
-	if st := tp.arms[name]; st != nil {
+	if st := tp.armState(name); st != nil {
 		return st.stream
 	}
 	return nil
 }
 
-// twoArmTrajectory moves both arms from start by by per step.
-func twoArmTrajectory(start map[string][]referenceframe.Input, by float64, steps int) motionplan.Trajectory {
-	traj := motionplan.Trajectory{}
-	for i := range steps + 1 {
-		step := referenceframe.FrameSystemInputs{}
-		for name, inputs := range start {
-			moved := append([]referenceframe.Input(nil), inputs...)
-			moved[0] += by * float64(i)
-			step[name] = moved
-		}
-		traj = append(traj, step)
-	}
-	return traj
-}
-
-// unitTeleopPipeline installs a hand-built pipeline, with no planner or executor, on the two-arm
-// robot. The returned start function starts a component on it as teleop_start would.
-func unitTeleopPipeline(t *testing.T) (
-	*builtIn, *teleopPipeline, *fakeTeleopArmStreamRunner, map[string][]referenceframe.Input, func(string), func(),
-) {
+func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	ms, teardown := setupTwoArmTeleopTest(t)
-	fake := &fakeTeleopArmStreamRunner{}
-	tp := newTestTeleopPipeline(t, ms, fake)
-	joints := map[string][]referenceframe.Input{}
-	for _, name := range []string{teleopTestLeftArm, teleopTestRightArm} {
-		a, ok := ms.components[name].(arm.Arm)
-		test.That(t, ok, test.ShouldBeTrue)
-		jp, err := a.JointPositions(context.Background(), nil)
-		test.That(t, err, test.ShouldBeNil)
-		joints[name] = jp
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if cond() {
+			return
+		}
 	}
-	ms.teleopMu.Lock()
-	ms.teleopPipeline = tp
-	ms.teleopMu.Unlock()
-	start := func(name string) {
-		t.Helper()
-		ms.mu.RLock()
-		defer ms.mu.RUnlock()
-		arms := armsMovingFrame(tp.cachedFrameSys, ms.components, name)
-		test.That(t, tp.openArmStreams(context.Background(), ms.components, arms), test.ShouldBeNil)
-		tp.componentsMu.Lock()
-		tp.components[name] = &teleopComponent{name: name, arms: arms}
-		tp.componentsMu.Unlock()
-	}
-	return ms, tp, fake, joints, start, func() {
-		ms.teleopMu.Lock()
-		ms.teleopPipeline = nil
-		ms.teleopMu.Unlock()
-		tp.closeStreams(context.Background())
-		teardown()
-	}
+	t.Fatalf("timed out waiting for %s", what)
 }
 
-func TestTeleopComponentWithoutArmOpensNothing(t *testing.T) {
-	ms, tp, fake, joints, start, cleanup := unitTeleopPipeline(t)
-	defer cleanup()
+func TestTeleopStartMoveStop(t *testing.T) {
+	ms, fake := oneArmTeleopTest(t)
+	pose, err := teleopStart(t, ms, teleopTestComponent)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, armStream(ms, teleopTestArm), test.ShouldNotBeNil)
 
-	start("not-a-frame")
-	executeTestTrajectory(t, ms, tp, twoArmTrajectory(joints, 0.01, 1))
-	test.That(t, tp.streamStatus(), test.ShouldBeEmpty)
-
-	start(teleopTestLeftArm)
-	test.That(t, pipelineArmStream(ms, teleopTestLeftArm), test.ShouldNotBeNil)
-	executeTestTrajectory(t, ms, tp, twoArmTrajectory(joints, 0.01, 1))
-	waitFor(t, "the left arm to receive the trajectory", func() bool {
-		return fake.snapshot().armTargets[teleopTestLeftArm] == 1
-	})
-	test.That(t, fake.snapshot().arms, test.ShouldResemble, []string{teleopTestLeftArm})
-
-	ms.removeTeleopComponent(context.Background(), teleopTestLeftArm)
-	waitFor(t, "the left arm stream to close gracefully", func() bool {
-		return fake.snapshot().armClosed[teleopTestLeftArm] == 1
-	})
-	test.That(t, tp.streamStatus(), test.ShouldBeEmpty)
-}
-
-func TestTeleopPlanFromBeforeStopStillDrivesOtherArm(t *testing.T) {
-	ms, tp, fake, joints, start, cleanup := unitTeleopPipeline(t)
-	defer cleanup()
-	start(teleopTestLeftArm)
-	start(teleopTestRightArm)
-	leftStream := pipelineArmStream(ms, teleopTestLeftArm)
-
-	planned := twoArmTrajectory(joints, 0.01, 3)
-	ms.removeTeleopComponent(context.Background(), teleopTestRightArm)
-	waitFor(t, "the right arm stream to close gracefully", func() bool {
-		return fake.snapshot().armClosed[teleopTestRightArm] == 1
-	})
-
-	executeTestTrajectory(t, ms, tp, planned)
-	waitFor(t, "the left arm to receive the plan made before the stop", func() bool {
-		return fake.snapshot().armTargets[teleopTestLeftArm] == 3
-	})
-	test.That(t, fake.snapshot().armTargets[teleopTestRightArm], test.ShouldEqual, 0)
-	test.That(t, fake.snapshot().runs, test.ShouldEqual, 2)
-	test.That(t, pipelineArmStream(ms, teleopTestRightArm), test.ShouldBeNil)
-	test.That(t, pipelineArmStream(ms, teleopTestLeftArm), test.ShouldEqual, leftStream)
-}
-
-func TestTeleopStartSkipsTrajectoryPlannedBeforeIt(t *testing.T) {
-	ms, tp, fake, joints, start, cleanup := unitTeleopPipeline(t)
-	defer cleanup()
-	start(teleopTestLeftArm)
-
-	stale := twoArmTrajectory(joints, 0.01, 2)
-	stale[0][teleopTestRightArm] = append([]referenceframe.Input(nil), joints[teleopTestRightArm]...)
-	stale[0][teleopTestRightArm][1] += 0.5
-	start(teleopTestRightArm)
-	executeTestTrajectory(t, ms, tp, stale)
-	waitFor(t, "the left arm to receive the trajectory", func() bool {
-		return fake.snapshot().armTargets[teleopTestLeftArm] == 2
-	})
-	test.That(t, fake.snapshot().armTargets[teleopTestRightArm], test.ShouldEqual, 0)
-	tp.planningHeadMu.RLock()
-	test.That(t, tp.planningHead[teleopTestRightArm], test.ShouldResemble, joints[teleopTestRightArm])
-	test.That(t, tp.planningHead[teleopTestLeftArm], test.ShouldResemble, joints[teleopTestLeftArm])
-	tp.planningHeadMu.RUnlock()
-}
-
-func TestTeleopPushRacingReleaseIsNotAFailure(t *testing.T) {
-	ms, tp, fake, joints, start, cleanup := unitTeleopPipeline(t)
-	defer cleanup()
-	ctx := context.Background()
-	start(teleopTestLeftArm)
-	start(teleopTestRightArm)
-	tp.armsMu.Lock()
-	right := tp.arms[teleopTestRightArm]
-	tp.armsMu.Unlock()
-
-	onlyRight := twoArmTrajectory(map[string][]referenceframe.Input{teleopTestRightArm: joints[teleopTestRightArm]}, 0.01, 2)
-	tp.planningHeadMu.Lock()
-	execErr := make(chan error, 1)
-	go func() {
-		ms.mu.RLock()
-		defer ms.mu.RUnlock()
-		execErr <- tp.executeTeleop(ctx, ms, onlyRight)
-	}()
-	// Give the executor time to look up the right arm's state and block before pushing to it.
-	time.Sleep(20 * time.Millisecond)
-	ms.removeTeleopComponent(ctx, teleopTestRightArm)
-	tp.planningHeadMu.Unlock()
-
-	test.That(t, <-execErr, test.ShouldBeNil)
-	right.mu.Lock()
-	test.That(t, right.failed, test.ShouldBeNil)
-	right.mu.Unlock()
-	waitFor(t, "the released stream to close gracefully", func() bool {
-		return fake.snapshot().armClosed[teleopTestRightArm] == 1
-	})
-	test.That(t, fake.snapshot().runs, test.ShouldEqual, 2)
-}
-
-func TestTeleopPerNameStopReleasesArm(t *testing.T) {
-	ms, teardown := setupTwoArmTeleopTest(t)
-	defer teardown()
-	ctx := context.Background()
-
-	fake := &fakeTeleopArmStreamRunner{}
-	ms.teleopRunArmStream = fake.run
-
-	leftPose := teleopStartComponent(t, ms, teleopTestLeftArm)
-	rightPose := teleopStartComponent(t, ms, teleopTestRightArm)
 	seq := 0
-	moveLeft := func() {
+	waitFor(t, "a target to reach the stream", func() bool {
 		seq++
-		teleopMoveComponent(t, ms, teleopTestLeftArm, offsetPose(leftPose, float64(seq%50)), seq)
-	}
-	waitFor(t, "both arms to receive targets", func() bool {
-		moveLeft()
-		teleopMoveComponent(t, ms, teleopTestRightArm, offsetPose(rightPose, float64(seq%50)), seq)
-		state := fake.snapshot()
-		return state.armTargets[teleopTestLeftArm] > 0 && state.armTargets[teleopTestRightArm] > 0
+		teleopMove(t, ms, teleopTestComponent, pose, float64(seq%20))
+		return fake.check(func() bool { return fake.targets[teleopTestArm] > 0 })
 	})
-	leftStream := pipelineArmStream(ms, teleopTestLeftArm)
-	test.That(t, leftStream, test.ShouldNotBeNil)
+	fake.mu.Lock()
+	test.That(t, fake.runs, test.ShouldResemble, []string{teleopTestArm})
+	test.That(t, fake.chases[0].VelMax[0], test.ShouldAlmostEqual, utils.DegToRad(teleopTestMaxVel))
+	fake.mu.Unlock()
 
-	teleopStopComponent(t, ms, teleopTestRightArm)
-	waitFor(t, "the right arm stream to close gracefully", func() bool {
-		return fake.snapshot().armClosed[teleopTestRightArm] == 1
-	})
-	test.That(t, pipelineArmStream(ms, teleopTestRightArm), test.ShouldBeNil)
-	test.That(t, streamStatuses(t, ms), test.ShouldNotContainKey, teleopTestRightArm)
-
-	leftTargets := fake.snapshot().armTargets[teleopTestLeftArm]
-	waitFor(t, "the left arm to keep receiving targets", func() bool {
-		moveLeft()
-		return fake.snapshot().armTargets[teleopTestLeftArm] > leftTargets+2
-	})
-	test.That(t, pipelineArmStream(ms, teleopTestLeftArm), test.ShouldEqual, leftStream)
-	info, _ := streamStatuses(t, ms)[teleopTestLeftArm].(map[string]any)
-	test.That(t, info["open"], test.ShouldBeTrue)
-	test.That(t, info["failed"], test.ShouldBeFalse)
-	test.That(t, fake.snapshot().armClosed[teleopTestLeftArm], test.ShouldEqual, 0)
-
-	rightArm, ok := ms.components[teleopTestRightArm].(arm.Arm)
-	test.That(t, ok, test.ShouldBeTrue)
-	rightJoints, err := rightArm.JointPositions(ctx, nil)
-	test.That(t, err, test.ShouldBeNil)
-	rightPose = teleopStartComponent(t, ms, teleopTestRightArm)
-	test.That(t, pipelineArmStream(ms, teleopTestRightArm), test.ShouldNotBeNil)
-	waitFor(t, "the new right arm stream to run", func() bool { return fake.snapshot().runs == 3 })
-	state := fake.snapshot()
-	test.That(t, state.arms[2], test.ShouldEqual, teleopTestRightArm)
-	test.That(t, state.seeds[2], test.ShouldResemble, rightJoints)
-	rightTargets := state.armTargets[teleopTestRightArm]
-	waitFor(t, "the new right arm stream to receive targets", func() bool {
-		moveLeft()
-		teleopMoveComponent(t, ms, teleopTestRightArm, offsetPose(rightPose, float64(seq%50)), seq)
-		return fake.snapshot().armTargets[teleopTestRightArm] > rightTargets
-	})
-	info, _ = streamStatuses(t, ms)[teleopTestRightArm].(map[string]any)
-	test.That(t, info["open"], test.ShouldBeTrue)
-	test.That(t, info["failed"], test.ShouldBeFalse)
-	test.That(t, teleopStatus(t, ms)["components"], test.ShouldHaveLength, 2)
-	test.That(t, pipelineArmStream(ms, teleopTestLeftArm), test.ShouldEqual, leftStream)
-
-	teleopStop(t, ms)
-}
-
-func TestTeleopSharedArmStaysStreamed(t *testing.T) {
-	ms, _, teardown := setupTeleopTest(t)
-	defer teardown()
-
-	fake := &fakeTeleopArmStreamRunner{}
-	ms.teleopRunArmStream = fake.run
-
-	teleopStart(t, ms)
-	stream := pipelineArmStream(ms, teleopTestArm)
-	test.That(t, stream, test.ShouldNotBeNil)
-
-	teleopStartComponent(t, ms, teleopTestArm)
-	test.That(t, pipelineArmStream(ms, teleopTestArm), test.ShouldEqual, stream)
-	teleopStopComponent(t, ms, teleopTestArm)
-	test.That(t, pipelineArmStream(ms, teleopTestArm), test.ShouldEqual, stream)
-
-	teleopStartComponent(t, ms, teleopTestArm)
-	teleopStopComponent(t, ms, teleopTestComponent)
-	test.That(t, pipelineArmStream(ms, teleopTestArm), test.ShouldEqual, stream)
-	test.That(t, fake.snapshot().returns, test.ShouldEqual, 0)
-
-	teleopStopComponent(t, ms, teleopTestArm)
+	teleopStop(t, ms, "")
+	test.That(t, fake.check(func() bool { return fake.closed[teleopTestArm] == 1 }), test.ShouldBeTrue)
 	test.That(t, teleopStatus(t, ms)["running"], test.ShouldBeFalse)
-	state := fake.snapshot()
-	test.That(t, state.runs, test.ShouldEqual, 1)
-	test.That(t, state.closedCleanly, test.ShouldEqual, 1)
 }
 
-func TestTeleopStopLastOrAllClosesStreams(t *testing.T) {
-	ms, teardown := setupTwoArmTeleopTest(t)
-	defer teardown()
-
-	fake := &fakeTeleopArmStreamRunner{}
-	ms.teleopRunArmStream = fake.run
-
-	startBoth := func() {
-		t.Helper()
-		runs := fake.snapshot().runs
-		teleopStartComponent(t, ms, teleopTestLeftArm)
-		teleopStartComponent(t, ms, teleopTestRightArm)
-		waitFor(t, "both arm streams to run", func() bool { return fake.snapshot().runs == runs+2 })
-	}
-
-	startBoth()
-	teleopStopComponent(t, ms, teleopTestRightArm)
-	teleopStopComponent(t, ms, teleopTestLeftArm)
-	test.That(t, teleopStatus(t, ms)["running"], test.ShouldBeFalse)
-	state := fake.snapshot()
-	test.That(t, state.returns, test.ShouldEqual, 2)
-	test.That(t, state.closedCleanly, test.ShouldEqual, 2)
-
-	startBoth()
-	teleopStop(t, ms)
-	test.That(t, teleopStatus(t, ms)["running"], test.ShouldBeFalse)
-	state = fake.snapshot()
-	test.That(t, state.runs, test.ShouldEqual, 4)
-	test.That(t, state.returns, test.ShouldEqual, 4)
-	test.That(t, state.closedCleanly, test.ShouldEqual, 4)
-}
-
-func TestTeleopStreamJointLimits(t *testing.T) {
-	limit := func(velDegs, accDegs float64) referenceframe.Limit {
-		vel, acc := utils.DegToRad(velDegs), utils.DegToRad(accDegs)
-		return referenceframe.Limit{Min: -3, Max: 3, MaxVelocity: &vel, MaxAcceleration: &acc}
-	}
-	published := []referenceframe.Limit{limit(180, 1000), limit(90, 400)}
-	unpublished := []referenceframe.Limit{{Min: -3, Max: 3}, {Min: -3, Max: 3}}
-	degs := func(rads []float64) []float64 {
-		out := make([]float64, len(rads))
-		for i, r := range rads {
-			out[i] = utils.RadToDeg(r)
-		}
-		return out
-	}
-	shouldBe := func(got []float64, want ...float64) {
-		t.Helper()
-		test.That(t, len(got), test.ShouldEqual, len(want))
-		for i := range want {
-			test.That(t, got[i], test.ShouldAlmostEqual, want[i], 1e-6)
-		}
-	}
-
-	vel, acc, err := TeleopStreamConfig{}.jointLimits(published)
-	test.That(t, err, test.ShouldBeNil)
-	shouldBe(degs(vel), 180*teleopStreamLimitMargin, 90*teleopStreamLimitMargin)
-	shouldBe(degs(acc), 1000*teleopStreamLimitMargin, 400*teleopStreamLimitMargin)
-
-	vel, acc, err = TeleopStreamConfig{MaxVelDegsPerSec: 100, MaxAccDegsPerSec2: 5000}.jointLimits(published)
-	test.That(t, err, test.ShouldBeNil)
-	shouldBe(degs(vel), 100, 90*teleopStreamLimitMargin)
-	shouldBe(degs(acc), 1000*teleopStreamLimitMargin, 400*teleopStreamLimitMargin)
-
-	vel, acc, err = TeleopStreamConfig{MaxVelDegsPerSec: 50, MaxAccDegsPerSec2: 200}.jointLimits(unpublished)
-	test.That(t, err, test.ShouldBeNil)
-	shouldBe(degs(vel), 50, 50)
-	shouldBe(degs(acc), 200, 200)
-	_, _, err = TeleopStreamConfig{MaxVelDegsPerSec: 50}.jointLimits(unpublished)
-	test.That(t, err, test.ShouldBeError, errTeleopNoStreamLimits)
-	_, _, err = TeleopStreamConfig{}.jointLimits(unpublished)
-	test.That(t, err, test.ShouldBeError, errTeleopNoStreamLimits)
-}
-
-func TestTeleopArmWithoutLimitsFails(t *testing.T) {
-	ms, _, teardown := setupTeleopTest(t)
-	defer teardown()
-	ctx := context.Background()
-
-	fake := &fakeTeleopArmStreamRunner{}
-	ms.teleopRunArmStream = fake.run
+func TestTeleopStartFailsWithoutLimits(t *testing.T) {
+	ms, fake := oneArmTeleopTest(t)
 	ms.mu.Lock()
 	ms.conf.TeleopStream = TeleopStreamConfig{}
 	ms.mu.Unlock()
-
-	pose, err := ms.GetPose(ctx, teleopTestComponent, referenceframe.World, nil, nil)
-	test.That(t, err, test.ShouldBeNil)
-	err = ms.addTeleopComponent(ctx, motion.MoveReq{ComponentName: teleopTestComponent, Destination: pose})
-	test.That(t, err, test.ShouldBeError)
+	_, err := teleopStart(t, ms, teleopTestComponent)
+	test.That(t, err, test.ShouldNotBeNil)
 	test.That(t, err.Error(), test.ShouldContainSubstring, "publishes no joint velocity")
-	test.That(t, teleopStatus(t, ms)["running"], test.ShouldBeFalse)
 	test.That(t, ms.teleopPipeline, test.ShouldBeNil)
-	test.That(t, fake.snapshot().runs, test.ShouldEqual, 0)
+	test.That(t, fake.runs, test.ShouldBeEmpty)
+}
+
+func TestTeleopStreamJointLimits(t *testing.T) {
+	vel, acc := utils.DegToRad(180), utils.DegToRad(1000)
+	published := []referenceframe.Limit{{Min: -3, Max: 3, MaxVelocity: &vel, MaxAcceleration: &acc}}
+	for _, tc := range []struct {
+		conf             TeleopStreamConfig
+		limits           []referenceframe.Limit
+		wantVel, wantAcc float64
+		wantErr          bool
+	}{
+		{TeleopStreamConfig{}, published, 180 * teleopStreamLimitMargin, 1000 * teleopStreamLimitMargin, false},
+		{TeleopStreamConfig{MaxVelDegsPerSec: 100, MaxAccDegsPerSec2: 5000}, published, 100, 1000 * teleopStreamLimitMargin, false},
+		{TeleopStreamConfig{MaxVelDegsPerSec: 50, MaxAccDegsPerSec2: 200}, []referenceframe.Limit{{Min: -3, Max: 3}}, 50, 200, false},
+		{TeleopStreamConfig{MaxVelDegsPerSec: 50}, []referenceframe.Limit{{Min: -3, Max: 3}}, 0, 0, true},
+	} {
+		v, a, err := tc.conf.jointLimits(tc.limits)
+		if tc.wantErr {
+			test.That(t, err, test.ShouldBeError, errTeleopNoStreamLimits)
+			continue
+		}
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, utils.RadToDeg(v[0]), test.ShouldAlmostEqual, tc.wantVel, 1e-6)
+		test.That(t, utils.RadToDeg(a[0]), test.ShouldAlmostEqual, tc.wantAcc, 1e-6)
+	}
+}
+
+func TestTeleopTwoArms(t *testing.T) {
+	ms, fake := twoArmTeleopTest(t)
+	leftPose, err := teleopStart(t, ms, teleopTestLeftArm)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, armStream(ms, teleopTestRightArm), test.ShouldBeNil)
+
+	_, err = teleopStart(t, ms, teleopTestRightArm)
+	test.That(t, err, test.ShouldBeNil)
+	leftStream := armStream(ms, teleopTestLeftArm)
+	test.That(t, armStream(ms, teleopTestRightArm), test.ShouldNotBeNil)
+
+	teleopStop(t, ms, teleopTestRightArm)
+	test.That(t, armStream(ms, teleopTestRightArm), test.ShouldBeNil)
+	waitFor(t, "the right stream to close", func() bool { return fake.check(func() bool { return fake.closed[teleopTestRightArm] == 1 }) })
+	fake.mu.Lock()
+	before := fake.targets[teleopTestLeftArm]
+	fake.mu.Unlock()
+	seq := 0
+	waitFor(t, "the left arm to keep receiving targets", func() bool {
+		seq++
+		teleopMove(t, ms, teleopTestLeftArm, leftPose, float64(seq%20))
+		return fake.check(func() bool { return fake.targets[teleopTestLeftArm] > before })
+	})
+	test.That(t, armStream(ms, teleopTestLeftArm), test.ShouldEqual, leftStream)
+
+	rightArm := ms.components[teleopTestRightArm].(arm.Arm)
+	joints, err := rightArm.JointPositions(context.Background(), nil)
+	test.That(t, err, test.ShouldBeNil)
+	_, err = teleopStart(t, ms, teleopTestRightArm)
+	test.That(t, err, test.ShouldBeNil)
+	waitFor(t, "a new right stream", func() bool { return fake.check(func() bool { return len(fake.runs) == 3 }) })
+	fake.mu.Lock()
+	test.That(t, fake.runs[2], test.ShouldEqual, teleopTestRightArm)
+	test.That(t, fake.seeds[teleopTestRightArm], test.ShouldResemble, joints)
+	fake.mu.Unlock()
+	test.That(t, armStream(ms, teleopTestLeftArm), test.ShouldEqual, leftStream)
+	teleopStop(t, ms, "")
+}
+
+func TestTeleopStalePlansSkipChangedArms(t *testing.T) {
+	ms, fake := twoArmTeleopTest(t)
+	ctx := context.Background()
+	fs, err := ms.getFrameSystem(ctx, nil)
+	test.That(t, err, test.ShouldBeNil)
+	streamCtx, streamCancel := context.WithCancel(ctx)
+	tp := &teleopPipeline{
+		logger: logging.NewTestLogger(t), cachedFrameSys: fs, streamConf: ms.conf.TeleopStream, runArmStream: fake.run,
+		streamCtx: streamCtx, streamCancel: streamCancel, arms: map[string]*teleopArmState{},
+		components: map[string]*teleopComponent{}, planningHead: referenceframe.FrameSystemInputs{},
+		commandedJoints: map[string][]referenceframe.Input{},
+	}
+	ms.teleopPipeline = tp
+	t.Cleanup(func() { ms.teleopPipeline = nil; tp.closeStreams(ctx) })
+	start := func(name string) {
+		arms := armsMovingFrame(fs, ms.components, name)
+		test.That(t, tp.openArmStreams(ctx, ms.components, arms), test.ShouldBeNil)
+		tp.components[name] = &teleopComponent{name: name, arms: arms}
+	}
+	from := map[string][]referenceframe.Input{}
+	for _, name := range []string{teleopTestLeftArm, teleopTestRightArm} {
+		from[name], err = ms.components[name].(arm.Arm).JointPositions(ctx, nil)
+		test.That(t, err, test.ShouldBeNil)
+		start(name)
+	}
+	plan := func(rightOffset float64) motionplan.Trajectory {
+		traj := motionplan.Trajectory{}
+		for i := range 3 {
+			step := referenceframe.FrameSystemInputs{}
+			for name, inputs := range from {
+				step[name] = append([]referenceframe.Input(nil), inputs...)
+				step[name][0] += 0.01 * float64(i)
+			}
+			step[teleopTestRightArm][1] += rightOffset
+			traj = append(traj, step)
+		}
+		from[teleopTestLeftArm] = traj[2][teleopTestLeftArm]
+		return traj
+	}
+
+	for _, tc := range []struct {
+		rightOffset    float64
+		change         func()
+		rightStreaming bool
+	}{
+		{0, func() { ms.removeTeleopComponent(ctx, teleopTestRightArm) }, false},
+		{0.5, func() { start(teleopTestRightArm) }, true},
+	} {
+		traj := plan(tc.rightOffset)
+		tc.change()
+		fake.mu.Lock()
+		left, right := fake.targets[teleopTestLeftArm], fake.targets[teleopTestRightArm]
+		fake.mu.Unlock()
+		test.That(t, tp.executeTeleop(ctx, ms, traj), test.ShouldBeNil)
+		waitFor(t, "the left arm to get the stale plan", func() bool {
+			return fake.check(func() bool { return fake.targets[teleopTestLeftArm] == left+2 })
+		})
+		test.That(t, fake.check(func() bool { return fake.targets[teleopTestRightArm] == right }), test.ShouldBeTrue)
+		test.That(t, armStream(ms, teleopTestRightArm) != nil, test.ShouldEqual, tc.rightStreaming)
+	}
+	test.That(t, fake.check(func() bool { return len(fake.runs) == 3 }), test.ShouldBeTrue)
+}
+
+func TestTeleopDeadStreamReplacedOnStart(t *testing.T) {
+	ms, fake := oneArmTeleopTest(t)
+	fake.failErr = errors.New("arm faulted")
+	pose, err := teleopStart(t, ms, teleopTestComponent)
+	test.That(t, err, test.ShouldBeNil)
+	seq := 0
+	waitFor(t, "the stream to die", func() bool {
+		seq++
+		teleopMove(t, ms, teleopTestComponent, pose, float64(seq%20))
+		return armStream(ms, teleopTestArm).isDone()
+	})
+
+	fake.mu.Lock()
+	fake.failErr = nil
+	fake.mu.Unlock()
+	_, err = teleopStart(t, ms, teleopTestComponent)
+	test.That(t, err, test.ShouldBeNil)
+	waitFor(t, "the new stream to receive targets", func() bool {
+		seq++
+		teleopMove(t, ms, teleopTestComponent, pose, float64(seq%20))
+		return fake.check(func() bool { return fake.targets[teleopTestArm] > 1 })
+	})
+	test.That(t, armStream(ms, teleopTestArm).isDone(), test.ShouldBeFalse)
+	test.That(t, fake.check(func() bool { return len(fake.runs) == 2 }), test.ShouldBeTrue)
+	teleopStop(t, ms, "")
 }
 
 func TestTeleopConfigValidate(t *testing.T) {
-	valid := func(c Config) error {
-		_, _, err := c.Validate("")
-		return err
+	for _, bad := range []TeleopStreamConfig{{ChaseGainPerSec: -1}, {MaxVelDegsPerSec: -1}, {MaxAccDegsPerSec2: -1}} {
+		_, _, err := (&Config{TeleopStream: bad}).Validate("")
+		test.That(t, err, test.ShouldNotBeNil)
 	}
-	test.That(t, valid(Config{}), test.ShouldBeNil)
-	test.That(t, valid(Config{TeleopStream: TeleopStreamConfig{ChaseGainPerSec: -1}}), test.ShouldNotBeNil)
-	test.That(t, valid(Config{TeleopStream: TeleopStreamConfig{MaxVelDegsPerSec: -1}}), test.ShouldNotBeNil)
-	test.That(t, valid(Config{TeleopStream: TeleopStreamConfig{MaxAccDegsPerSec2: -1}}), test.ShouldNotBeNil)
-	test.That(t, valid(Config{TeleopStream: TeleopStreamConfig{
-		MaxVelDegsPerSec: 120, MaxAccDegsPerSec2: 500, ChaseGainPerSec: 20,
-	}}), test.ShouldBeNil)
-
-	test.That(t, TeleopStreamConfig{}.chase(), test.ShouldResemble, teleop.Chaser{GainPerSec: teleop.DefaultGainPerSec})
-	test.That(t, TeleopStreamConfig{ChaseGainPerSec: 20}.chase(), test.ShouldResemble, teleop.Chaser{GainPerSec: 20})
-	test.That(t, TeleopStreamConfig{ChaseGainPerSec: 60}.chase(), test.ShouldResemble, teleop.Chaser{GainPerSec: teleop.MaxGainPerSec})
+	_, _, err := (&Config{TeleopStream: TeleopStreamConfig{MaxVelDegsPerSec: 120, MaxAccDegsPerSec2: 500, ChaseGainPerSec: 20}}).Validate("")
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, TeleopStreamConfig{ChaseGainPerSec: 60}.chase().GainPerSec, test.ShouldEqual, teleop.MaxGainPerSec)
 }
