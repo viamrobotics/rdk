@@ -352,7 +352,6 @@ func tryOnlyMovingComponentsThatNeedToMove(ctx context.Context, psc *PlanSegment
 
 		updatedStep := currStep.Copy()
 
-		changed := false
 		for component, currInputs := range currStep.Items() {
 			if slices.Contains(moving, component) {
 				continue
@@ -368,13 +367,6 @@ func tryOnlyMovingComponentsThatNeedToMove(ctx context.Context, psc *PlanSegment
 			}
 
 			updatedStep.Put(component, prevInputs)
-			changed = true
-		}
-
-		// Nothing to pin down (the non-moving components already hold still):
-		// skip the full path check entirely.
-		if !changed {
-			continue
 		}
 
 		if backErr := psc.CheckPath(ctx, prevStep, updatedStep, false, nil); backErr != nil {
