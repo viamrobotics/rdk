@@ -86,7 +86,7 @@ require (
 	github.com/viam-labs/motion-tools v1.45.2-0.20260825171254-94549756064c
 	github.com/viam-modules/trajex/go v0.102.1
 	github.com/viamrobotics/evdev v0.1.3
-	github.com/viamrobotics/webrtc/v3 v3.99.16
+	github.com/viamrobotics/webrtc/v3 v3.99.17
 	github.com/xfmoulet/qoi v0.2.0
 	github.com/zhuyie/golzf v0.0.0-20161112031142-8387b0307ade
 	go-hep.org/x/hep v0.32.1
