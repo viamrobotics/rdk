@@ -29,10 +29,17 @@ const (
 var benchScale = map[string]float64{"so101/policy_aligned": 0.5}
 
 // limiter turns a solver's raw joint step into the step to command, as Limits.Apply does in the loop.
+// Step must not retain q and must return a fresh slice, because runPath mutates q and feeds the returned step
+// back as last.
 type limiter interface {
 	Name() string
 	Step(q, dq, last []float64) ([]float64, Limited)
 	Close()
+}
+
+// extendStats is implemented by limiters that report Extend timing and session behavior.
+type extendStats interface {
+	ExtendStats() (p50, p99, max time.Duration, pivots, staged, rebases, reversals, errs int)
 }
 
 type applyLimiter struct{ l Limits }
@@ -61,6 +68,11 @@ type benchResult struct {
 	VelViolations, AccViolations int     // ticks where a joint's |step|/dt or |Δstep|/dt² exceeds 1.001 × its cap
 	ReactionMs                   float64 // reversal path: ms from the reversal until the TCP's x velocity turns negative; -1 when not measured or never
 	PathReversals                int     // trajex only: waypoints that turned the path back on itself
+
+	// trajex only (extendStats): Extend latency and how the session handled each Extend.
+	ExtendP50, ExtendP99, ExtendMax time.Duration
+	Pivots, Staged, Rebases         int
+	ExtendErrors                    int // Extends trajex rejected; the target is dropped, as the streaming code does
 
 	// Rotation error of the arm against the held target, each tick before the step: rotVec(target, FK) for
 	// TaskPose, the tool-axis angle for TaskPointing.
@@ -223,7 +235,8 @@ func adversarialPaths(t testing.TB, model string) []benchPath {
 		pl.T = append(pl.T, end0+float64(i)*benchDt)
 		pl.Abs = append(pl.Abs, pl.Abs[len(pl.Abs)-1])
 	}
-	// reversal: +x at 50 mm/s for 1 s, then back at 50 mm/s, then hold 1 s; amplitude capped by reach.
+	// reversal: +x at 50 mm/s for amp/50 s (amp mm, capped by reach: 50 mm = 1 s unless the arm can't), then back at
+	// 50 mm/s, then hold 1 s.
 	amp := math.Min(50, xFail-10)
 	test.That(t, amp, test.ShouldBeGreaterThan, 10) // else ReverseAt <= 0 reads as "no reversal"
 	rv := benchPath{Name: "reversal", ReverseAt: amp / 50}
@@ -293,8 +306,8 @@ func pctile[T int | time.Duration](v []T, p float64) T {
 	return s[int(float64(len(s)-1)*p)]
 }
 
-// runPath steps the solver through Limits.Apply against a perfect arm at 50 Hz, holding the latest target
-// between path samples with zero feed-forward.
+// runPath steps the solver through the pluggable limiter (nl) against a perfect arm at 50 Hz, holding the latest
+// target between path samples with zero feed-forward.
 func runPath(t testing.TB, model string, path benchPath, s Solver, nl newLimiter) benchResult {
 	t.Helper()
 	m := loadModel(t, model)
@@ -339,7 +352,7 @@ func runPath(t testing.TB, model string, path benchPath, s Solver, nl newLimiter
 		qs, tgts = append(qs, append([]float64(nil), q...)), append(tgts, tgt)
 		x := benchPose(t, m, q).Point().X
 		if path.ReverseAt > 0 && now-t0 >= path.ReverseAt && res.ReactionMs < 0 && (x-prevX)/benchDt < 0 {
-			res.ReactionMs = (now - t0 - path.ReverseAt) * 1000
+			res.ReactionMs = (float64(k)*benchDt - path.ReverseAt) * 1000
 		}
 		prevX = x
 		e := benchPose(t, m, q).Point().Distance(tgt.Point())
@@ -418,6 +431,9 @@ func runPath(t testing.TB, model string, path benchPath, s Solver, nl newLimiter
 	res.TickP50, res.TickP99, res.TickMax = pctile(ticks, 0.5), pctile(ticks, 0.99), pctile(ticks, 1)
 	res.EvalsP50, res.EvalsP99 = pctile(evals, 0.5), pctile(evals, 0.99)
 	res.BranchChanges = countBranchChanges(qs, tgts)
+	if es, ok := lim.(extendStats); ok {
+		res.ExtendP50, res.ExtendP99, res.ExtendMax, res.Pivots, res.Staged, res.Rebases, res.PathReversals, res.ExtendErrors = es.ExtendStats()
+	}
 	return res
 }
 

@@ -4,8 +4,11 @@ package servo
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
+	"os"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -101,6 +104,7 @@ type trajexLimiter struct {
 	Extends   []time.Duration
 	Kinds     map[totgstream.ExtendKind]int
 	Rebases   int
+	Errors    int // Extends trajex rejected (e.g. infeasible acceleration bounds); the target is dropped
 }
 
 func newTrajexLimiterL(t testing.TB, l Limits, q0 []float64, lookahead float64, horizon time.Duration) *trajexLimiter {
@@ -154,7 +158,11 @@ func (tl *trajexLimiter) Step(q, dq, _ []float64) ([]float64, Limited) {
 		res, err := tl.sess.Extend(ctx, batch)
 		el := time.Since(start)
 		batch.Close()
-		test.That(tl.t, err, test.ShouldBeNil)
+		if err != nil {
+			// Drop the target like trajexSession.addJointPositionsToSession does; tl.last is unchanged.
+			tl.Errors++
+			goto sample
+		}
 		tl.Extends = append(tl.Extends, el)
 		tl.Kinds[res.Kind]++
 		if el > tl.rebaseAt {
@@ -172,6 +180,7 @@ func (tl *trajexLimiter) Step(q, dq, _ []float64) ([]float64, Limited) {
 		}
 		tl.prevLast, tl.last = tl.last, next
 	}
+sample:
 	// HasActiveTrajectory stays true after the first Extend, so it can't detect exhaustion; an exhausted
 	// session's SampleNext returns zero-length tensors, which positionsFromOutput maps to nil.
 	if tl.sess.HasActiveTrajectory() && len(tl.queue) < tl.keep {
@@ -225,4 +234,47 @@ func positionsFromOutput(t testing.TB, out *trajex.TensorMap) [][]float64 {
 		ps[i] = slices.Clone(data[i*dof : (i+1)*dof])
 	}
 	return ps
+}
+
+// ExtendStats implements extendStats.
+func (tl *trajexLimiter) ExtendStats() (p50, p99, maxD time.Duration, pivots, staged, rebases, reversals, errs int) {
+	k := tl.Kinds
+	return pctile(tl.Extends, 0.5), pctile(tl.Extends, 0.99), pctile(tl.Extends, 1),
+		k[totgstream.ExtendPivot],
+		k[totgstream.ExtendStagedBranchSampled] + k[totgstream.ExtendStagedUnsamplable] + k[totgstream.ExtendStagedAgain],
+		tl.Rebases, tl.Reversals, tl.Errors
+}
+
+func TestLimiterComparison(t *testing.T) {
+	if testing.Short() || os.Getenv("SERVO_LIMITER_BENCH") == "" {
+		t.Skip("benchmark: set SERVO_LIMITER_BENCH=1")
+	}
+	tick := time.Duration(benchDt * float64(time.Second))
+	limiters := []newLimiter{newApply}
+	for _, L := range []float64{benchDt, 0.05, 0.1, 0.2} {
+		limiters = append(limiters, newTrajex(L, tick))
+	}
+	limiters = append(limiters, newTrajex(0.2, 100*time.Millisecond)) // the TempStream-style runway, for contrast
+	keep := map[string]bool{"circle_50": true, "teleop_ab4": true, "policy_aligned": true, "reversal": true}
+	var results []benchResult
+	for _, model := range []string{"so101", "ur5e"} {
+		for _, path := range append(loadPaths(t), adversarialPaths(t, model)...) {
+			if !keep[path.Name] {
+				continue
+			}
+			for _, nl := range limiters {
+				runtime.GC()
+				r := runPath(t, model, path, newDLSSolver(), nl)
+				t.Logf("%-5s %-15s %-20s rms=%6.2f max=%7.2f react=%6.1fms vviol=%d aviol=%d extP99=%v rev=%d staged=%d rebases=%d errs=%d",
+					r.Model, r.Path, r.Limiter, r.RMSmm, r.MaxMM, r.ReactionMs, r.VelViolations, r.AccViolations,
+					r.ExtendP99, r.PathReversals, r.Staged, r.Rebases, r.ExtendErrors)
+				results = append(results, r)
+			}
+		}
+	}
+	if out := os.Getenv("SERVO_BENCH_OUT"); out != "" {
+		b, err := json.MarshalIndent(results, "", "  ")
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, os.WriteFile(out, b, 0o644), test.ShouldBeNil)
+	}
 }
