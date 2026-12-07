@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 
 	"go.mongodb.org/mongo-driver/bson"
@@ -144,4 +145,59 @@ func TestMQLJSON(t *testing.T) {
 	json, err := mqlJSON(bsonBytes)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, json, test.ShouldEqualJSON, expectedJSON)
+}
+
+// Key order is the priority of a multi-key $sort. A map shuffles it on only some runs, so repeat.
+func TestParseMQLKeepsKeyOrder(t *testing.T) {
+	mql := `[
+		{$sort: {z: 1, a: -1, m: 1, b: 1, y: 1, c: 1}},
+		// a comment between stages
+		{$project: {_id: 0, "q": "$x", p: {$concat: ["$a", "$b"]}, o: null,
+			// a comment between members
+			n: [{k2: 1, k1: 2}]}},
+	]`
+	expected := []bson.D{
+		{{Key: "$sort", Value: bson.D{
+			{Key: "z", Value: 1.0},
+			{Key: "a", Value: -1.0},
+			{Key: "m", Value: 1.0},
+			{Key: "b", Value: 1.0},
+			{Key: "y", Value: 1.0},
+			{Key: "c", Value: 1.0},
+		}}},
+		{{Key: "$project", Value: bson.D{
+			{Key: "_id", Value: 0.0},
+			{Key: "q", Value: "$x"},
+			{Key: "p", Value: bson.D{{Key: "$concat", Value: bson.A{"$a", "$b"}}}},
+			{Key: "o", Value: nil},
+			{Key: "n", Value: bson.A{bson.D{{Key: "k2", Value: 1.0}, {Key: "k1", Value: 2.0}}}},
+		}}},
+	}
+	for range 20 {
+		stages, err := parseMQL(mql, "")
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, stages, test.ShouldHaveLength, len(expected))
+		for i, stage := range stages {
+			want, err := bson.Marshal(expected[i])
+			test.That(t, err, test.ShouldBeNil)
+			test.That(t, bson.Raw(stage).String(), test.ShouldEqual, bson.Raw(want).String())
+		}
+	}
+
+	_, err := parseMQL(`[{$match: {}}, 5]`, "")
+	test.That(t, err, test.ShouldNotBeNil)
+}
+
+func TestMQLJSONKeepsKeyOrder(t *testing.T) {
+	stage, err := bson.Marshal(bson.D{{Key: "$sort", Value: bson.D{
+		{Key: "z", Value: 1}, {Key: "a", Value: 1}, {Key: "m", Value: 1}, {Key: "b", Value: 1},
+	}}})
+	test.That(t, err, test.ShouldBeNil)
+	for range 20 {
+		out, err := mqlJSON([][]byte{stage})
+		test.That(t, err, test.ShouldBeNil)
+		var stages []map[string]json.RawMessage
+		test.That(t, json.Unmarshal([]byte(out), &stages), test.ShouldBeNil)
+		test.That(t, strings.Join(strings.Fields(string(stages[0]["$sort"])), ""), test.ShouldEqual, `{"z":1,"a":1,"m":1,"b":1}`)
+	}
 }
