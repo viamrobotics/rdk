@@ -345,38 +345,15 @@ func tryOnlyMovingComponentsThatNeedToMove(ctx context.Context, psc *PlanSegment
 ) []*referenceframe.LinearInputs {
 	moving, _ := psc.motionChains.framesFilteredByMovingAndNonmoving()
 
-	// Pinning a step rewrites the segment leaving it as well as the one
-	// entering it, so a run of pinned steps is only safe once the segment from
-	// its last step to the next unpinned step - the one where the pinned
-	// components finally travel - is checked too. When that segment is
-	// blocked the whole run is undone, restoring a subpath that was already
-	// known good: smoothing must never hand back a path it has not verified,
-	// or the full-resolution finalization pass rejects it and fails the plan.
-	type pinnedStep struct {
-		idx  int
-		orig *referenceframe.LinearInputs
-	}
-	var run []pinnedStep
-	endRun := func(idx int) {
-		if len(run) == 0 {
-			return
-		}
-		if psc.CheckPath(ctx, steps[idx-1], steps[idx], false, nil) != nil {
-			for _, p := range run {
-				steps[p.idx] = p.orig
-			}
-		}
-		run = run[:0]
-	}
-
+	retCopy := slices.Clone(steps)
 	for idx := 1; idx < len(steps); idx++ {
-		curr := steps[idx]
-		prev := steps[idx-1]
+		currStep := steps[idx]
+		prevStep := steps[idx-1]
 
-		updated := curr.Copy()
+		updatedStep := currStep.Copy()
 
 		changed := false
-		for component, currInputs := range curr.Items() {
+		for component, currInputs := range currStep.Items() {
 			if slices.Contains(moving, component) {
 				continue
 			}
@@ -385,27 +362,35 @@ func tryOnlyMovingComponentsThatNeedToMove(ctx context.Context, psc *PlanSegment
 				continue
 			}
 
-			prevInputs := prev.Get(component)
+			prevInputs := prevStep.Get(component)
 			if referenceframe.InputsL2Distance(prevInputs, currInputs) == 0 {
 				continue
 			}
 
-			updated.Put(component, prevInputs)
+			updatedStep.Put(component, prevInputs)
 			changed = true
 		}
+
 		// Nothing to pin down (the non-moving components already hold still):
 		// skip the full path check entirely.
 		if !changed {
-			endRun(idx)
 			continue
 		}
 
-		if err := psc.CheckPath(ctx, prev, updated, false, nil); err != nil {
-			endRun(idx)
+		if backErr := psc.CheckPath(ctx, prevStep, updatedStep, false, nil); backErr != nil {
+			if forwardErr := psc.CheckPath(ctx, prevStep, currStep, false, nil); forwardErr != nil {
+				// We could try to more selectively unwind, but for simplicity just return with the
+				// original, already checked values.
+				return retCopy
+			}
+
+			// If holding "non-moving" arm still has worked up until now, keep the prior changes to
+			// `steps`, but don't update the most recent waypoint. Continue to iterate through steps
+			// and see if we can remove more unnecessary movements.
 			continue
 		}
-		run = append(run, pinnedStep{idx: idx, orig: curr})
-		steps[idx] = updated
+
+		steps[idx] = updatedStep
 	}
 
 	return steps
