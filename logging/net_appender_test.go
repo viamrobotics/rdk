@@ -10,11 +10,13 @@ import (
 	"time"
 
 	"github.com/samber/lo"
+	"github.com/viamrobotics/webrtc/v3"
 	"go.uber.org/zap/zapcore"
 	apppb "go.viam.com/api/app/v1"
 	commonpb "go.viam.com/api/common/v1"
 	"go.viam.com/test"
 	"go.viam.com/utils/rpc"
+	googlegrpc "google.golang.org/grpc"
 )
 
 func TestNetLoggerQueueOperations(t *testing.T) {
@@ -412,6 +414,92 @@ func TestSetConn(t *testing.T) {
 	logger.Info("post-connect")
 	netAppender.Close()
 	test.That(t, server.service.logs, test.ShouldHaveLength, 2)
+}
+
+// fakeClientConn is an rpc.ClientConn whose Invoke returns a settable error, letting tests
+// drive the NetAppender's background worker through failure and recovery without a network.
+type fakeClientConn struct {
+	mu        sync.Mutex
+	invokeErr error
+	invokes   int
+}
+
+func (c *fakeClientConn) setInvokeErr(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.invokeErr = err
+}
+
+func (c *fakeClientConn) invokeCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.invokes
+}
+
+func (c *fakeClientConn) Invoke(context.Context, string, any, any, ...googlegrpc.CallOption) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.invokes++
+	return c.invokeErr
+}
+
+func (c *fakeClientConn) NewStream(
+	context.Context, *googlegrpc.StreamDesc, string, ...googlegrpc.CallOption,
+) (googlegrpc.ClientStream, error) {
+	return nil, errors.New("unimplemented")
+}
+
+func (c *fakeClientConn) PeerConn() *webrtc.PeerConnection { return nil }
+
+func (c *fakeClientConn) Close() error { return nil }
+
+// TestNetLoggerOfflineLogDedup covers RSDK-14138: when sync keeps failing with the same error
+// (e.g. starting up offline), the background worker logs it once per outage instead of on every
+// sync, and logs once more when logging to the network recovers.
+func TestNetLoggerOfflineLogDedup(t *testing.T) {
+	origInterval, origIntervalOnError := syncInterval, syncIntervalOnError
+	syncInterval, syncIntervalOnError = 5*time.Millisecond, 5*time.Millisecond
+	defer func() { syncInterval, syncIntervalOnError = origInterval, origIntervalOnError }()
+
+	loggerWithoutNet, observedLogs := NewObservedTestLogger(t)
+	conn := &fakeClientConn{invokeErr: errors.New("not connected")}
+	netAppender, err := newNetAppender(
+		&CloudConfig{ID: "abc-123"}, conn, true, true, 0, loggerWithoutNet,
+	)
+	test.That(t, err, test.ShouldBeNil)
+	defer netAppender.Close()
+
+	logger := NewDebugLogger("offline-dedup")
+	logger.AddAppender(netAppender)
+	logger.Info("something happened")
+
+	// Many sync attempts fail with the same error, but only one line is logged for the outage.
+	waitFor(t, func() bool { return conn.invokeCount() >= 3 })
+	test.That(t,
+		observedLogs.FilterMessageSnippet("error logging to network").Len(),
+		test.ShouldEqual, 1)
+	test.That(t,
+		observedLogs.FilterMessageSnippet("resumed logging to network").Len(),
+		test.ShouldEqual, 0)
+
+	// Recovery logs exactly once.
+	conn.setInvokeErr(nil)
+	waitFor(t, func() bool {
+		return observedLogs.FilterMessageSnippet("resumed logging to network").Len() == 1
+	})
+}
+
+// waitFor polls cond until it is true, failing the test if it does not become true in time.
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("condition not met before timeout")
 }
 
 // construct a NetAppender for testing with no background runners.

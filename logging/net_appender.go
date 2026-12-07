@@ -14,11 +14,9 @@ import (
 	apppb "go.viam.com/api/app/v1"
 	commonpb "go.viam.com/api/common/v1"
 	"go.viam.com/utils"
-	"go.viam.com/utils/grpchelpers"
 	"go.viam.com/utils/protoutils"
 	"go.viam.com/utils/rpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -30,6 +28,9 @@ var (
 	errUninitializedConnection = errors.New("sharedConn is true and connection is not initialized")
 	logWriteTimeout            = 4 * time.Second
 	logWriteTimeoutBehindProxy = time.Minute
+
+	syncInterval        = 100 * time.Millisecond
+	syncIntervalOnError = 5 * time.Second
 )
 
 // CloudConfig contains the necessary inputs to send logs to the app backend over grpc.
@@ -315,46 +316,46 @@ func (nl *NetAppender) addBatchToQueue(batch []*commonpb.LogEntry) {
 }
 
 func (nl *NetAppender) backgroundWorker() {
-	normalInterval := 100 * time.Millisecond
-	abnormalInterval := 5 * time.Second
-	interval := normalInterval
+	interval := syncInterval
 
-	// used as a set. could be changed to store Timestamp or count if needed
-	errsSinceLastOnline := make(map[string]struct{})
+	// Network errors already logged during the current failure streak. A persistent outage
+	// logs each distinct error once rather than on every sync, and the set is cleared on
+	// recovery. Keyed by message because the errors seen when starting up offline (dial
+	// "context deadline exceeded" and ErrNotConnected) never surface through the gRPC
+	// connection state.
+	loggedErrs := make(map[string]struct{})
 	for {
 		if !utils.SelectContextOrWait(nl.cancelCtx, interval) {
 			return
 		}
+
 		err := nl.sync()
-		if err != nil && !errors.Is(err, context.Canceled) {
-			interval = abnormalInterval
-			if !errors.Is(err, errUninitializedConnection) {
-				errKey := err.Error()
-
-				// guess if we may be offline. if so, log errors about that only once during *this* offline period.
-				connState := nl.remoteWriter.rpcClientState()
-				// if we're offline, connState should be connectivity.TransientFailure or Connecting. Note: not perfectly reliable, but
-				// fine for our purposes.
-				maybeOffline := connState == connectivity.TransientFailure || connState == connectivity.Connecting
-				if maybeOffline {
-					if _, ok := errsSinceLastOnline[errKey]; ok {
-						continue
-					}
-					errsSinceLastOnline[errKey] = struct{}{}
-				}
-
-				errMsg := fmt.Sprintf("error logging to network: %s", err)
-				nl.loggerWithoutNet.Info(errMsg)
-
-				entry := newInternalLogEntry(zapcore.InfoLevel, errMsg)
-				err := nl.Write(entry, nil)
-				if err != nil {
-					nl.loggerWithoutNet.Warnw("Unable to add to net log queue", "entry", entry, "err", err)
-				}
+		if err == nil || errors.Is(err, context.Canceled) {
+			if err == nil && len(loggedErrs) > 0 {
+				nl.loggerWithoutNet.Info("resumed logging to network")
 			}
-		} else {
-			interval = normalInterval
-			clear(errsSinceLastOnline)
+			interval = syncInterval
+			clear(loggedErrs)
+			continue
+		}
+
+		interval = syncIntervalOnError
+		if errors.Is(err, errUninitializedConnection) {
+			continue
+		}
+
+		errKey := err.Error()
+		if _, ok := loggedErrs[errKey]; ok {
+			continue
+		}
+		loggedErrs[errKey] = struct{}{}
+
+		errMsg := fmt.Sprintf("error logging to network: %s", err)
+		nl.loggerWithoutNet.Info(errMsg)
+
+		entry := newInternalLogEntry(zapcore.InfoLevel, errMsg)
+		if err := nl.Write(entry, nil); err != nil {
+			nl.loggerWithoutNet.Warnw("Unable to add to net log queue", "entry", entry, "err", err)
 		}
 	}
 }
@@ -474,14 +475,6 @@ type remoteLogWriterGRPC struct {
 
 	// `loggerWithoutNet` is the logger to use for meta/internal logs from the `remoteLogWriterGRPC`.
 	loggerWithoutNet Logger
-}
-
-func (w *remoteLogWriterGRPC) rpcClientState() connectivity.State {
-	// rpcClient may be ReconfigurableClientConn or ClientConn (and may be lazily constructed and not yet available)
-	if cs, ok := grpchelpers.ConnConnectivityState(w.rpcClient); ok {
-		return cs
-	}
-	return -1
 }
 
 func (w *remoteLogWriterGRPC) write(ctx context.Context, logs []*commonpb.LogEntry) error {
