@@ -346,17 +346,32 @@ func tryOnlyMovingComponentsThatNeedToMove(ctx context.Context, psc *PlanSegment
 	moving, _ := psc.motionChains.framesFilteredByMovingAndNonmoving()
 
 	// Pinning a step rewrites the segment leaving it as well as the one
-	// entering it, so after a run of pinned steps the segment into the next
-	// unpinned step - where the pinned components finally travel - must be
-	// checked too. If it is blocked, return the original path the search
-	// already validated: smoothing must never hand back a path it has not
-	// verified, or the full-resolution finalization pass rejects it and fails
-	// the plan.
-	out := slices.Clone(steps)
-	pinned := false
-	for idx := 1; idx < len(out); idx++ {
-		curr := out[idx]
-		prev := out[idx-1]
+	// entering it, so a run of pinned steps is only safe once the segment from
+	// its last step to the next unpinned step - the one where the pinned
+	// components finally travel - is checked too. When that segment is
+	// blocked the whole run is undone, restoring a subpath that was already
+	// known good: smoothing must never hand back a path it has not verified,
+	// or the full-resolution finalization pass rejects it and fails the plan.
+	type pinnedStep struct {
+		idx  int
+		orig *referenceframe.LinearInputs
+	}
+	var run []pinnedStep
+	endRun := func(idx int) {
+		if len(run) == 0 {
+			return
+		}
+		if psc.CheckPath(ctx, steps[idx-1], steps[idx], false, nil) != nil {
+			for _, p := range run {
+				steps[p.idx] = p.orig
+			}
+		}
+		run = run[:0]
+	}
+
+	for idx := 1; idx < len(steps); idx++ {
+		curr := steps[idx]
+		prev := steps[idx-1]
 
 		updated := curr.Copy()
 
@@ -378,19 +393,20 @@ func tryOnlyMovingComponentsThatNeedToMove(ctx context.Context, psc *PlanSegment
 			updated.Put(component, prevInputs)
 			changed = true
 		}
-		// When there is nothing to pin down (the non-moving components already
-		// hold still), skip the pinned-segment check entirely.
-		if changed && psc.CheckPath(ctx, prev, updated, false, nil) == nil {
-			out[idx] = updated
-			pinned = true
+		// Nothing to pin down (the non-moving components already hold still):
+		// skip the full path check entirely.
+		if !changed {
+			endRun(idx)
 			continue
 		}
 
-		if pinned && psc.CheckPath(ctx, prev, curr, false, nil) != nil {
-			return steps
+		if err := psc.CheckPath(ctx, prev, updated, false, nil); err != nil {
+			endRun(idx)
+			continue
 		}
-		pinned = false
+		run = append(run, pinnedStep{idx: idx, orig: curr})
+		steps[idx] = updated
 	}
 
-	return out
+	return steps
 }

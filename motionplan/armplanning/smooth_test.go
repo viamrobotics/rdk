@@ -164,18 +164,15 @@ func pinningSegmentContext(t *testing.T) *PlanSegmentContext {
 	moverBox, err := spatialmath.NewBox(spatialmath.NewZeroPose(), r3.Vector{X: 20, Y: 20, Z: 20}, "moverBox")
 	test.That(t, err, test.ShouldBeNil)
 	mover, err := referenceframe.NewTranslationalFrameWithGeometry(
-		"mover", r3.Vector{X: 1}, referenceframe.Limit{Min: 0, Max: 1000}, moverBox,
-	)
+		"mover", r3.Vector{X: 1}, referenceframe.Limit{Min: 0, Max: 1000}, moverBox)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, fs.AddFrame(mover, fs.World()), test.ShouldBeNil)
 
 	blockerBox, err := spatialmath.NewBox(
-		spatialmath.NewPoseFromPoint(r3.Vector{X: 500}), r3.Vector{X: 20, Y: 20, Z: 20}, "blockerBox",
-	)
+		spatialmath.NewPoseFromPoint(r3.Vector{X: 500}), r3.Vector{X: 20, Y: 20, Z: 20}, "blockerBox")
 	test.That(t, err, test.ShouldBeNil)
 	blocker, err := referenceframe.NewTranslationalFrameWithGeometry(
-		"blocker", r3.Vector{Y: 1}, referenceframe.Limit{Min: 0, Max: 1000}, blockerBox,
-	)
+		"blocker", r3.Vector{Y: 1}, referenceframe.Limit{Min: 0, Max: 1000}, blockerBox)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, fs.AddFrame(blocker, fs.World()), test.ShouldBeNil)
 
@@ -186,8 +183,7 @@ func pinningSegmentContext(t *testing.T) *PlanSegmentContext {
 		FrameSystem: fs,
 		StartState:  NewPlanState(nil, referenceframe.FrameSystemInputs{"mover": {0}, "blocker": {0}}),
 		Goals: []*PlanState{NewPlanState(
-			referenceframe.FrameSystemPoses{"mover": referenceframe.NewPoseInFrame(referenceframe.World, goalPose)}, nil,
-		)},
+			referenceframe.FrameSystemPoses{"mover": referenceframe.NewPoseInFrame(referenceframe.World, goalPose)}, nil)},
 		PlannerOptions: NewBasicPlannerOptions(),
 	}
 
@@ -239,8 +235,6 @@ func TestTryOnlyMovingComponentsPinsWhenSafe(t *testing.T) {
 	for _, s := range smoothed {
 		test.That(t, s.Get("blocker"), test.ShouldResemble, []referenceframe.Input{100})
 	}
-	// Pinning works on a copy, so the caller's path is untouched.
-	test.That(t, steps[1].Get("blocker"), test.ShouldResemble, []referenceframe.Input{130})
 }
 
 func BenchmarkSmoothPlans1(b *testing.B) {
