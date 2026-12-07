@@ -233,7 +233,7 @@ func smoothPath(
 	// `compact` is modified in place.
 	smoothMultiArms(ctx, psc, compact)
 
-	if psc.pc.request.myTestOptions.doNotCloseObstacles {
+	if false && psc.pc.request.myTestOptions.doNotCloseObstacles {
 		return compact, compact, nil
 	}
 	final, err = addCloseObstacleWaypoints(ctx, psc, compact)

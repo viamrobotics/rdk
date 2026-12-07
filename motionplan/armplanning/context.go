@@ -163,6 +163,8 @@ type PlanSegmentContext struct {
 	// the frame system (a door whose fixed transform is updated between plans,
 	// a tracked fixture) is invisible to inputs alone.
 	staticGeomHash uint64
+
+	OptGoal *IndividualGoal
 }
 
 func (psc *PlanSegmentContext) FS() *referenceframe.FrameSystem {
@@ -181,6 +183,14 @@ func (psc *PlanSegmentContext) GetCollisionBufferMM() float64 {
 	return psc.pc.planOpts.CollisionBufferMM
 }
 
+func (psc *PlanSegmentContext) Constraints() *motionplan.Constraints {
+	if psc.OptGoal != nil {
+		return psc.OptGoal.Constraints
+	}
+
+	return psc.pc.request.Constraints
+}
+
 func NewPlanSegmentContextOptimized(ctx context.Context, pc *PlanContext, start *referenceframe.LinearInputs,
 	goal referenceframe.FrameSystemPoses, batchGoal *IndividualGoal,
 ) (*PlanSegmentContext, error) {
@@ -191,6 +201,7 @@ func NewPlanSegmentContextOptimized(ctx context.Context, pc *PlanContext, start 
 		start:    start,
 		origGoal: goal,
 		fs:       batchGoal.FrameSystem,
+		OptGoal:  batchGoal,
 	}
 
 	var err error

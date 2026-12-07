@@ -48,7 +48,7 @@ var nudgeRadiusSchedule = []float64{0.1, 0.2, 0.4, 0.7}
 // consulted - nudge could never repair a constrained segment. Scale the
 // radii so candidate deviation is on the order of the tube radius.
 func nudgeRadiusScheduleFor(psc *PlanSegmentContext) []float64 {
-	lc := tightestLinearConstraintMM(psc.pc.request.Constraints)
+	lc := tightestLinearConstraintMM(psc.Constraints())
 	if lc <= 0 {
 		return nudgeRadiusSchedule
 	}

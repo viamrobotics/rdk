@@ -74,22 +74,117 @@ func hashLinearInputsRounded(floats []float64) uint64 {
 	return hasher.Sum64()
 }
 
+// Edge is incrementally updated.
+type Edge struct {
+	Graph    *WeightedBipartiteGraph
+	Node     *GraphNode
+	CameFrom *GraphNode
+
+	Segment motionplan.SegmentFS
+	Cost    *float64
+	// true iff the path to the final configuration is valid. Only evaluted after
+	// `GraphNode.CheckFinal` is true.
+	CheckPath    *bool
+	CheckPathErr error
+	Nudge        *[]*referenceframe.LinearInputs
+	Smoothed     []referenceframe.FrameSystemInputs
+	CBIRRT       [][]referenceframe.Input
+}
+
+func (edge *Edge) ToJointPositions() []referenceframe.FrameSystemInputs {
+	if edge.CameFrom == nil {
+		panic("fuuuh")
+	}
+
+	if edge.CheckPath == nil || *edge.CheckPath {
+		return []referenceframe.FrameSystemInputs{edge.Node.ConfigLI.ToFrameSystemInputs()}
+	}
+
+	if edge.Nudge != nil {
+		psc, err := NewPlanSegmentContextOptimized(
+			context.Background(), edge.Graph.pc, edge.CameFrom.ConfigLI, edge.Node.Layer.IdvGoal.GoalState.Poses(), edge.Node.Layer.IdvGoal)
+		if err != nil {
+			panic("boo")
+		}
+
+		if edge.Smoothed != nil {
+			return edge.Smoothed
+		}
+
+		steps, _, err := smoothPath(context.Background(), psc, *edge.Nudge)
+		if err != nil {
+			panic(err)
+		}
+		fmt.Println("Nudge. Smoothed size:", len(steps))
+
+		edge.Smoothed = make([]referenceframe.FrameSystemInputs, len(steps))
+		for idx, step := range steps {
+			edge.Smoothed[idx] = step.ToFrameSystemInputs()
+		}
+		return edge.Smoothed
+	}
+
+	fmt.Println("Bad case:", edge.CameFrom.Layer.Id)
+	return []referenceframe.FrameSystemInputs{edge.Node.ConfigLI.ToFrameSystemInputs()}
+}
+
+func (edge *Edge) String() string {
+	checkPathVal := "nil"
+	if edge.CheckPath != nil {
+		checkPathVal = fmt.Sprintf("%v", *edge.CheckPath)
+	}
+
+	nudgeVal := ""
+	if edge.Nudge == nil {
+		nudgeVal = "nil"
+	} else {
+		nudgeVal = fmt.Sprintf("%v", len(*edge.Nudge))
+	}
+
+	return fmt.Sprintf("Layer: %v -> %v CheckPath: %v CheckPathErr: %v Nudge: %v",
+		edge.CameFrom.Layer.Id, edge.Node.Layer.Id,
+		checkPathVal, edge.CheckPathErr, nudgeVal)
+}
+
 type GraphNode struct {
 	Config       []float64
+	ConfigLI     *referenceframe.LinearInputs
+	CheckFinal   *bool
+	Hash         uint64
 	BestCost     float64
 	BestCameFrom *GraphNode
+
+	// An edge between this node and each node in the prior layer. The edge stores information such
+	// as the cost as well as checkPath results.
+	BackEdge map[uint64]*Edge
+	Layer    *Layer
+	stateFS  motionplan.StateFS
 }
 
 func (gn *GraphNode) GetHash() uint64 {
 	return hashLinearInputsRounded(gn.Config)
 }
 
-func (gn *GraphNode) Path(lis *referenceframe.LinearInputsSchema) motionplan.Trajectory {
+func (gn *GraphNode) Path(lis *referenceframe.LinearInputsSchema) (motionplan.Trajectory, []*Edge) {
 	if gn == nil {
-		return nil
+		return nil, nil
 	}
 
-	return append(gn.BestCameFrom.Path(lis), lis.MustFloatsToInputs(gn.Config).ToFrameSystemInputs())
+	pathPrefix, edgePrefix := gn.BestCameFrom.Path(lis)
+	if gn.Layer.prev != nil && gn.BestCameFrom == nil {
+		fmt.Println("First?", gn.Config)
+		fmt.Println("BestCost:", gn.BestCost, "BestCameFrom:", gn.BestCameFrom)
+		fmt.Println("Prev layer?", gn.Layer.prev)
+	}
+
+	if gn.Layer.prev == nil {
+		// The first layer/start state adds its config to the path. But there's no edge to add.
+		return append(pathPrefix, lis.MustFloatsToInputs(gn.Config).ToFrameSystemInputs()), edgePrefix
+	}
+
+	backEdge := gn.BackEdge[gn.BestCameFrom.Hash]
+	edgePrefix = append(edgePrefix, backEdge)
+	return append(pathPrefix, backEdge.ToJointPositions()...), edgePrefix
 }
 
 func (gn *GraphNode) PathString(lis *referenceframe.LinearInputsSchema) []string {
@@ -119,8 +214,11 @@ func LinearizeFSMetric(lis *referenceframe.LinearInputsSchema, fs *referencefram
 // structure keeps track of those solutions and can be useful in determining if more effort is
 // likely to yield more answers.
 type Layer struct {
+	Id        int
 	IdvGoal   *IndividualGoal
 	GoalPoses referenceframe.FrameSystemPoses
+	Graph     *WeightedBipartiteGraph
+	lis       *referenceframe.LinearInputsSchema
 	// Solutions contains nodes/configurations that all result in the `Goal` state.
 	Solutions []*GraphNode
 	// solMap is used to deduplicate solutions that are similar. It is a map keyed by a hash of
@@ -135,9 +233,6 @@ type Layer struct {
 		// pointer to prior layer
 		// seed cache?
 	}
-
-	// Map from prior layer `Solutions` to this `Goal`.
-	PSCs map[uint64]*PlanSegmentContext
 
 	// We keep a double-linked list such that we can just pass around `Layer` objects rather than
 	// indexes into the graph's slice of layers.
@@ -163,34 +258,41 @@ func (layer *Layer) HasCosts() bool {
 	return layer.Solutions[0].BestCost > 0.0
 }
 
-func (layer *Layer) BestCost() float64 {
+func (layer *Layer) BestCost() (float64, []float64) {
 	if layer.prev == nil {
 		// We are the start layer. Our cost is 0.
-		return 0.0
+		return 0.0, layer.Solutions[0].Config
 	}
 
 	if len(layer.Solutions) == 0 || layer.Solutions[0].BestCost < 0.0 {
 		// If any node/solution does not have a cost, none of them have a cost.
-		return -1.0
+		return -1.0, nil
 	}
 
-	ret := -1.0
+	bestCost := -1.0
+	var bestConfig []float64
 	for _, sol := range layer.Solutions {
-		if ret < 0.0 || sol.BestCost < ret {
-			ret = sol.BestCost
+		if bestCost < 0.0 || sol.BestCost < bestCost {
+			bestCost = sol.BestCost
+			bestConfig = sol.Config
 		}
 	}
 
-	return ret
+	return bestCost, bestConfig
 }
 
-func NewLayer(idvGoal *IndividualGoal, minFunc ik.CostFunc, limits []referenceframe.Limit, logger logging.Logger) *Layer {
+var layerId int = 1
+
+func NewLayer(idvGoal *IndividualGoal, minFunc ik.CostFunc, limits []referenceframe.Limit, lis *referenceframe.LinearInputsSchema, logger logging.Logger) *Layer {
 	ret := &Layer{
+		Id:        layerId,
 		solMap:    make(map[uint64]*GraphNode),
+		lis:       lis,
 		IdvGoal:   idvGoal,
 		GoalPoses: idvGoal.GoalState.Poses(),
 		logger:    logger,
 	}
+	layerId++
 
 	var err error
 	ret.IK.Solver, err = ik.NewNloptOptimizer(logger, minFunc, limits, true)
@@ -213,19 +315,69 @@ func (layer *Layer) Close() {
 //
 // The bool is whether the node already existed.
 func (layer *Layer) GetGraphNode(solution []float64) (*GraphNode, bool) {
+	if layer == nil {
+		panic("wtf")
+	}
+
 	key := hashLinearInputsRounded(solution)
 	if node, exists := layer.solMap[key]; exists {
 		return node, true
 	}
 
+	li := layer.lis.MustFloatsToInputs(solution)
 	ret := &GraphNode{
-		Config: solution,
+		Config:   solution,
+		ConfigLI: li,
+		Hash:     key,
 		// We don't pass in the *GraphNode this solution came from. Because that's the natural
 		// API. Just leave as a sentinel value which the updating code will understanding.
 		BestCost: -1,
+		BackEdge: make(map[uint64]*Edge),
+		Layer:    layer,
+		stateFS: motionplan.StateFS{
+			Configuration: li,
+			FS:            layer.IdvGoal.FrameSystem,
+		},
 	}
 	layer.solMap[key] = ret
 	layer.Solutions = append(layer.Solutions, ret)
+
+	var prevNodes []*GraphNode
+	if layer.prev != nil {
+		prevNodes = layer.prev.Solutions
+	}
+
+	for _, prevNode := range prevNodes {
+		ret.BackEdge[prevNode.Hash] = &Edge{
+			Graph:    layer.Graph,
+			Node:     ret,
+			CameFrom: prevNode,
+			Segment: motionplan.SegmentFS{
+				StartConfiguration: layer.prev.lis.MustFloatsToInputs(prevNode.Config),
+				EndConfiguration:   layer.lis.MustFloatsToInputs(solution),
+				FS:                 layer.IdvGoal.FrameSystem,
+			},
+		}
+	}
+
+	var nextNodes []*GraphNode
+	if layer.next != nil {
+		nextNodes = layer.next.Solutions
+	}
+
+	for _, nextNode := range nextNodes {
+		nextNode.BackEdge[ret.Hash] = &Edge{
+			Graph:    layer.Graph,
+			Node:     nextNode,
+			CameFrom: ret,
+			Segment: motionplan.SegmentFS{
+				StartConfiguration: layer.lis.MustFloatsToInputs(ret.Config),
+				EndConfiguration:   layer.lis.MustFloatsToInputs(nextNode.Config),
+				FS:                 layer.next.IdvGoal.FrameSystem,
+			},
+		}
+	}
+
 	return ret, false
 }
 
@@ -333,10 +485,15 @@ func (graph *WeightedBipartiteGraph) PrintState() {
 	}
 }
 
-func (graph *WeightedBipartiteGraph) HasSolution() motionplan.Trajectory {
+// HasSolution can return an unverified solution. But will not return a solution to be verified as
+// invalid.
+func (graph *WeightedBipartiteGraph) HasSolution() (motionplan.Trajectory, []*Edge) {
 	var ret *GraphNode
 	for _, candidateEndState := range graph.LastLayer().Solutions {
-		if candidateEndState.BestCost < 0 {
+		// If this node is disconnected or the end configuration is invalid, move onto the next
+		// candidate.
+		if candidateEndState.BestCost < 0 ||
+			(candidateEndState.CheckFinal != nil && *candidateEndState.CheckFinal == false) {
 			continue
 		}
 
@@ -345,7 +502,7 @@ func (graph *WeightedBipartiteGraph) HasSolution() motionplan.Trajectory {
 		}
 	}
 	if ret == nil {
-		return nil
+		return nil, nil
 	}
 
 	return ret.Path(graph.pc.lis)
@@ -435,7 +592,7 @@ func evaluateIkOptions(graph *WeightedBipartiteGraph) UnitOfWork {
 	var candidates []candidate
 	// The 0-index first layer is a fixed start state. There's no IK to perform.
 	for _, layer := range graph.Layers[1:] {
-		if layer.IK.UniqueFamilies >= 2 || layer.IK.Solves >= 1000 {
+		if layer.IK.UniqueFamilies >= 2 || layer.IK.Solves >= 10 {
 			continue
 		}
 
@@ -453,9 +610,40 @@ func evaluateIkOptions(graph *WeightedBipartiteGraph) UnitOfWork {
 
 	return func(ctx context.Context) {
 		graph.IK.TotalSolves++
+		var ikSeed []float64
+		switch layer.IK.Solves % 3 {
+		case 0:
+			_, ikSeed = layer.prev.BestCost()
+		case 1:
+			layer.logger.SetLevel(logging.ERROR)
+			ssc, err := smartSeed(layer.IdvGoal.FrameSystem, layer.logger)
+			if err == nil {
+				zeroStart := referenceframe.NewLinearInputs()
+				zeroStart.Put("arm", []float64{0, 0, 0, 0, 0, 0})
+				altSeeds, _, _ :=
+					ssc.findSeeds(
+						ctx,
+						layer.IdvGoal.GoalState.poses,
+						zeroStart,
+						10,
+						layer.logger,
+					)
+				if len(altSeeds) > 0 {
+					ikSeed = altSeeds[graph.IK.rng.Intn(len(altSeeds))].
+						GetLinearizedInputs()
+				}
+			}
+		case 2:
+
+		}
+
+		if ikSeed == nil {
+			ikSeed = generateRandomPositionsPackedLimits(
+				graph.IK.rng, graph.pc.lis.GetLimits())
+		}
+
+		currBestScore, _ := graph.LastLayer().BestCost()
 		layer.IK.Solves++
-		currBestScore := graph.LastLayer().BestCost()
-		ikSeed := generateRandomPositionsPackedLimits(graph.IK.rng, graph.pc.lis.GetLimits())
 		sol, err := layer.IK.Solver.Optimize(ctx, ikSeed)
 		if err != nil || !sol.Exact {
 			graph.IK.SinceLastSuccess++
@@ -475,12 +663,13 @@ func evaluateIkOptions(graph *WeightedBipartiteGraph) UnitOfWork {
 				return
 			}
 
-			graph.UpdateCosts(layer, node)
+			graph.UpdateCostsForward(layer, node)
 		}
 
 		// If we didn't early-return, this was a unique family.
 		layer.IK.UniqueFamilies++
-		if newBest := graph.LastLayer().BestCost(); newBest < currBestScore {
+		if newBest, _ := graph.LastLayer().BestCost(); newBest < currBestScore {
+			fmt.Println("Improved:", newBest, "Prior:", currBestScore)
 			graph.IK.SinceScoreImproved = 0
 		} else {
 			graph.IK.SinceScoreImproved++
@@ -492,22 +681,46 @@ func (graph *WeightedBipartiteGraph) LastLayer() *Layer {
 	return graph.Layers[len(graph.Layers)-1]
 }
 
+func (graph *WeightedBipartiteGraph) InvalidateNode(node *GraphNode) {
+	invalidatedSet := map[*GraphNode]struct{}{
+		node: struct{}{},
+	}
+
+	for layer := node.Layer.next; layer != nil; layer = layer.next {
+		for _, nextNode := range layer.Solutions {
+			if _, exists := invalidatedSet[nextNode.BestCameFrom]; !exists {
+				continue
+			}
+
+			nextNode.BestCost = -1
+			nextNode.BestCameFrom = nil
+			invalidatedSet[nextNode] = struct{}{}
+		}
+	}
+
+	for alteredNode := range invalidatedSet {
+		if alteredNode == node {
+			continue
+		}
+
+		graph.UpdateCostsForward(alteredNode.Layer, alteredNode)
+	}
+}
+
 // When `newSolution` is introduced to `dirtyLayer`, update the running costs of the graph. Nodes
 // will only have a cost if they are connected to the start layer/node.
-func (graph *WeightedBipartiteGraph) UpdateCosts(dirtyLayer *Layer, newSolution *GraphNode) {
-	// First update costs from prior layer to this layer.
+func (graph *WeightedBipartiteGraph) UpdateCostsForward(dirtyLayer *Layer, newSolution *GraphNode) {
 	prevLayer := dirtyLayer.prev
 	if !prevLayer.HasCosts() {
+		// We are not connected to the root. Nothing to do.
 		return
 	}
 
+	// First update costs from prior layer to this layer.
 	for _, priorNode := range prevLayer.Solutions {
-		jpCost := graph.pc.ConfigurationDistanceFunc(&motionplan.SegmentFS{
-			StartConfiguration: graph.pc.lis.MustFloatsToInputs(priorNode.Config),
-			EndConfiguration:   graph.pc.lis.MustFloatsToInputs(newSolution.Config),
-			FS:                 dirtyLayer.IdvGoal.FrameSystem,
-		})
+		edge := newSolution.BackEdge[priorNode.Hash]
 
+		jpCost := graph.pc.ConfigurationDistanceFunc(&edge.Segment)
 		if newSolution.BestCost < 0 || priorNode.BestCost+jpCost < newSolution.BestCost {
 			newSolution.BestCost = priorNode.BestCost + jpCost
 			newSolution.BestCameFrom = priorNode
@@ -522,12 +735,8 @@ func (graph *WeightedBipartiteGraph) UpdateCosts(dirtyLayer *Layer, newSolution 
 		// We only need to check nodes that have an updated score.
 		for dirtyNode := range dirtyNodes {
 			for _, existingSolution := range nextLayer.Solutions {
-				jpCost := graph.pc.ConfigurationDistanceFunc(&motionplan.SegmentFS{
-					StartConfiguration: graph.pc.lis.MustFloatsToInputs(dirtyNode.Config),
-					EndConfiguration:   graph.pc.lis.MustFloatsToInputs(existingSolution.Config),
-					FS:                 nextLayer.IdvGoal.FrameSystem,
-				})
-
+				edge := existingSolution.BackEdge[dirtyNode.Hash]
+				jpCost := graph.pc.ConfigurationDistanceFunc(&edge.Segment)
 				if existingSolution.BestCost < 0 || dirtyNode.BestCost+jpCost < existingSolution.BestCost {
 					existingSolution.BestCost = dirtyNode.BestCost + jpCost
 					existingSolution.BestCameFrom = dirtyNode
@@ -541,6 +750,140 @@ func (graph *WeightedBipartiteGraph) UpdateCosts(dirtyLayer *Layer, newSolution 
 		// Reassign `dirtyNodes` for walking the next layer.
 		dirtyNodes = newDirtyNodes
 	}
+}
+
+var verifiedCounter int = 0
+
+func edgesVerified(graph *WeightedBipartiteGraph, edges []*Edge) bool {
+	verifiedCounter++
+	debug := false
+	if verifiedCounter == 200 {
+		debug = true
+		fmt.Println("Edges:", len(edges))
+	}
+
+	ret := true
+	for _, edge := range edges {
+		if debug {
+			fmt.Println("Edge:", edge)
+		}
+
+		// `CheckPath: != nil` implies `*CheckFinal` is true.
+		if edge.CheckPath == nil {
+			ret = false
+			continue
+		}
+
+		if *edge.CheckPath == false {
+			if edge.Nudge == nil {
+				ret = false
+				continue
+			}
+
+			if len(*edge.Nudge) == 0 {
+				ret = false
+				continue
+			}
+		}
+
+		if edge.CheckPath != nil && (edge.Node.CheckFinal == nil || *edge.Node.CheckFinal == false) {
+			panic("bad state")
+		}
+	}
+
+	if debug {
+		return true
+	}
+
+	return ret
+}
+
+var trueVar = true
+var falseVar = false
+
+func evaluateFinal(graph *WeightedBipartiteGraph, edges []*Edge) UnitOfWork {
+	for _, edge := range edges {
+		if edge.Node.CheckFinal == nil {
+			return func(ctx context.Context) {
+				node := edge.Node
+
+				psc, err := NewPlanSegmentContextOptimized(
+					ctx, graph.pc, edge.CameFrom.ConfigLI, node.Layer.IdvGoal.GoalState.Poses(), node.Layer.IdvGoal)
+				if err != nil {
+					panic(err)
+				}
+
+				_, err = psc.Checker.CheckStateFSConstraints(ctx, &node.stateFS)
+				if err == nil {
+					node.CheckFinal = &trueVar
+				} else {
+					node.CheckFinal = &falseVar
+					node.BestCost = math.Inf(1)
+					graph.InvalidateNode(node)
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
+func evaluateEdges(graph *WeightedBipartiteGraph, edges []*Edge) UnitOfWork {
+	for _, edge := range edges {
+		if edge.CheckPath == nil && (edge.Node.CheckFinal == nil || *edge.Node.CheckFinal == true) {
+			// psc.Checker.CheckStateConstraintsAcrossSegmentFS
+			return func(ctx context.Context) {
+				psc, err := NewPlanSegmentContextOptimized(
+					ctx, graph.pc, edge.CameFrom.ConfigLI, edge.Node.Layer.IdvGoal.GoalState.Poses(), edge.Node.Layer.IdvGoal)
+				if err != nil {
+					panic(err)
+				}
+
+				_, err = psc.Checker.CheckStateConstraintsAcrossSegmentFS(ctx, &edge.Segment, graph.pc.planOpts.Resolution, false)
+				if err == nil {
+					edge.CheckPath = &trueVar
+				} else {
+					edge.CheckPath = &falseVar
+					edge.CheckPathErr = err
+					// edge.Node.BestCost = -1.0
+					// edge.Node.BestCameFrom = nil
+					// graph.UpdateCosts(edge.Node.Layer, edge.Node)
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
+func evaluateNudges(graph *WeightedBipartiteGraph, edges []*Edge) UnitOfWork {
+	for _, edge := range edges {
+		if edge.CheckPath != nil && *edge.CheckPath == false && edge.Nudge == nil {
+			return func(ctx context.Context) {
+				psc, err := NewPlanSegmentContextOptimized(
+					ctx, graph.pc, edge.CameFrom.ConfigLI, edge.Node.Layer.IdvGoal.GoalState.Poses(), edge.Node.Layer.IdvGoal)
+				if err != nil {
+					panic(err)
+				}
+
+				goalMap := rrtMap{
+					&node{inputs: edge.Node.ConfigLI}: nil,
+				}
+
+				nudged := tryNudgedStraightLine(ctx, psc, goalMap, graph.IK.rng, edge.Node.Layer.logger.Sublogger("nudge"))
+				fmt.Println("Nudging got answer?", nudged != nil, "Length?", len(nudged))
+				if nudged == nil {
+					emptyArr := make([]*referenceframe.LinearInputs, 0)
+					edge.Nudge = &emptyArr
+					return
+				}
+
+				edge.Nudge = &nudged
+			}
+		}
+	}
+
+	return nil
 }
 
 func PlanMotionSBE(ctx context.Context, req *BatchRequest, logger logging.Logger) (motionplan.Plan, *PlanMeta, error) {
@@ -577,24 +920,37 @@ func PlanMotionSBE(ctx context.Context, req *BatchRequest, logger logging.Logger
 	}
 	defer graph.Close()
 	graph.Layers[0] = &Layer{
+		Id:    0,
+		Graph: graph,
 		Solutions: []*GraphNode{
 			&GraphNode{
-				Config:       req.StartState.LinearConfiguration().GetLinearizedInputs(),
+				Config:   req.StartState.LinearConfiguration().GetLinearizedInputs(),
+				ConfigLI: req.StartState.LinearConfiguration(),
+				Hash:     hashLinearInputsRounded(req.StartState.LinearConfiguration().GetLinearizedInputs()),
+				// First node has a real, initialized cost of 0.
 				BestCost:     0.0,
 				BestCameFrom: nil,
+				// Unnecessary for start state?
+				stateFS: motionplan.StateFS{
+					Configuration: req.StartState.LinearConfiguration(),
+					FS:            req.Goals[0].FrameSystem,
+				},
 			},
 		},
+		lis:    lis,
 		solMap: make(map[uint64]*GraphNode),
 	}
+	graph.Layers[0].Solutions[0].Layer = graph.Layers[0]
 
-	limits := pc.lis.GetLimits()
+	limits := lis.GetLimits()
 	for goalIdx := range req.Goals {
 		goal := &req.Goals[goalIdx]
 		// The first layer is the start state. Hence the goal -> layer mapping requires a +1.
 		layerIdx := goalIdx + 1
 
 		minFunc := LinearizeFSMetric(lis, goal.FrameSystem, pc.planOpts.GetGoalMetric(goal.GoalState.Poses()))
-		graph.Layers[layerIdx] = NewLayer(goal, minFunc, limits, logger)
+		graph.Layers[layerIdx] = NewLayer(goal, minFunc, limits, lis, logger)
+		graph.Layers[layerIdx].Graph = graph
 	}
 
 	for idx, layer := range graph.Layers {
@@ -621,14 +977,49 @@ func PlanMotionSBE(ctx context.Context, req *BatchRequest, logger logging.Logger
 		ikWork(ctx)
 		graph.PrintState()
 	}
-	solution = graph.HasSolution()
+	var edges []*Edge
+	var edgeWork UnitOfWork
+	for solution, edges = graph.HasSolution(); !edgesVerified(graph, edges); solution, edges = graph.HasSolution() {
+		nodeWork := evaluateFinal(graph, edges)
+		if nodeWork != nil {
+			nodeWork(ctx)
+			continue
+		}
+
+		edgeWork = evaluateEdges(graph, edges)
+		if edgeWork != nil {
+			edgeWork(ctx)
+			continue
+		}
+
+		nudgeWork := evaluateNudges(graph, edges)
+		if nudgeWork != nil {
+			nudgeWork(ctx)
+			continue
+		}
+	}
+
+	for idx, piece := range solution {
+		fmt.Printf("Idx: %v Traj: %v\n", idx, piece)
+	}
 
 	for idx, piece := range graph.PathString() {
-		_ = idx
-		// fmt.Printf("LayerSize: %v Node: %v\n", len(graph.Layers[idx].Solutions), piece)
-		fmt.Println(piece)
+		fmt.Printf("Idx: %v Traj: %v\n", idx, piece)
 	}
-	fmt.Println("Moves:", len(solution), "Evaluations:", graph.IK.TotalSolves)
+
+	fmt.Println("Num edges:", len(edges))
+	for idx, edge := range edges {
+		fmt.Println("Idx:", idx)
+		fmt.Println("  Final:", *edge.Node.CheckFinal)
+		fmt.Println("  Path:", *edge.CheckPath)
+		if *edge.CheckPath == false {
+			fmt.Println("    Err:", edge.CheckPathErr)
+			fmt.Println("    Nudged:", len(*edge.Nudge))
+			fmt.Println("    Smoothed:", len(edge.Smoothed))
+		}
+	}
+
+	fmt.Println("Moves:", len(solution), "Evaluations:", graph.IK.TotalSolves, "Since Improved:", graph.IK.SinceScoreImproved)
 	fmt.Println("Best Cost Discovered on IK Solve:", graph.IK.TotalSolves-graph.IK.SinceScoreImproved)
 	// pretty.Println("Layer 4:", graph.Layers[4].Solutions)
 	return motionplan.NewSimplePlan(nil, solution), nil, nil

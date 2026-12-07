@@ -55,7 +55,7 @@ func PlanMotionGraph(ctx context.Context, req *BatchRequest, logger logging.Logg
 		leftLayerIdx, rightLayerIdx := goalIdx, goalIdx+1
 
 		minFunc := LinearizeFSMetric(lis, goal.FrameSystem, pc.planOpts.GetGoalMetric(goal.GoalState.Poses()))
-		graph.Layers[rightLayerIdx] = NewLayer(goal, minFunc, limits, logger)
+		graph.Layers[rightLayerIdx] = NewLayer(goal, minFunc, limits, lis, logger)
 		goalLayer := graph.Layers[rightLayerIdx]
 
 		for _, startStateNode := range graph.Layers[leftLayerIdx].Solutions {
@@ -106,7 +106,8 @@ func PlanMotionGraph(ctx context.Context, req *BatchRequest, logger logging.Logg
 		fmt.Println(piece)
 	}
 
-	return motionplan.NewSimplePlan(nil, best.Path(lis)), nil, nil
+	// return motionplan.NewSimplePlan(nil, best.Path(lis)), nil, nil
+	return nil, nil, nil
 }
 
 func PlanMotionOptimized(ctx context.Context, req *BatchRequest, logger logging.Logger) (motionplan.Plan, *PlanMeta, error) {
