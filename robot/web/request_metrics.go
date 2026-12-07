@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"go.viam.com/rdk/resource"
 	"go.viam.com/rdk/utils/ssync"
 )
 
@@ -56,12 +57,17 @@ func (rc *RequestCounter) initMetrics() {
 	rc.duration = &requestDuration{histogram: histogram}
 }
 
-// record records a finished request to method on resourceName ("" for none).
+// record records a finished request to method on resourceName ("" for none). The name comes from
+// the client, so requests for resources that are not on the machine are recorded without it to
+// keep clients from creating a series per name sent.
 func (d *requestDuration) record(
 	ctx context.Context, resourceName string, method apiMethod, elapsed time.Duration, err error,
 ) {
 	if d == nil {
 		return
+	}
+	if resource.IsNotFoundError(err) {
+		resourceName = ""
 	}
 	key := requestDurationKey{method.full, resourceName, status.Code(err)}
 	opt, ok := d.attrs.Load(key)

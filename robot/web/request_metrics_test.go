@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"io"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"go.viam.com/rdk/components/generic"
 	rgrpc "go.viam.com/rdk/grpc"
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/resource"
@@ -141,18 +143,23 @@ func TestRequestDurationMetric(t *testing.T) {
 		{"test1", echoService, "Echo", codes.OK}:                     2,
 		{"test2", echoService, "Echo", codes.OK}:                     1,
 		{"test1", echoService, "EchoMultiple", codes.OK}:             1,
-		{"generictest", genericService, "DoCommand", codes.Unknown}:  1,
+		{"", genericService, "DoCommand", codes.Unknown}:             1,
 		{"generictest", genericService, "DoCommand", codes.Internal}: 1,
 	})
 }
 
-func TestRequestDurationSeparatesAmbiguousShortPaths(t *testing.T) {
+func newTestRequestDuration(t *testing.T) (*requestDuration, *sdkmetric.ManualReader) {
+	t.Helper()
 	reader := sdkmetric.NewManualReader()
 	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	defer func() { test.That(t, provider.Shutdown(context.Background()), test.ShouldBeNil) }()
+	t.Cleanup(func() { test.That(t, provider.Shutdown(context.Background()), test.ShouldBeNil) })
 	histogram, err := provider.Meter("test").Float64Histogram(RequestDurationMetric)
 	test.That(t, err, test.ShouldBeNil)
-	d := &requestDuration{histogram: histogram}
+	return &requestDuration{histogram: histogram}, reader
+}
+
+func TestRequestDurationSeparatesAmbiguousShortPaths(t *testing.T) {
+	d, reader := newTestRequestDuration(t)
 
 	component := extractViamAPI("/" + genericComponent + "/DoCommand")
 	service := extractViamAPI("/" + genericService + "/DoCommand")
@@ -166,5 +173,22 @@ func TestRequestDurationSeparatesAmbiguousShortPaths(t *testing.T) {
 	test.That(t, collectDurations(t, reader), test.ShouldResemble, map[durationPoint]uint64{
 		{"", genericComponent, "DoCommand", codes.OK}: 1,
 		{"", genericService, "DoCommand", codes.OK}:   2,
+	})
+}
+
+func TestRequestDurationDropsMissingResourceNames(t *testing.T) {
+	d, reader := newTestRequestDuration(t)
+	method := extractViamAPI("/" + genericComponent + "/DoCommand")
+	name := resource.NewName(generic.API, "gone")
+	unavailable := resource.NewNotAvailableError(name, errors.New("still building"))
+
+	ctx := context.Background()
+	d.record(ctx, "gone", method, time.Millisecond, resource.NewNotFoundError(name))
+	d.record(ctx, "gone", method, time.Millisecond, &resource.NodeNotFoundError{Name: name.Name, API: name.API})
+	d.record(ctx, "present", method, time.Millisecond, unavailable)
+
+	test.That(t, collectDurations(t, reader), test.ShouldResemble, map[durationPoint]uint64{
+		{"", genericComponent, "DoCommand", codes.Unknown}:        2,
+		{"present", genericComponent, "DoCommand", codes.Unknown}: 1,
 	})
 }
