@@ -278,3 +278,36 @@ func TestLimiterComparison(t *testing.T) {
 		test.That(t, os.WriteFile(out, b, 0o644), test.ShouldBeNil)
 	}
 }
+
+func TestTrajexLongSession(t *testing.T) {
+	if os.Getenv("SERVO_LIMITER_BENCH") == "" {
+		t.Skip("benchmark: set SERVO_LIMITER_BENCH=1")
+	}
+	var circle benchPath
+	for _, p := range loadPaths(t) {
+		if p.Name == "circle_50" {
+			circle = p
+		}
+	}
+	long := benchPath{Name: "circle_50_x10"}
+	span := circle.T[len(circle.T)-1] - circle.T[0] + benchDt
+	for r := 0; r < 10; r++ {
+		for i := range circle.T {
+			long.T = append(long.T, circle.T[i]-circle.T[0]+float64(r)*span)
+			long.XYZ = append(long.XYZ, circle.XYZ[i])
+		}
+	}
+	for _, model := range []string{"so101", "ur5e"} {
+		var tl *trajexLimiter
+		nl := func(t testing.TB, l Limits, q0 []float64) limiter {
+			// Task 4's best setting by the decision rule: nothing passed, so the lowest worst-case RMS ratio, L=50 ms, H=1 tick.
+			tl = newTrajexLimiterL(t, l, q0, 0.05, time.Duration(benchDt*float64(time.Second)))
+			return tl
+		}
+		r := runPath(t, model, long, newDLSSolver(), nl)
+		n := len(tl.Extends)
+		first, lastTenth := slices.Clone(tl.Extends[:n/10]), slices.Clone(tl.Extends[n-n/10:])
+		t.Logf("%s extends=%d p99 first10%%=%v last10%%=%v rebases=%d errs=%d rms=%.2f",
+			model, n, pctile(first, 0.99), pctile(lastTenth, 0.99), tl.Rebases, tl.Errors, r.RMSmm)
+	}
+}
