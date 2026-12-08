@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"go.viam.com/rdk/cli/module_generate/modulegen"
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/testutils/inject"
 )
@@ -37,6 +38,12 @@ const pythonTemplateManifest = `{
     "arch": ["linux/amd64"]
   }
 }
+`
+
+// lintOnlyPyproject is the pyproject.toml the Python template generated before it declared
+// dependencies: ruff settings and no [project] table.
+const lintOnlyPyproject = `[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
 `
 
 // writePythonModule lays out a module like the Python template generates and returns its meta.json path.
@@ -96,7 +103,17 @@ func TestPackagePythonSourceReload(t *testing.T) {
 		test.That(t, os.Remove(filepath.Join(filepath.Dir(manifestPath), "requirements.txt")), test.ShouldBeNil)
 		_, _, err := vc.packagePythonSourceReload(manifestPath)
 		test.That(t, err, test.ShouldNotBeNil)
-		test.That(t, err.Error(), test.ShouldContainSubstring, "requirements.txt or pyproject.toml")
+		test.That(t, err.Error(), test.ShouldContainSubstring, "[project] table in pyproject.toml, or in a requirements.txt")
+	})
+
+	t.Run("a pyproject.toml that only configures tools declares no dependencies", func(t *testing.T) {
+		manifestPath := writePythonModule(t)
+		dir := filepath.Dir(manifestPath)
+		test.That(t, os.Remove(filepath.Join(dir, "requirements.txt")), test.ShouldBeNil)
+		writeFile(t, filepath.Join(dir, "pyproject.toml"), lintOnlyPyproject)
+		_, _, err := vc.packagePythonSourceReload(manifestPath)
+		test.That(t, err, test.ShouldNotBeNil)
+		test.That(t, err.Error(), test.ShouldContainSubstring, "[project] table in pyproject.toml")
 	})
 
 	t.Run("requires src/main.py", func(t *testing.T) {
@@ -328,6 +345,55 @@ func TestPythonReloadScriptUsesPinnedUV(t *testing.T) {
 		out, err := r.tryRun(t)
 		test.That(t, err, test.ShouldNotBeNil)
 		test.That(t, out, test.ShouldContainSubstring, "Failed to install uv "+pinned)
+	})
+}
+
+func TestPythonReloadScriptInstallsDependencies(t *testing.T) {
+	pinned := pinnedUVVersion(t)
+	generated, err := renderLanguageFiles(modulegen.ModuleInputs{
+		Language: python, ResourceSubtype: "generic", ModelSnake: "my_model", SDKVersion: "0.80.0",
+	})
+	test.That(t, err, test.ShouldBeNil)
+
+	for _, tc := range []struct {
+		name    string
+		files   map[string]string
+		want    string
+		notWant string
+	}{
+		{
+			name:    "the generated pyproject.toml installs with uv sync",
+			files:   map[string]string{"pyproject.toml": generated["pyproject.toml"]},
+			want:    "sync --managed-python --no-dev --no-install-project",
+			notWant: "pip install",
+		},
+		{
+			name:    "a pyproject.toml that only configures tools falls back to requirements.txt",
+			files:   map[string]string{"pyproject.toml": lintOnlyPyproject, "requirements.txt": "viam-sdk==0.80.0\n"},
+			want:    "-r requirements.txt",
+			notWant: "sync --",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.files["src/main.py"] = generated["src/main.py"]
+			r := newReloadScriptRun(t, tc.files)
+			r.writeExecutable(t, r.path("data", "bin", "uv"), fakeUV(pinned))
+
+			r.run(t)
+			uvLog := r.log(t, "uv.log")
+			test.That(t, uvLog, test.ShouldContainSubstring, tc.want)
+			test.That(t, uvLog, test.ShouldNotContainSubstring, tc.notWant)
+			test.That(t, uvLog, test.ShouldContainSubstring, "python src/main.py")
+		})
+	}
+
+	t.Run("fails when nothing declares dependencies", func(t *testing.T) {
+		r := newReloadScriptRun(t, map[string]string{"src/main.py": generated["src/main.py"], "pyproject.toml": lintOnlyPyproject})
+		r.writeExecutable(t, r.path("data", "bin", "uv"), fakeUV(pinned))
+
+		out, err := r.tryRun(t)
+		test.That(t, err, test.ShouldNotBeNil)
+		test.That(t, out, test.ShouldContainSubstring, "[project] table in pyproject.toml")
 	})
 }
 

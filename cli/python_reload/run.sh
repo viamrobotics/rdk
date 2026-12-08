@@ -50,8 +50,13 @@ else
     PYTHON_ARG="--python $DEFAULT_PYTHON_VERSION"
 fi
 
-# A pyproject.toml makes this a uv project installed with `uv sync`; otherwise use requirements.txt.
-if [ -f pyproject.toml ]; then
+# Only a pyproject.toml with a [project] table declares dependencies for `uv sync`. One that only
+# configures tools such as ruff declares none, so uv sync would install nothing; use requirements.txt.
+UV_PROJECT=""
+if [ -f pyproject.toml ] && grep -q '^\[project\]' pyproject.toml; then
+    UV_PROJECT=1
+fi
+if [ -n "$UV_PROJECT" ]; then
     DEPS_FILES="pyproject.toml"
     if [ -f uv.lock ]; then
         DEPS_FILES="$DEPS_FILES uv.lock"
@@ -59,14 +64,14 @@ if [ -f pyproject.toml ]; then
 elif [ -f requirements.txt ]; then
     DEPS_FILES="requirements.txt"
 else
-    echo "This module needs a pyproject.toml or requirements.txt to install dependencies." >&2
+    echo "This module needs its dependencies in a [project] table in pyproject.toml, or in a requirements.txt." >&2
     exit 1
 fi
 DEPS_STATE=$(cat $DEPS_FILES | cksum)
 
 install_deps() {
     echo "Installing Python packages..."
-    if [ -f pyproject.toml ]; then
+    if [ -n "$UV_PROJECT" ]; then
         UV_PROJECT_ENVIRONMENT="$1" "$UV" sync --managed-python --no-dev --no-install-project -q
     else
         "$UV" pip install --python "$1/bin/python" -r requirements.txt -U -q

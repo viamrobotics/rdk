@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/charmbracelet/huh"
@@ -40,6 +41,20 @@ func reloadsFromSource(manifest *ModuleManifest) bool {
 		manifest.Build.ReloadFromSource != nil && *manifest.Build.ReloadFromSource
 }
 
+var pyprojectProjectTable = regexp.MustCompile(`(?m)^\[project\]`)
+
+// declaresDependencies reports whether run.sh can find the module's dependencies: a pyproject.toml
+// with a [project] table, or a requirements.txt. A pyproject.toml that only configures tools such
+// as ruff declares none.
+func declaresDependencies(moduleDir string) bool {
+	if fileExists(filepath.Join(moduleDir, "requirements.txt")) {
+		return true
+	}
+	//nolint:gosec // reading the module's own pyproject.toml
+	pyproject, err := os.ReadFile(filepath.Join(moduleDir, "pyproject.toml"))
+	return err == nil && pyprojectProjectTable.Match(pyproject)
+}
+
 // packagePythonSourceReload writes a tarball of the module's source to a new temp directory, with
 // a run.sh that installs dependencies with uv and runs src/main.py, and a meta.json whose
 // entrypoint is that run.sh. The caller removes the returned directory when done.
@@ -48,8 +63,11 @@ func (c *viamClient) packagePythonSourceReload(manifestPath string) (archivePath
 	if !fileExists(filepath.Join(moduleDir, "src", "main.py")) {
 		return "", "", errors.Errorf("reload_from_source requires src/main.py in %s", moduleDir)
 	}
-	if !fileExists(filepath.Join(moduleDir, "requirements.txt")) && !fileExists(filepath.Join(moduleDir, "pyproject.toml")) {
-		return "", "", errors.Errorf("reload_from_source requires a requirements.txt or pyproject.toml in %s", moduleDir)
+	if !declaresDependencies(moduleDir) {
+		return "", "", errors.Errorf(
+			"reload_from_source requires the module's dependencies in a [project] table in pyproject.toml, or in a requirements.txt, in %s",
+			moduleDir,
+		)
 	}
 
 	//nolint:gosec // manifestPath is the user's own meta.json
