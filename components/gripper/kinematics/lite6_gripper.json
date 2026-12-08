@@ -1,0 +1,121 @@
+{
+  "name": "lite6_gripper",
+  "kinematic_param_type": "SVA",
+  "output_frames": [
+    "tcp"
+  ],
+  "links": [
+    {
+      "id": "uflite_gripper_link",
+      "parent": "world",
+      "translation": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "geometry": {
+        "x": 77.5,
+        "y": 77.5,
+        "z": 56.65,
+        "translation": {
+          "x": 0,
+          "y": 0,
+          "z": 28.33
+        }
+      }
+    },
+    {
+      "id": "uflite_finger1_mount",
+      "parent": "uflite_gripper_link",
+      "translation": {
+        "x": 0,
+        "y": 0,
+        "z": 54.3
+      }
+    },
+    {
+      "id": "uflite_finger1",
+      "parent": "finger_joint1",
+      "translation": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "geometry": {
+        "x": 20,
+        "y": 15.6,
+        "z": 29.5,
+        "translation": {
+          "x": 0,
+          "y": 7.8,
+          "z": 12.05
+        }
+      }
+    },
+    {
+      "id": "uflite_finger2_mount",
+      "parent": "uflite_gripper_link",
+      "translation": {
+        "x": 0,
+        "y": 0,
+        "z": 54.3
+      }
+    },
+    {
+      "id": "uflite_finger2",
+      "parent": "finger_joint2",
+      "translation": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "geometry": {
+        "x": 20,
+        "y": 15.6,
+        "z": 29.5,
+        "translation": {
+          "x": 0,
+          "y": -7.8,
+          "z": 12.05
+        }
+      }
+    },
+    {
+      "id": "tcp",
+      "parent": "uflite_gripper_link",
+      "translation": {
+        "x": 0,
+        "y": 0,
+        "z": 83.6
+      }
+    }
+  ],
+  "joints": [
+    {
+      "id": "finger_joint1",
+      "type": "prismatic",
+      "parent": "uflite_finger1_mount",
+      "axis": {
+        "x": 0,
+        "y": 1,
+        "z": 0
+      },
+      "min": 0,
+      "max": 8.9
+    },
+    {
+      "id": "finger_joint2",
+      "type": "prismatic",
+      "parent": "uflite_finger2_mount",
+      "axis": {
+        "x": 0,
+        "y": -1,
+        "z": 0
+      },
+      "mimic": {
+        "joint": "finger_joint1",
+        "multiplier": 1
+      }
+    }
+  ]
+}
