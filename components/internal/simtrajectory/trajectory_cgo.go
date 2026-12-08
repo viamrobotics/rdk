@@ -1,6 +1,6 @@
 //go:build !windows && !no_cgo && viam_rdk_cgo_have_cxx20_rt
 
-package sim
+package simtrajectory
 
 import (
 	"context"
@@ -21,10 +21,10 @@ type trajexTrajectoryGenerator struct {
 	svc *trajexrdk.Service
 }
 
-// newTrajectoryGenerator returns the trajex-backed generator under cgo builds.
+// NewGenerator returns the trajex-backed generator under cgo builds.
 // The logger is unused here (trajex surfaces errors directly) but accepted for
 // signature parity with the no_cgo variant.
-func newTrajectoryGenerator(_ logging.Logger) trajectoryGenerator {
+func NewGenerator(_ logging.Logger) Generator {
 	return &trajexTrajectoryGenerator{
 		svc: trajexrdk.NewService(resource.NewName(mlmodel.API, "")),
 	}
@@ -35,7 +35,7 @@ func (g *trajexTrajectoryGenerator) Plan(
 	waypoints [][]float64,
 	velLimit, accelLimit float64,
 	pathTolerance float64,
-) (*plannedTrajectory, error) {
+) (*Trajectory, error) {
 	if len(waypoints) == 0 {
 		return nil, errors.New("at least one waypoint is required")
 	}
@@ -86,9 +86,9 @@ func (g *trajexTrajectoryGenerator) Plan(
 		return nil, errors.New("trajex output missing configurations")
 	}
 
-	return &plannedTrajectory{
-		sampleTimes:   timesT.Data().([]float64),
-		sampleConfigs: configsT.Data().([]float64),
-		nDof:          nDof,
+	return &Trajectory{
+		SampleTimes:   timesT.Data().([]float64),
+		SampleConfigs: configsT.Data().([]float64),
+		NDof:          nDof,
 	}, nil
 }

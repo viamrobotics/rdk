@@ -12,6 +12,7 @@ import (
 	"go.viam.com/utils"
 
 	"go.viam.com/rdk/components/arm"
+	"go.viam.com/rdk/components/internal/simtrajectory"
 	"go.viam.com/rdk/grpc"
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/motionplan/armplanning"
@@ -87,7 +88,7 @@ type simulatedArm struct {
 
 	logger logging.Logger
 
-	gen trajectoryGenerator
+	gen simtrajectory.Generator
 }
 
 // Config is used for converting config attributes.
@@ -201,7 +202,7 @@ func newArm(
 		})
 	}
 
-	ret.gen = newTrajectoryGenerator(logger)
+	ret.gen = simtrajectory.NewGenerator(logger)
 
 	return ret
 }
@@ -324,7 +325,7 @@ func (sa *simulatedArm) MoveThroughJointPositions(
 	waypoints := make([][]float64, 0, len(positions)+1)
 	waypoints = append(waypoints, sa.currInputs)
 	waypoints = append(waypoints, positions...)
-	waypoints = dedupWaypoints(waypoints, defaultDedupToleranceRads)
+	waypoints = simtrajectory.DedupWaypoints(waypoints, simtrajectory.DefaultDedupTolerance)
 	if len(waypoints) < 2 {
 		sa.mu.Unlock()
 		return nil
@@ -337,9 +338,9 @@ func (sa *simulatedArm) MoveThroughJointPositions(
 	}
 
 	sa.operation = operation{
-		sampleTimes:   traj.sampleTimes,
-		sampleConfigs: traj.sampleConfigs,
-		nDof:          traj.nDof,
+		sampleTimes:   traj.SampleTimes,
+		sampleConfigs: traj.SampleConfigs,
+		nDof:          traj.NDof,
 		trajStart:     sa.lastUpdated,
 	}
 	sa.mu.Unlock()

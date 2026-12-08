@@ -1,4 +1,7 @@
-package sim
+// Package simtrajectory plans the joint trajectories that simulated components, such as the
+// simulated arm and gripper, follow over time. The trajex TOTG planner is used where cgo is
+// available; elsewhere a fake that moves every joint at constant speed stands in.
+package simtrajectory
 
 import (
 	"context"
@@ -9,40 +12,41 @@ import (
 	"go.viam.com/rdk/logging"
 )
 
-// plannedTrajectory is the uniformly-sampled trajectory shape produced by a
-// trajectoryGenerator and consumed by simulatedArm.updateForTime.
-type plannedTrajectory struct {
-	// sampleTimes is [n_samples] in seconds, evenly spaced from 0 to duration.
-	sampleTimes []float64
-	// sampleConfigs is row-major [n_samples, n_dof].
-	sampleConfigs []float64
-	nDof          int
+// Trajectory is the uniformly-sampled trajectory shape produced by a
+// Generator and followed by a simulated component as its clock advances.
+type Trajectory struct {
+	// SampleTimes is [n_samples] in seconds, evenly spaced from 0 to duration.
+	SampleTimes []float64
+	// SampleConfigs is row-major [n_samples, n_dof].
+	SampleConfigs []float64
+	NDof          int
 }
 
-// trajectoryGenerator abstracts trajectory planning so simulatedArm can compile
-// with or without cgo. The cgo build uses a trajex TOTG-backed generator
+// Generator abstracts trajectory planning so simulated components can compile
+// with or without cgo. Joint positions may be in any unit, radians or millimeters,
+// as long as the limits passed with them are in the same unit. The cgo build uses a trajex TOTG-backed generator
 // (trajectory_cgo.go); the no-cgo build uses fakeTrajectoryGenerator.
 //
 // Implementations should:
 //   - Internally deduplicate adjacent waypoints (defensively).
 //   - Apply velLimit and accelLimit uniformly across all joints.
 //   - Honor pathTolerance if able; otherwise surface the limitation via the logger.
-type trajectoryGenerator interface {
+type Generator interface {
 	Plan(
 		ctx context.Context,
 		waypoints [][]float64,
 		velLimit, accelLimit float64,
 		pathTolerance float64,
-	) (*plannedTrajectory, error)
+	) (*Trajectory, error)
 }
 
-// defaultDedupToleranceRads matches the trajex CAPI default. Adjacent waypoints
+// DefaultDedupTolerance matches the trajex CAPI default. Adjacent waypoints
 // within this max-per-joint absolute distance are collapsed to a single point.
-const defaultDedupToleranceRads = 1e-5
+const DefaultDedupTolerance = 1e-5
 
-// dedupWaypoints removes consecutive waypoints whose max per-joint absolute
+// DedupWaypoints removes consecutive waypoints whose max per-joint absolute
 // distance is at most `tol`. Returns a fresh slice.
-func dedupWaypoints(waypoints [][]float64, tol float64) [][]float64 {
+func DedupWaypoints(waypoints [][]float64, tol float64) [][]float64 {
 	if len(waypoints) <= 1 {
 		return waypoints
 	}
@@ -97,7 +101,7 @@ func (g *fakeTrajectoryGenerator) Plan(
 	waypoints [][]float64,
 	velLimit, _ float64,
 	pathTolerance float64,
-) (*plannedTrajectory, error) {
+) (*Trajectory, error) {
 	if velLimit <= 0 {
 		return nil, errors.New("velLimit must be positive")
 	}
@@ -107,16 +111,16 @@ func (g *fakeTrajectoryGenerator) Plan(
 	if pathTolerance > 0 {
 		g.pathToleranceWarn.Do(func() {
 			g.logger.Warn(
-				"sim arm fake trajectory generator ignores path-tolerance; " +
+				"simulated trajectory generator ignores path-tolerance without cgo; " +
 					"trajectory will pass exactly through every waypoint with no blending",
 			)
 		})
 	}
 
 	// Defensive dedup so direct callers can pass un-cleaned input. Trajex does
-	// the same internally; sim.go also dedups so it can short-circuit the
+	// the same internally; callers also dedup so they can short-circuit the
 	// "already at target" case before calling Plan at all.
-	waypoints = dedupWaypoints(waypoints, defaultDedupToleranceRads)
+	waypoints = DedupWaypoints(waypoints, DefaultDedupTolerance)
 
 	nDof := len(waypoints[0])
 
@@ -124,10 +128,10 @@ func (g *fakeTrajectoryGenerator) Plan(
 	if len(waypoints) == 1 {
 		out := make([]float64, nDof)
 		copy(out, waypoints[0])
-		return &plannedTrajectory{
-			sampleTimes:   []float64{0.0},
-			sampleConfigs: out,
-			nDof:          nDof,
+		return &Trajectory{
+			SampleTimes:   []float64{0.0},
+			SampleConfigs: out,
+			NDof:          nDof,
 		}, nil
 	}
 
@@ -146,10 +150,10 @@ func (g *fakeTrajectoryGenerator) Plan(
 	if totalDuration == 0 {
 		out := make([]float64, nDof)
 		copy(out, waypoints[0])
-		return &plannedTrajectory{
-			sampleTimes:   []float64{0.0},
-			sampleConfigs: out,
-			nDof:          nDof,
+		return &Trajectory{
+			SampleTimes:   []float64{0.0},
+			SampleConfigs: out,
+			NDof:          nDof,
 		}, nil
 	}
 
@@ -194,9 +198,9 @@ func (g *fakeTrajectoryGenerator) Plan(
 		}
 	}
 
-	return &plannedTrajectory{
-		sampleTimes:   sampleTimes,
-		sampleConfigs: sampleConfigs,
-		nDof:          nDof,
+	return &Trajectory{
+		SampleTimes:   sampleTimes,
+		SampleConfigs: sampleConfigs,
+		NDof:          nDof,
 	}, nil
 }
