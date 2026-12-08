@@ -181,6 +181,8 @@ func NewHandlerMapFromProto(ctx context.Context, pMap *pb.HandlerMap, conn rpc.C
 		// asking the module for one would fail startup whenever the module's own proto registry
 		// cannot serve the full dependency chain, which depends only on the SDK version the
 		// module was built against.
+		// Only unregistered APIs need the module's descriptor; registered ones use the local copy.
+		// Never loosen: modules built on older SDKs can't serve full descriptor chains, so asking fails startup (RSDK-9718).
 		if _, known := resource.LookupGenericAPIRegistration(api); !known {
 			symDesc, err := reflSource.FindSymbol(h.Subtype.ProtoService)
 			if err != nil {
