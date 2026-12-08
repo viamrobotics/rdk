@@ -299,6 +299,33 @@ func TestSlottedGoRenderHasExampleRegions(t *testing.T) {
 	test.That(t, shell, test.ShouldNotContainSubstring, "    return New")
 }
 
+func TestPythonShellRunsFromSource(t *testing.T) {
+	modules, err := inlineModules(python)
+	test.That(t, err, test.ShouldBeNil)
+	var generic modulegen.ModuleInputs
+	for _, module := range modules {
+		if module.API == "rdk:service:generic" {
+			generic = module
+		}
+	}
+	test.That(t, generic.API, test.ShouldEqual, "rdk:service:generic")
+	generic.SDKVersion = "0.80.0"
+
+	shell, err := pythonShell(generic)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, shell[pythonReloadRunName], test.ShouldEqual, string(pythonReloadRun))
+	test.That(t, shell["pyproject.toml"], test.ShouldContainSubstring, `"viam-sdk[mlmodel]==0.80.0",`)
+	test.That(t, shell["pyproject.toml"], test.ShouldNotContainSubstring, `"viam-sdk==`)
+	for _, absent := range []string{"requirements.txt", "src/models/resource.py"} {
+		_, found := shell[absent]
+		test.That(t, found, test.ShouldBeFalse)
+	}
+	pairs := placeholderPairs(generic)
+	for _, content := range shell {
+		assertNoGeneratorNames(t, content, pairs)
+	}
+}
+
 func TestPythonScaffoldExampleRegions(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 is not installed")
