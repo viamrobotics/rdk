@@ -2,12 +2,13 @@ package cli
 
 import (
 	"encoding/json"
-	"time"
 
 	"github.com/pkg/errors"
 	"github.com/urfave/cli/v3"
 	apppb "go.viam.com/api/app/v1"
-	"google.golang.org/protobuf/types/known/timestamppb"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 const (
@@ -46,81 +47,50 @@ func printJSON(cmd *cli.Command, v any) error {
 	return nil
 }
 
-func jsonTimestamp(ts *timestamppb.Timestamp) string {
-	if ts == nil {
-		return ""
+type jsonObject = map[string]any
+
+// Only these fields are printed: RobotPart.secret(s) and Location.auth hold credentials, so new
+// proto fields stay hidden until added here.
+var (
+	organizationJSONFields = []protoreflect.Name{"id", "name", "public_namespace"}
+	locationJSONFields     = []protoreflect.Name{"id", "name", "parent_location_id"}
+	robotJSONFields        = []protoreflect.Name{"id", "name", "location", "last_access", "online_state"}
+	partJSONFields         = []protoreflect.Name{"id", "name", "main_part", "last_access", "online_state"}
+)
+
+// protoJSONObject marshals only the named fields of m with protojson.
+func protoJSONObject(m proto.Message, fields []protoreflect.Name) (jsonObject, error) {
+	src := m.ProtoReflect()
+	picked := src.New()
+	descs := src.Descriptor().Fields()
+	for _, name := range fields {
+		fd := descs.ByName(name)
+		if fd == nil {
+			return nil, errors.Errorf("%s has no field %q", src.Descriptor().FullName(), name)
+		}
+		if src.Has(fd) {
+			picked.Set(fd, src.Get(fd))
+		}
 	}
-	return ts.AsTime().UTC().Format(time.RFC3339)
-}
-
-func jsonOnlineState(state apppb.OnlineState) string {
-	switch state {
-	case apppb.OnlineState_ONLINE_STATE_ONLINE:
-		return "online"
-	case apppb.OnlineState_ONLINE_STATE_OFFLINE:
-		return "offline"
-	case apppb.OnlineState_ONLINE_STATE_AWAITING_SETUP:
-		return "awaiting_setup"
-	case apppb.OnlineState_ONLINE_STATE_UNSPECIFIED:
-		return ""
-	default:
-		return ""
+	b, err := protojson.MarshalOptions{UseProtoNames: true}.Marshal(picked.Interface())
+	if err != nil {
+		return nil, err
 	}
+	var obj jsonObject
+	if err := json.Unmarshal(b, &obj); err != nil {
+		return nil, err
+	}
+	return obj, nil
 }
 
-type organizationJSON struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	PublicNamespace string `json:"public_namespace,omitempty"`
-}
-
-type locationJSON struct {
-	ID               string `json:"id"`
-	Name             string `json:"name"`
-	ParentLocationID string `json:"parent_location_id,omitempty"`
-	OrganizationID   string `json:"organization_id"`
-	OrganizationName string `json:"organization_name"`
-}
-
-type machineJSON struct {
-	ID               string `json:"id"`
-	Name             string `json:"name"`
-	LocationID       string `json:"location_id"`
-	LocationName     string `json:"location_name"`
-	OrganizationID   string `json:"organization_id"`
-	OrganizationName string `json:"organization_name"`
-	MainPartID       string `json:"main_part_id,omitempty"`
-	LastAccess       string `json:"last_access,omitempty"`
-	OnlineState      string `json:"online_state,omitempty"`
-}
-
-type partJSON struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	MainPart    bool   `json:"main_part"`
-	LastAccess  string `json:"last_access,omitempty"`
-	OnlineState string `json:"online_state,omitempty"`
-}
-
-type machineStatusJSON struct {
-	ID          string     `json:"id"`
-	Name        string     `json:"name"`
-	LocationID  string     `json:"location_id"`
-	LastAccess  string     `json:"last_access,omitempty"`
-	OnlineState string     `json:"online_state,omitempty"`
-	Parts       []partJSON `json:"parts"`
-}
-
-func partsJSON(parts []*apppb.RobotPart) []partJSON {
-	out := make([]partJSON, 0, len(parts))
+func partsJSON(parts []*apppb.RobotPart) ([]jsonObject, error) {
+	out := make([]jsonObject, 0, len(parts))
 	for _, p := range parts {
-		out = append(out, partJSON{
-			ID:          p.Id,
-			Name:        p.Name,
-			MainPart:    p.MainPart,
-			LastAccess:  jsonTimestamp(p.LastAccess),
-			OnlineState: jsonOnlineState(p.OnlineState),
-		})
+		obj, err := protoJSONObject(p, partJSONFields)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, obj)
 	}
-	return out
+	return out, nil
 }
