@@ -3,9 +3,14 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -173,6 +178,157 @@ func TestHasOwnRunScript(t *testing.T) {
 	test.That(t, hasOwnRunScript(manifestPath), test.ShouldBeFalse)
 	writeFile(t, filepath.Join(filepath.Dir(manifestPath), pythonReloadRunName), "exec python src/main.py")
 	test.That(t, hasOwnRunScript(manifestPath), test.ShouldBeTrue)
+}
+
+// pinnedUVVersion is the uv version run.sh installs.
+func pinnedUVVersion(t *testing.T) string {
+	t.Helper()
+	match := regexp.MustCompile(`(?m)^UV_VERSION="([^"]+)"$`).FindSubmatch(pythonReloadRun)
+	test.That(t, match, test.ShouldNotBeNil)
+	return string(match[1])
+}
+
+// fakeUV stands in for uv in run.sh tests. It appends its arguments to $UV_LOG, reports version,
+// and for `uv venv` creates a python that logs how it was run.
+func fakeUV(version string) string {
+	return strings.ReplaceAll(`#!/bin/sh
+echo "$*" >> "$UV_LOG"
+case "$1" in
+--version) echo "uv FAKE_VERSION (fake 2026-01-01)" ;;
+venv)
+    for arg; do dir="$arg"; done
+    mkdir -p "$dir/bin"
+    printf '#!/bin/sh\necho "python $*" >> "$UV_LOG"\n' > "$dir/bin/python"
+    chmod +x "$dir/bin/python"
+    ;;
+esac
+`, "FAKE_VERSION", version)
+}
+
+// reloadScriptRun runs run.sh from a module directory. VIAM_MODULE_DATA, a bin directory that
+// comes first on PATH, and the fake tools' logs all live in one temp directory.
+type reloadScriptRun struct {
+	root string
+}
+
+func newReloadScriptRun(t *testing.T, moduleFiles map[string]string) *reloadScriptRun {
+	t.Helper()
+	if runtime.GOOS == osWindows {
+		t.Skip("run.sh does not run on Windows")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh is not installed")
+	}
+	r := &reloadScriptRun{root: t.TempDir()}
+	for name, content := range moduleFiles {
+		writeFile(t, r.path("module", name), content)
+	}
+	r.writeExecutable(t, r.path("module", pythonReloadRunName), string(pythonReloadRun))
+	test.That(t, os.MkdirAll(r.path("bin"), 0o755), test.ShouldBeNil)
+	return r
+}
+
+func (r *reloadScriptRun) path(elem ...string) string {
+	return filepath.Join(append([]string{r.root}, elem...)...)
+}
+
+func (r *reloadScriptRun) writeExecutable(t *testing.T, path, content string) {
+	t.Helper()
+	writeFile(t, path, content)
+	test.That(t, os.Chmod(path, 0o755), test.ShouldBeNil)
+}
+
+// run runs run.sh and fails the test if it fails.
+func (r *reloadScriptRun) run(t *testing.T) string {
+	t.Helper()
+	out, err := r.tryRun(t)
+	if err != nil {
+		t.Fatalf("run.sh failed: %v\n%s", err, out)
+	}
+	return out
+}
+
+// tryRun runs run.sh and returns its combined output.
+func (r *reloadScriptRun) tryRun(t *testing.T) (string, error) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "sh", r.path("module", pythonReloadRunName))
+	cmd.Env = append(os.Environ(),
+		"VIAM_MODULE_DATA="+r.path("data"),
+		"UV_LOG="+r.path("uv.log"),
+		"PATH_UV_LOG="+r.path("path-uv.log"),
+		"CURL_LOG="+r.path("curl.log"),
+		"PINNED_UV="+r.path("pinned-uv"),
+		"PATH="+r.path("bin")+string(os.PathListSeparator)+os.Getenv("PATH"),
+	)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// log returns a fake tool's log, or "" when that tool never ran.
+func (r *reloadScriptRun) log(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(r.path(name))
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	test.That(t, err, test.ShouldBeNil)
+	return string(data)
+}
+
+// fakeCurl serves an installer that copies the pinned fake uv to where run.sh asked for it.
+const fakeCurl = `#!/bin/sh
+echo "$*" >> "$CURL_LOG"
+echo 'mkdir -p "$UV_UNMANAGED_INSTALL" && cp "$PINNED_UV" "$UV_UNMANAGED_INSTALL/uv" && chmod +x "$UV_UNMANAGED_INSTALL/uv"'
+`
+
+func TestPythonReloadScriptUsesPinnedUV(t *testing.T) {
+	pinned := pinnedUVVersion(t)
+	moduleFiles := map[string]string{
+		"src/main.py":      "print('hi')",
+		"requirements.txt": "viam-sdk",
+	}
+
+	t.Run("ignores a uv on PATH", func(t *testing.T) {
+		r := newReloadScriptRun(t, moduleFiles)
+		r.writeExecutable(t, r.path("data", "bin", "uv"), fakeUV(pinned))
+		r.writeExecutable(t, r.path("bin", "uv"), "#!/bin/sh\necho \"$*\" >> \"$PATH_UV_LOG\"\n")
+		r.writeExecutable(t, r.path("bin", "curl"), fakeCurl)
+
+		r.run(t)
+		test.That(t, r.log(t, "path-uv.log"), test.ShouldBeEmpty)
+		test.That(t, r.log(t, "curl.log"), test.ShouldBeEmpty)
+		test.That(t, r.log(t, "uv.log"), test.ShouldContainSubstring, "python src/main.py")
+	})
+
+	for _, tc := range []struct {
+		name      string
+		installed string
+	}{
+		{name: "installs uv when there is none"},
+		{name: "reinstalls a uv whose version only starts with the pin", installed: pinned + "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newReloadScriptRun(t, moduleFiles)
+			if tc.installed != "" {
+				r.writeExecutable(t, r.path("data", "bin", "uv"), fakeUV(tc.installed))
+			}
+			r.writeExecutable(t, r.path("pinned-uv"), fakeUV(pinned))
+			r.writeExecutable(t, r.path("bin", "curl"), fakeCurl)
+
+			r.run(t)
+			test.That(t, r.log(t, "curl.log"), test.ShouldContainSubstring, "https://astral.sh/uv/"+pinned+"/install.sh")
+			test.That(t, r.log(t, "uv.log"), test.ShouldContainSubstring, "python src/main.py")
+		})
+	}
+
+	t.Run("fails when the install does not produce the pinned uv", func(t *testing.T) {
+		r := newReloadScriptRun(t, moduleFiles)
+		r.writeExecutable(t, r.path("bin", "curl"), "#!/bin/sh\nexit 0\n")
+
+		out, err := r.tryRun(t)
+		test.That(t, err, test.ShouldNotBeNil)
+		test.That(t, out, test.ShouldContainSubstring, "Failed to install uv "+pinned)
+	})
 }
 
 // fakePackageClient records CreatePackage uploads.

@@ -1,33 +1,43 @@
 #!/bin/sh
-# Runs a Python module from source. Uses uv from PATH, or one installed into VIAM_MODULE_DATA
-# (installing the latest uv there on first run), then installs dependencies from pyproject.toml
-# or requirements.txt into a venv there so it is reused across reloads, and runs src/main.py.
+# Runs a Python module from source. Installs a pinned uv into VIAM_MODULE_DATA, then installs
+# dependencies from pyproject.toml or requirements.txt into a venv there so it is reused across
+# reloads, and runs src/main.py.
 set -e
 cd "$(dirname "$0")"
 
+UV_VERSION="0.12.23"
 DEFAULT_PYTHON_VERSION="3.13"
 
 DATA="${VIAM_MODULE_DATA:?VIAM_MODULE_DATA is not set}"
+UV="$DATA/bin/uv"
 VENV="$DATA/reload-venv"
 export UV_CACHE_DIR="$DATA/uv-cache"
 # The venv's python links into this directory, so it must persist alongside the venv.
 export UV_PYTHON_INSTALL_DIR="$DATA/uv-python"
 
-if command -v uv >/dev/null 2>&1; then
-    UV="$(command -v uv)"
-else
-    UV="$DATA/bin/uv"
-    if [ ! -x "$UV" ]; then
-        echo "Installing uv..."
-        INSTALLER="https://astral.sh/uv/install.sh"
-        if command -v curl >/dev/null 2>&1; then
-            curl -LsSf "$INSTALLER" | UV_UNMANAGED_INSTALL="$DATA/bin" sh
-        elif command -v wget >/dev/null 2>&1; then
-            wget -qO- "$INSTALLER" | UV_UNMANAGED_INSTALL="$DATA/bin" sh
-        else
-            echo "This module needs uv, curl, or wget on the machine." >&2
-            exit 1
-        fi
+uv_is_pinned() {
+    case "$("$UV" --version 2>/dev/null)" in
+    "uv $UV_VERSION" | "uv $UV_VERSION "*) return 0 ;;
+    *) return 1 ;;
+    esac
+}
+
+# Always the pinned uv in VIAM_MODULE_DATA, never one on PATH, so every machine runs the same uv.
+if ! uv_is_pinned; then
+    echo "Installing uv $UV_VERSION..."
+    INSTALLER="https://astral.sh/uv/$UV_VERSION/install.sh"
+    if command -v curl >/dev/null 2>&1; then
+        curl -LsSf "$INSTALLER" | UV_UNMANAGED_INSTALL="$DATA/bin" sh
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO- "$INSTALLER" | UV_UNMANAGED_INSTALL="$DATA/bin" sh
+    else
+        echo "This module needs curl or wget on the machine to install uv." >&2
+        exit 1
+    fi
+    # A failed download pipes nothing into sh, which still succeeds, so check the result.
+    if ! uv_is_pinned; then
+        echo "Failed to install uv $UV_VERSION into $DATA/bin." >&2
+        exit 1
     fi
 fi
 
