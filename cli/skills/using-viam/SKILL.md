@@ -52,7 +52,7 @@ Never guess an ID, and never print a key or secret into the conversation.
 ### Check a machine's health
 
 - **MCP:** `list_machines` to find it, then `read_part_status`. Status is cloud connectivity only (online, offline, awaiting setup, last online); use `read_machine_api` for the state of a resource.
-- **CLI:** `viam machines status --machine=<machine> --format=json` returns the machine and each of its parts with `online_state` (`online`, `offline` or `awaiting_setup`) and `last_access`. `viam machines part status --part=<part>` prints one part's "Last Access" time as text only: a time minutes or more old means it is probably offline.
+- **CLI:** `viam machines status --machine=<machine> --format=json` returns the machine and each of its parts with `online_state` (`ONLINE_STATE_ONLINE`, `ONLINE_STATE_OFFLINE` or `ONLINE_STATE_AWAITING_SETUP`) and `last_access`. `viam machines part status --part=<part>` prints one part's "Last Access" time as text only: a time minutes or more old means it is probably offline.
 
 ### Debug a machine that misbehaves
 
