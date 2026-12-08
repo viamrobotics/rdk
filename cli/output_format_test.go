@@ -28,7 +28,7 @@ func fleetAppClient() *inject.AppServiceClient {
 	org := &apppb.Organization{Id: fleetOrgID, Name: "jedi", PublicNamespace: "anakin"}
 	loc := &apppb.Location{
 		Id: "loc-1", Name: "naboo", ParentLocationId: "loc-0", RobotCount: 1,
-		Auth: &apppb.LocationAuth{Secret: fleetSecret, Secrets: []*apppb.SharedSecret{{Id: "s-1", Secret: fleetSecret}}},
+		Auth: &apppb.LocationAuth{Secrets: []*apppb.SharedSecret{{Id: "s-1", Secret: fleetSecret}}},
 	}
 	robot := &apppb.Robot{
 		Id: "robot-1", Name: "r2d2", Location: "loc-1",
