@@ -89,69 +89,32 @@ func QuatToOVD(q quat.Number) *OrientationVectorDegrees {
 
 // QuatToOV converts a quaternion to an orientation vector.
 func QuatToOV(q quat.Number) *OrientationVector {
-	xAxis := quat.Number{0, -1, 0, 0}
 	zAxis := quat.Number{0, 0, 0, 1}
 	ov := &OrientationVector{}
-	// Get the transform of our +X and +Z points
-	newX := quat.Mul(quat.Mul(q, xAxis), quat.Conj(q))
+	// Get the transform of our +Z point
 	newZ := quat.Mul(quat.Mul(q, zAxis), quat.Conj(q))
 	ov.OX = newZ.Imag
 	ov.OY = newZ.Jmag
 	ov.OZ = newZ.Kmag
 
+	// Solve q = Rz(lon) Ry(lat) Rz(twist) directly, which is the exact inverse of OrientationVector.Quaternion().
+	lon := math.Atan2(ov.OY, ov.OX)
+	lat := math.Atan2(math.Hypot(ov.OX, ov.OY), ov.OZ)
+	lonLat := mgl64.AnglesToQuat(lon, lat, 0, mgl64.ZYZ)
+	twist := quat.Mul(quat.Conj(quat.Number{Real: lonLat.W, Imag: lonLat.X(), Jmag: lonLat.Y(), Kmag: lonLat.Z()}), q)
+	theta := 2 * math.Atan2(twist.Kmag, twist.Real)
+
 	if !inPoleRadius(*ov) {
-		v1 := mgl64.Vec3{newZ.Imag, newZ.Jmag, newZ.Kmag}
-		v2 := mgl64.Vec3{newX.Imag, newX.Jmag, newX.Kmag}
-
-		// Get the vector normal to the local-x, local-z, origin plane
-		norm1 := v1.Cross(v2)
-
-		// Get the vector normal to the global-z, local-z, origin plane
-		norm2 := v1.Cross(mgl64.Vec3{zAxis.Imag, zAxis.Jmag, zAxis.Kmag})
-
-		// For theta, we find the angle between the planes defined by local-x, global-z, origin and local-x, local-z, origin
-		cosTheta := norm1.Dot(norm2) / (norm1.Len() * norm2.Len())
-		// Account for floating point error
-		if cosTheta > 1 {
-			cosTheta = 1
-		}
-		if cosTheta < -1 {
-			cosTheta = -1
-		}
-
-		theta := math.Acos(cosTheta)
-		if theta > orientationVectorPoleRadius {
-			// Acos will always produce a positive number, we need to determine directionality of the angle
-			// We rotate newZ by -theta around the newX axis and see if we wind up coplanar with local-x, global-z, origin
-			// If so theta is negative, otherwise positive
-			// An R4AA is a convenient way to rotate a point by an amount around an arbitrary axis
-			aa := R4AA{-theta, ov.OX, ov.OY, ov.OZ}
-			q2 := aa.ToQuat()
-			testZ := quat.Mul(quat.Mul(q2, zAxis), quat.Conj(q2))
-			norm3 := v1.Cross(mgl64.Vec3{testZ.Imag, testZ.Jmag, testZ.Kmag})
-			cosTest := norm1.Dot(norm3) / (norm1.Len() * norm3.Len())
-			if 1-cosTest < defaultAngleEpsilon*defaultAngleEpsilon {
-				ov.Theta = -theta
-			} else {
-				ov.Theta = theta
-			}
-		} else {
-			ov.Theta = 0
-		}
+		ov.Theta = math.Remainder(theta, 2*math.Pi)
 	} else {
+		xAxis := quat.Number{0, -1, 0, 0}
+		newX := quat.Mul(quat.Mul(q, xAxis), quat.Conj(q))
 		// Special case for when we point directly along the Z axis
 		// Get the vector normal to the local-x, global-z, origin plane
 		ov.Theta = -math.Atan2(newX.Jmag, -newX.Imag)
 		if newZ.Kmag < 0 {
 			ov.Theta = -math.Atan2(newX.Jmag, newX.Imag)
 		}
-		// The above is only exact on the pole itself. Off it, solve q = Rz(lon) Ry(lat) Rz(theta -/+ lon) exactly, which is how
-		// OrientationVector.Quaternion() decodes pole-radius vectors, keeping the above's choice between -pi and pi.
-		lon := math.Atan2(ov.OY, ov.OX)
-		lat := math.Acos(math.Max(-1, math.Min(1, ov.OZ)))
-		lonLat := mgl64.AnglesToQuat(lon, lat, 0, mgl64.ZYZ)
-		twist := quat.Mul(quat.Conj(quat.Number{Real: lonLat.W, Imag: lonLat.X(), Jmag: lonLat.Y(), Kmag: lonLat.Z()}), q)
-		theta := 2 * math.Atan2(twist.Kmag, twist.Real)
 		if newZ.Kmag > 0 {
 			theta += lon
 		} else {
@@ -159,11 +122,10 @@ func QuatToOV(q quat.Number) *OrientationVector {
 		}
 		ov.Theta += math.Remainder(theta-ov.Theta, 2*math.Pi)
 	}
-	// the IEEE 754 Standard for Floating-Points allows both negative and positive zero representations.
-	// If one of the above conditions casts ov.Theta to -0, transform it to +0 for consistency.
-	// String comparisons of floating point numbers may fail otherwise.
-	if ov.Theta == -0. {
-		ov.Theta = 0.
+	// Snap float noise (e.g. 1.9e-17 for OX=OY=OZ) and -0 to exactly 0 to reduce the noise in printed and compared thetas.
+	// The threshold is far below the round-trip accuracy, so it costs no precision.
+	if math.Abs(ov.Theta) < 1e-15 {
+		ov.Theta = 0
 	}
 
 	return ov
