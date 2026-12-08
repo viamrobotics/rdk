@@ -280,4 +280,7 @@ func TestQuatToOVGeneralBranchRoundTrip(t *testing.T) {
 		test.That(t, angleBetweenDeg(want, ov), test.ShouldBeLessThan, 1e-10)
 		test.That(t, math.Remainder(ov.Theta-th, 2*math.Pi), test.ShouldAlmostEqual, 0, 1e-12)
 	}
+
+	noisy := &OrientationVectorDegrees{OX: 1, OY: 1, OZ: 1}
+	test.That(t, QuatToOV(noisy.Quaternion()).Theta, test.ShouldEqual, 0.)
 }

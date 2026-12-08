@@ -122,11 +122,10 @@ func QuatToOV(q quat.Number) *OrientationVector {
 		}
 		ov.Theta += math.Remainder(theta-ov.Theta, 2*math.Pi)
 	}
-	// the IEEE 754 Standard for Floating-Points allows both negative and positive zero representations.
-	// If one of the above conditions casts ov.Theta to -0, transform it to +0 for consistency.
-	// String comparisons of floating point numbers may fail otherwise.
-	if ov.Theta == -0. {
-		ov.Theta = 0.
+	// Snap float noise (e.g. 1.9e-17 for OX=OY=OZ) and -0 to exactly 0 to reduce the noise in printed and compared thetas.
+	// The threshold is far below the round-trip accuracy, so it costs no precision.
+	if math.Abs(ov.Theta) < 1e-15 {
+		ov.Theta = 0
 	}
 
 	return ov
