@@ -1,4 +1,4 @@
-//go:build !no_cgo
+//go:build cgo && !no_cgo
 
 package gostream
 
