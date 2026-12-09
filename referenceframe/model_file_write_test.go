@@ -81,7 +81,7 @@ func TestReadURDFModel(t *testing.T) {
 	}
 
 	t.Run("beside its meshes", func(t *testing.T) {
-		m, skipped, err := ReadURDFModel(writeConversionFixture(t, t.TempDir(), false), "")
+		m, skipped, err := ReadURDFModel(writeConversionFixture(t, t.TempDir(), false), "", "")
 		test.That(t, err, test.ShouldBeNil)
 		check(t, m, skipped)
 	})
@@ -89,17 +89,17 @@ func TestReadURDFModel(t *testing.T) {
 	t.Run("one directory down with a package root", func(t *testing.T) {
 		root := t.TempDir()
 		urdfPath := writeConversionFixture(t, root, true)
-		_, _, err := ReadURDFModel(urdfPath, "")
+		_, _, err := ReadURDFModel(urdfPath, "", "")
 		test.That(t, err, test.ShouldNotBeNil)
 		test.That(t, err.Error(), test.ShouldContainSubstring, "base.ply")
-		m, skipped, err := ReadURDFModel(urdfPath, root)
+		m, skipped, err := ReadURDFModel(urdfPath, root, "")
 		test.That(t, err, test.ShouldBeNil)
 		check(t, m, skipped)
 	})
 }
 
 func TestWriteKinematicModelFileRoundTrip(t *testing.T) {
-	source, _, err := ReadURDFModel(writeConversionFixture(t, t.TempDir(), false), "")
+	source, _, err := ReadURDFModel(writeConversionFixture(t, t.TempDir(), false), "", "")
 	test.That(t, err, test.ShouldBeNil)
 	pb, err := ModelToProto(source)
 	test.That(t, err, test.ShouldBeNil)
@@ -253,7 +253,7 @@ func TestReadURDFModelKeepsLinkOrder(t *testing.T) {
 	urdfPath := writeConversionFixture(t, t.TempDir(), false)
 	var first []string
 	for range 5 {
-		m, _, err := ReadURDFModel(urdfPath, "")
+		m, _, err := ReadURDFModel(urdfPath, "", "")
 		test.That(t, err, test.ShouldBeNil)
 		var ids []string
 		for _, link := range m.ModelConfig().Links {

@@ -199,6 +199,7 @@ const (
 	kinematicsFlagInputFile   = "input-file"
 	kinematicsFlagOutputFile  = "output-file"
 	kinematicsFlagPackageRoot = "package-root"
+	kinematicsFlagOutputFrame = "output-frame"
 	kinematicsFlagDecimate    = "decimate"
 
 	// Printing every revision of a frequently-edited part takes minutes and scrolls past anything
@@ -3962,6 +3963,11 @@ Examples:
 						&cli.StringFlag{
 							Name:  kinematicsFlagPackageRoot,
 							Usage: "directory that package:// mesh paths resolve under, for a URDF that is not at its package root",
+						},
+						&cli.StringFlag{
+							Name: kinematicsFlagOutputFrame,
+							Usage: "link or joint of a URDF that the model's pose is taken at, such as a tool center point, " +
+								"in place of its end effector or, for a URDF that branches, the link its branches share",
 						},
 						&cli.FloatFlag{
 							Name:        kinematicsFlagDecimate,
