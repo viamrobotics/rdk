@@ -6,6 +6,7 @@ import (
 	"net"
 	"testing"
 
+	pb "go.viam.com/api/service/vision/v1"
 	"go.viam.com/test"
 	"go.viam.com/utils/rpc"
 
@@ -226,4 +227,49 @@ func TestInjectedServiceClient(t *testing.T) {
 		test.That(t, workingDialedClient.Close(context.Background()), test.ShouldBeNil)
 		test.That(t, conn.Close(), test.ShouldBeNil)
 	})
+}
+
+// nilImageVisionServer mimics a non-Go vision module (e.g. Python) that leaves
+// CaptureAllFromCameraResponse.Image unset when no image was requested.
+type nilImageVisionServer struct {
+	pb.UnimplementedVisionServiceServer
+}
+
+func (nilImageVisionServer) CaptureAllFromCamera(
+	ctx context.Context, req *pb.CaptureAllFromCameraRequest,
+) (*pb.CaptureAllFromCameraResponse, error) {
+	x0, x1 := int64(0), int64(10)
+	return &pb.CaptureAllFromCameraResponse{
+		Detections: []*pb.Detection{{
+			XMin: &x0, YMin: &x0, XMax: &x1, YMax: &x1, ClassName: "fish", Confidence: 0.9,
+		}},
+	}, nil
+}
+
+func TestClientCaptureAllNilImage(t *testing.T) {
+	logger := logging.NewTestLogger(t)
+	//nolint: noctx
+	listener, err := net.Listen("tcp", "localhost:0")
+	test.That(t, err, test.ShouldBeNil)
+	rpcServer, err := rpc.NewServer(logger, rpc.WithUnauthenticated())
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, rpcServer.RegisterServiceServer(
+		context.Background(), &pb.VisionService_ServiceDesc, nilImageVisionServer{},
+	), test.ShouldBeNil)
+	go rpcServer.Serve(listener)
+	defer rpcServer.Stop()
+
+	conn, err := viamgrpc.Dial(context.Background(), listener.Addr().String(), logger)
+	test.That(t, err, test.ShouldBeNil)
+	defer conn.Close()
+	client, err := vision.NewClientFromConn(context.Background(), conn, "", visName1, logger)
+	test.That(t, err, test.ShouldBeNil)
+
+	capt, err := client.CaptureAllFromCamera(
+		context.Background(), "cam", viscapture.CaptureOptions{ReturnDetections: true}, nil,
+	)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, capt.Image, test.ShouldBeNil)
+	test.That(t, capt.Detections, test.ShouldHaveLength, 1)
+	test.That(t, capt.Detections[0].Label(), test.ShouldEqual, "fish")
 }

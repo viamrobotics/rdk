@@ -362,8 +362,10 @@ func (c *client) CaptureAllFromCamera(
 		return viscapture.VisCapture{}, err
 	}
 
+	// resp.Image is unset when the server has no image to return (e.g. Python
+	// modules when ReturnImage is false), so use the nil-safe getters.
 	var img *camera.NamedImage
-	if resp.Image.Image != nil {
+	if resp.GetImage().GetImage() != nil {
 		namedImg, err := camera.NamedImageFromBytes(
 			resp.Image.Image, resp.Image.GetSourceName(), resp.Image.GetMimeType(), data.Annotations{},
 		)
