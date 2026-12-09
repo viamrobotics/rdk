@@ -9,6 +9,8 @@ import (
 
 	"go.viam.com/test"
 
+	"go.viam.com/rdk/components/arm"
+	"go.viam.com/rdk/grpc"
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/motionplan"
 	"go.viam.com/rdk/referenceframe"
@@ -57,6 +59,12 @@ func newLockstepService(t *testing.T, start map[string][]referenceframe.Input) (
 			rec.mu.Unlock()
 			return nil
 		}
+		inj.KinematicsFunc = func(ctx context.Context) (referenceframe.Model, error) { return nil, nil }
+		inj.MoveThroughJointPositionsStreamedFunc = func(
+			ctx context.Context, batches <-chan []arm.TrajectoryPoint, responses chan<- arm.Response, extra map[string]interface{},
+		) error {
+			return grpc.UnimplementedError
+		}
 		inj.StopFunc = func(ctx context.Context, extra map[string]interface{}) error { return nil }
 		components[name] = inj
 	}
@@ -89,13 +97,13 @@ func TestExecuteMovesComponentsInLockstep(t *testing.T) {
 	}
 	test.That(t, ms.execute(context.Background(), traj, math.MaxFloat64), test.ShouldBeNil)
 
-	body, arm := rec.moves("body", zero), rec.moves("arm", zero)
-	test.That(t, len(body), test.ShouldEqual, 4)
-	test.That(t, len(arm), test.ShouldEqual, 4)
+	bodyMoves, armMoves := rec.moves("body", zero), rec.moves("arm", zero)
+	test.That(t, len(bodyMoves), test.ShouldEqual, 4)
+	test.That(t, len(armMoves), test.ShouldEqual, 4)
 	for i := range 4 {
 		f := float64(i+1) / 4
-		test.That(t, body[i][0], test.ShouldAlmostEqual, 0.2*f)
-		test.That(t, arm[i][1], test.ShouldAlmostEqual, -0.1*f)
+		test.That(t, bodyMoves[i][0], test.ShouldAlmostEqual, 0.2*f)
+		test.That(t, armMoves[i][1], test.ShouldAlmostEqual, -0.1*f)
 	}
 
 	// The components ran at the same time, and neither ever got more than one sub-step ahead.

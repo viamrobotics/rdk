@@ -808,6 +808,10 @@ func (ms *builtIn) execute(ctx context.Context, trajectory motionplan.Trajectory
 	}
 	combinedSteps = append(combinedSteps, currStep)
 
+	if streamed, err := ms.executeStreamed(ctx, trajectory); streamed || err != nil {
+		return err
+	}
+
 	// last holds the inputs each component was last sent to, starting from the trajectory's first step.
 	last := map[string][]referenceframe.Input{}
 	if len(trajectory) > 0 {

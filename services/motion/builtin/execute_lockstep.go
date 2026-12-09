@@ -25,8 +25,8 @@ const (
 // every component is sent to its next sub-step at once, and the next sub-step starts when all of them
 // are there. Moving them one after another instead can put the robot in states the planner never
 // checked (an arm reaching out before the body it hangs from has moved). A batch that moves one
-// component is sent to it whole, as before. last holds the inputs each component was last sent to and
-// is updated.
+// component is sent to it whole, as before. Moves that executeStreamed can run never get here. last
+// holds the inputs each component was last sent to and is updated.
 func (ms *builtIn) executeStep(
 	ctx context.Context,
 	step map[string][][]referenceframe.Input,
