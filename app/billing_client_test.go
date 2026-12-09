@@ -109,6 +109,7 @@ func usageCostTypeToProto(costType UsageCostType) pb.UsageCostType {
 	case UsageCostTypeRemoteControl:
 		return pb.UsageCostType_USAGE_COST_TYPE_REMOTE_CONTROL
 	case UsageCostTypeStandardCompute:
+		//nolint:staticcheck
 		return pb.UsageCostType_USAGE_COST_TYPE_STANDARD_COMPUTE
 	case UsageCostTypeCloudStorage:
 		//nolint:staticcheck
