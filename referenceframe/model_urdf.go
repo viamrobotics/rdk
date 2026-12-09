@@ -215,7 +215,7 @@ func UnmarshalModelXML(
 			// Generate child link translation and orientation data, which is held by this joint per the URDF design
 			childXYZ := spaceDelimitedStringToFloatSlice(jointElem.Origin.XYZ)
 			childRPY := spaceDelimitedStringToFloatSlice(jointElem.Origin.RPY)
-			childOrient, err := spatialmath.NewOrientationConfig(&spatialmath.EulerAngles{
+			childOrientation, err := spatialmath.NewOrientationConfig(&spatialmath.EulerAngles{
 				Roll:  childRPY[0],
 				Pitch: childRPY[1],
 				Yaw:   childRPY[2],
@@ -239,14 +239,14 @@ func UnmarshalModelXML(
 				links[originID] = &LinkConfig{
 					ID:          originID,
 					Translation: childTranslation,
-					Orientation: childOrient,
+					Orientation: childOrientation,
 					Parent:      jointElem.Parent.Link,
 				}
 				order = append(order, originID)
 				thisJoint.Parent = originID
 			} else {
 				parentLink.Translation = childTranslation
-				parentLink.Orientation = childOrient
+				parentLink.Orientation = childOrientation
 			}
 			joints = append(joints, thisJoint)
 
@@ -254,7 +254,7 @@ func UnmarshalModelXML(
 			// Handle fixed joints by converting them to links rather than a joint
 			linkXYZ := spaceDelimitedStringToFloatSlice(jointElem.Origin.XYZ)
 			linkRPY := spaceDelimitedStringToFloatSlice(jointElem.Origin.RPY)
-			linkOrient, err := spatialmath.NewOrientationConfig(&spatialmath.EulerAngles{
+			linkOrientation, err := spatialmath.NewOrientationConfig(&spatialmath.EulerAngles{
 				Roll:  linkRPY[0],
 				Pitch: linkRPY[1],
 				Yaw:   linkRPY[2],
@@ -266,7 +266,7 @@ func UnmarshalModelXML(
 			link := &LinkConfig{
 				ID:          jointElem.Name,
 				Translation: r3.Vector{X: utils.MetersToMM(linkXYZ[0]), Y: utils.MetersToMM(linkXYZ[1]), Z: utils.MetersToMM(linkXYZ[2])},
-				Orientation: linkOrient,
+				Orientation: linkOrientation,
 				Parent:      jointElem.Parent.Link,
 			}
 			if _, dup := links[jointElem.Name]; !dup {
