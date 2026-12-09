@@ -197,6 +197,12 @@ func TestHasOwnRunScript(t *testing.T) {
 	test.That(t, hasOwnRunScript(manifestPath), test.ShouldBeTrue)
 }
 
+// sh on the machine can't run a script with CRLF line endings, which a Windows checkout gives
+// any file that .gitattributes doesn't keep LF. A CLI built from that checkout would ship it.
+func TestPythonReloadScriptHasLFLineEndings(t *testing.T) {
+	test.That(t, strings.Contains(string(pythonReloadRun), "\r"), test.ShouldBeFalse)
+}
+
 // pinnedUVVersion is the uv version run.sh installs.
 func pinnedUVVersion(t *testing.T) string {
 	t.Helper()

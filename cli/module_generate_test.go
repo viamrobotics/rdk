@@ -495,6 +495,11 @@ func TestRenderedTemplatePath(t *testing.T) {
 	test.That(t, err, test.ShouldBeNil)
 }
 
+// withLF undoes the CRLF line endings a Windows checkout gives the templates.
+func withLF(s string) string {
+	return strings.ReplaceAll(s, "\r\n", "\n")
+}
+
 func TestPythonPyprojectPinsTheSDK(t *testing.T) {
 	for _, tc := range []struct {
 		subtype     string
@@ -508,7 +513,7 @@ func TestPythonPyprojectPinsTheSDK(t *testing.T) {
 				Language: python, ResourceSubtype: tc.subtype, ModelSnake: "my_model", SDKVersion: "0.80.0",
 			})
 			test.That(t, err, test.ShouldBeNil)
-			test.That(t, files["pyproject.toml"], test.ShouldContainSubstring,
+			test.That(t, withLF(files["pyproject.toml"]), test.ShouldContainSubstring,
 				"[project]\nname = \"viam-module\"\nversion = \"0.1.0\"\nrequires-python = \">=3.10\"\n"+
 					"dependencies = [\n    "+tc.requirement+",\n    \"typing-extensions\",\n]\n")
 			_, hasRequirements := files["requirements.txt"]
@@ -638,7 +643,7 @@ func TestGenerateModuleAction(t *testing.T) {
 		test.That(t, err, test.ShouldBeNil)
 		pyproject, err := os.ReadFile(filepath.Join(modulePath, "pyproject.toml"))
 		test.That(t, err, test.ShouldBeNil)
-		test.That(t, string(pyproject), test.ShouldContainSubstring,
+		test.That(t, withLF(string(pyproject)), test.ShouldContainSubstring,
 			"dependencies = [\n    \"viam-sdk==0.0.0\",\n    \"typing-extensions\",\n]\n")
 		test.That(t, string(pyproject), test.ShouldContainSubstring, "[tool.ruff.lint]")
 		_, err = os.Stat(filepath.Join(modulePath, "requirements.txt"))
