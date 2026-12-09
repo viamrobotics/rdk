@@ -22,6 +22,17 @@ func sectionFor(subtype, importPath, methods string) Section {
 	}
 }
 
+// method renders one stub method on the sentinel receiver the assembler rewrites.
+func method(name, sig, body string) string {
+	return "func (s *${inline_module_name_camel}${inline_model_name_pascal}) " + name + sig + " {\n\t" + body + "\n}"
+}
+
+func joinMethods(methods ...string) string {
+	return strings.Join(methods, "\n\n")
+}
+
+const doCommandSig = "(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, error)"
+
 func substituteNames(content string) string {
 	return strings.NewReplacer(
 		"${inline_module_name_pascal}", "Combo",
@@ -36,15 +47,15 @@ func substituteNames(content string) string {
 
 func TestAssembleGoComposite(t *testing.T) {
 	// Position collides (float64 vs []float64) -> facades; DoCommand is shared -> one copy on the core.
-	motor := sectionFor("motor", "go.viam.com/rdk/components/motor", strings.Join([]string{
-		"func (s *${inline_module_name_camel}${inline_model_name_pascal}) DoCommand(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, error) {\n\treturn nil, errUnimplemented\n}",
-		"func (s *${inline_module_name_camel}${inline_model_name_pascal}) Position(ctx context.Context, extra map[string]interface{}) (float64, error) {\n\treturn 0, errUnimplemented\n}",
-		"func (s *${inline_module_name_camel}${inline_model_name_pascal}) SetPower(ctx context.Context, power float64, extra map[string]interface{}) error {\n\treturn errUnimplemented\n}",
-	}, "\n\n"))
-	gantry := sectionFor("gantry", "go.viam.com/rdk/components/gantry", strings.Join([]string{
-		"func (s *${inline_module_name_camel}${inline_model_name_pascal}) DoCommand(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, error) {\n\treturn nil, errUnimplemented\n}",
-		"func (s *${inline_module_name_camel}${inline_model_name_pascal}) Position(ctx context.Context, extra map[string]interface{}) ([]float64, error) {\n\treturn nil, errUnimplemented\n}",
-	}, "\n\n"))
+	motor := sectionFor("motor", "go.viam.com/rdk/components/motor", joinMethods(
+		method("DoCommand", doCommandSig, "return nil, errUnimplemented"),
+		method("Position", "(ctx context.Context, extra map[string]interface{}) (float64, error)", "return 0, errUnimplemented"),
+		method("SetPower", "(ctx context.Context, power float64, extra map[string]interface{}) error", "return errUnimplemented"),
+	))
+	gantry := sectionFor("gantry", "go.viam.com/rdk/components/gantry", joinMethods(
+		method("DoCommand", doCommandSig, "return nil, errUnimplemented"),
+		method("Position", "(ctx context.Context, extra map[string]interface{}) ([]float64, error)", "return nil, errUnimplemented"),
+	))
 
 	assembled, err := AssembleGoComposite([]Section{motor, gantry})
 	test.That(t, err, test.ShouldBeNil)
@@ -72,10 +83,14 @@ func TestAssembleGoComposite(t *testing.T) {
 
 func TestAssembleGoCompositeNoCollision(t *testing.T) {
 	// camera + sensor share only DoCommand; no collisions -> no facades, both AsSub(core).
-	cam := sectionFor("camera", "go.viam.com/rdk/components/camera",
-		"func (s *${inline_module_name_camel}${inline_model_name_pascal}) Image(ctx context.Context, mimeType string, extra map[string]interface{}) ([]byte, camera.ImageMetadata, error) {\n\treturn nil, camera.ImageMetadata{}, errUnimplemented\n}")
-	sensor := sectionFor("sensor", "go.viam.com/rdk/components/sensor",
-		"func (s *${inline_module_name_camel}${inline_model_name_pascal}) Readings(ctx context.Context, extra map[string]interface{}) (map[string]interface{}, error) {\n\treturn nil, errUnimplemented\n}")
+	cam := sectionFor("camera", "go.viam.com/rdk/components/camera", method(
+		"Image",
+		"(ctx context.Context, mimeType string, extra map[string]interface{}) ([]byte, camera.ImageMetadata, error)",
+		"return nil, camera.ImageMetadata{}, errUnimplemented"))
+	sensor := sectionFor("sensor", "go.viam.com/rdk/components/sensor", method(
+		"Readings",
+		"(ctx context.Context, extra map[string]interface{}) (map[string]interface{}, error)",
+		"return nil, errUnimplemented"))
 
 	assembled, err := AssembleGoComposite([]Section{cam, sensor})
 	test.That(t, err, test.ShouldBeNil)

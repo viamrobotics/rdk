@@ -53,8 +53,8 @@ type Config struct {
 }
 
 // Validate ensures all parts of the config are valid and important fields exist.
-func (cfg Config) Validate(path string) ([]string, []string, error) {
-	return nil, nil, nil
+func (cfg Config) Validate(path string) (deps, optionalDeps []string, err error) {
+	return
 }
 
 // ${inline_module_name_camel}${inline_model_name_pascal}Core holds shared state and every
