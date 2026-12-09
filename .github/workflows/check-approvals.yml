@@ -1,8 +1,8 @@
 name: Check PR Approvals
 
-# Enforces a minimum approval count on PRs opened from `claude/**` branches.
-# To make this a required gate, add it as a required status check in the
-# branch-protection rule (or ruleset) that targets `main`.
+# Enforces a minimum approval count on PRs that Claude automation opens from
+# `claude/**` branches. To make this a required gate, add it as a required
+# status check in the branch-protection rule (or ruleset) that targets `main`.
 
 on:
   pull_request:
@@ -16,9 +16,13 @@ permissions:
 
 jobs:
   check-approvals:
+    # A person who opens a claude/** PR from Claude Code can't approve their own PR, so it
+    # gets the normal single review. viambot is a User account, so the Bot check misses it.
     if: >-
       github.repository_owner == 'viamrobotics' &&
-      startsWith(github.event.pull_request.head.ref, 'claude/')
+      startsWith(github.event.pull_request.head.ref, 'claude/') &&
+      (github.event.pull_request.user.login == 'viambot' ||
+        github.event.pull_request.user.type == 'Bot')
     runs-on: ubuntu-latest
     permissions:
       # write (not read) to post the "Review Required" comment: commenting on a
