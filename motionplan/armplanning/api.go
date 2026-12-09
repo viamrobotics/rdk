@@ -312,6 +312,19 @@ func PlanMotion(ctx context.Context, parentLogger logging.Logger, request *PlanR
 		return nil, meta, errors.New("must populate start state configuration")
 	}
 
+	if coupledPlanningEnabled() {
+		c, err := newCoupling(request)
+		if err != nil {
+			logger.Warnf("coupled planning not used: %v", err)
+		} else if c != nil {
+			plan, innerMeta, err := planCoupled(ctx, parentLogger, request, c)
+			if innerMeta != nil {
+				*meta = *innerMeta
+			}
+			return plan, meta, err
+		}
+	}
+
 	sfPlanner, err := newPlanManager(ctx, logger, request, meta)
 	if err != nil {
 		return nil, meta, err
