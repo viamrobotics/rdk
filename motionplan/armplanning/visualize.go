@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -21,6 +22,13 @@ func visualize(req *PlanRequest, plan motionplan.Plan, mylog *log.Logger, showPo
 	defer vizServer.Stop()
 
 	renderFramePeriod := 5 * time.Millisecond
+
+	// Limits applied to every joint when retiming the trajectory for playback.
+	const (
+		trajexVelocityLimit     = 1.0 // rad/s
+		trajexAccelerationLimit = 1.0 // rad/s^2
+		trajexPathTolerance     = 0.5 * math.Pi / 180
+	)
 
 	startInputs := req.StartState.Configuration()
 	colors, err := frameColors(req.FrameSystem, startInputs, allowedCollisionNames(req.Constraints))
@@ -80,6 +88,31 @@ func visualize(req *PlanRequest, plan motionplan.Plan, mylog *log.Logger, showPo
 				}
 			}
 		}
+	}
+
+	// Retime the path with trajex so playback matches what a real arm would do. If that is
+	// unavailable, fall back to a fixed frame period between waypoints.
+	samples, sampleTimes, err := timeTrajectory(
+		plan.Trajectory(), trajexVelocityLimit, trajexAccelerationLimit, trajexPathTolerance)
+	if err != nil {
+		mylog.Println("Not retiming with trajex, using fixed frame period:", err)
+	} else {
+		mylog.Printf("Rendering motion plan with trajex timing. Samples: %d Duration: %.2fs",
+			len(samples), sampleTimes[len(sampleTimes)-1])
+		playbackStart := time.Now()
+		for idx, sample := range samples {
+			if _, err := viz.DrawFrameSystem(viz.DrawFrameSystemOptions{
+				FrameSystem: req.FrameSystem,
+				Inputs:      sample,
+				Colors:      colors,
+			}); err != nil {
+				return err
+			}
+
+			// Sleep to an absolute deadline so draw latency doesn't stretch the playback.
+			time.Sleep(time.Until(playbackStart.Add(time.Duration(sampleTimes[idx] * float64(time.Second)))))
+		}
+		return nil
 	}
 
 	// Now animate through the path
