@@ -202,7 +202,7 @@ type LocalRobot interface {
 	Kill()
 
 	// FindBySimpleNameAndAPI returns a resource from the resource graph, unwrapping a composite to the
-	// sub-resource serving the given API. See [resource.Graph.NodeBySimpleNameAndAPI] for behavior on
+	// sub-resource serving the given API. See [resource.Graph.OwnedNodeBySimpleNameAndAPI] for behavior on
 	// name collisions.
 	FindBySimpleNameAndAPI(string, resource.API) (resource.Resource, error)
 

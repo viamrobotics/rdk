@@ -17,7 +17,8 @@ import (
 )
 
 // NodeNotFoundError is returned when the name and API combination are not found by
-// NodeBySimpleNameAndAPI, or when a simple name is not found by FindBySimpleName.
+// NodeBySimpleNameAndAPI, when a simple name is not found by FindBySimpleName, or when
+// OwnedNodeBySimpleNameAndAPI finds a resource that does not own its simple name.
 type NodeNotFoundError struct {
 	Name string
 	API  API
@@ -52,9 +53,10 @@ func IsMultipleMatchingRemoteNodesError(err error) bool {
 	return errors.As(err, &mmrnErr)
 }
 
-// MultipleMatchingNamesError is returned by FindBySimpleName when a simple name is claimed by more
-// than one resource (multiple locals, or multiple remotes with no local) so no single owner can be
-// resolved under machine-wide name uniqueness. Matches holds every colliding name.
+// MultipleMatchingNamesError is returned by FindBySimpleName and OwnedNodeBySimpleNameAndAPI when a
+// simple name is claimed by more than one resource (multiple locals, or multiple remotes with no local)
+// so no single owner can be resolved under machine-wide name uniqueness. Matches holds every colliding
+// name.
 type MultipleMatchingNamesError struct {
 	Name    string
 	Matches []Name
@@ -551,6 +553,36 @@ func (g *Graph) NodeBySimpleNameAndAPI(name string, api API) (*GraphNode, error)
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	return g.nodes.NodeBySimpleNameAndAPI(name, api)
+}
+
+// OwnedNodeBySimpleNameAndAPI is [Graph.NodeBySimpleNameAndAPI] restricted to the node that owns the
+// simple name machine-wide (see [Graph.FindBySimpleName]), so a resource hidden from the resource list
+// by a name collision is not resolvable either.
+func (g *Graph) OwnedNodeBySimpleNameAndAPI(name string, api API) (*GraphNode, error) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	node, err := g.nodes.NodeBySimpleNameAndAPI(name, api)
+	if err != nil {
+		return nil, err
+	}
+	// Name uniqueness covers only user-facing components and services.
+	if api.Type.Namespace == APINamespaceRDKInternal || !(api.IsComponent() || api.IsService()) {
+		return node, nil
+	}
+	owner, err := g.findBySimpleName(name)
+	if err != nil {
+		return nil, err
+	}
+	// Compare nodes, not names: a composite reached through a secondary API is owned under its primary.
+	ownerVal := g.nodes.simpleNames.primary[simpleNameKey{name, owner.API}]
+	ownerNode := ownerVal.local
+	if owner.Remote != "" {
+		ownerNode = ownerVal.remote[owner.Remote]
+	}
+	if ownerNode != node {
+		return nil, &NodeNotFoundError{Name: name, API: api}
+	}
+	return node, nil
 }
 
 // ReindexComposite refreshes a node's composite index entries to match its model's current API set. Reads

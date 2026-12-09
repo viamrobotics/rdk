@@ -1328,6 +1328,56 @@ func TestSimpleNamesWhereNameUniqueness(t *testing.T) {
 	}
 }
 
+func TestOwnedNodeBySimpleNameAndAPI(t *testing.T) {
+	// Only the node that owns a simple name machine-wide resolves; one hidden by a collision does not,
+	// even though NodeBySimpleNameAndAPI still finds it.
+	logger := logging.NewTestLogger(t)
+
+	compA := APINamespace("namespace").WithComponentType("aapi")
+	svcB := APINamespace("namespace").WithServiceType("bapi")
+	internalA := APINamespaceRDKInternal.WithServiceType("iapi")
+	internalB := APINamespaceRDKInternal.WithServiceType("japi")
+
+	newNode := func() *GraphNode { return NewUnconfiguredGraphNode(Config{}, nil) }
+
+	g := NewGraph(logger)
+	solo := newNode()
+	test.That(t, g.AddNode(Name{API: compA, Name: "solo"}, solo), test.ShouldBeNil)
+	localWins := newNode()
+	test.That(t, g.AddNode(Name{API: compA, Name: "localWins"}, localWins), test.ShouldBeNil)
+	test.That(t, g.AddNode(Name{API: svcB, Name: "localWins", Remote: "r1"}, newNode()), test.ShouldBeNil)
+	test.That(t, g.AddNode(Name{API: compA, Name: "dupRemote", Remote: "r1"}, newNode()), test.ShouldBeNil)
+	test.That(t, g.AddNode(Name{API: svcB, Name: "dupRemote", Remote: "r2"}, newNode()), test.ShouldBeNil)
+	internal := newNode()
+	test.That(t, g.AddNode(Name{API: internalA, Name: "shared"}, internal), test.ShouldBeNil)
+	test.That(t, g.AddNode(Name{API: internalB, Name: "shared"}, newNode()), test.ShouldBeNil)
+
+	got, err := g.OwnedNodeBySimpleNameAndAPI("solo", compA)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, got, test.ShouldEqual, solo)
+
+	got, err = g.OwnedNodeBySimpleNameAndAPI("localWins", compA)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, got, test.ShouldEqual, localWins)
+
+	// Remote shadowed by a local resource of another API.
+	_, err = g.NodeBySimpleNameAndAPI("localWins", svcB)
+	test.That(t, err, test.ShouldBeNil)
+	_, err = g.OwnedNodeBySimpleNameAndAPI("localWins", svcB)
+	test.That(t, IsNodeNotFoundError(err), test.ShouldBeTrue)
+
+	// Remotes colliding with each other across APIs.
+	_, err = g.NodeBySimpleNameAndAPI("dupRemote", compA)
+	test.That(t, err, test.ShouldBeNil)
+	_, err = g.OwnedNodeBySimpleNameAndAPI("dupRemote", compA)
+	test.That(t, IsMultipleMatchingNamesError(err), test.ShouldBeTrue)
+
+	// rdk-internal resources are outside name uniqueness.
+	got, err = g.OwnedNodeBySimpleNameAndAPI("shared", internalA)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, got, test.ShouldEqual, internal)
+}
+
 func TestStatusReachability(t *testing.T) {
 	logger := logging.NewTestLogger(t)
 
@@ -1601,6 +1651,13 @@ func TestLocalCompositeWinsOverRemote(t *testing.T) {
 	got, err = g.NodeBySimpleNameAndAPI("dev", testCamAPI)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, got, test.ShouldEqual, localComposite)
+
+	// The composite owns "dev", so it passes the ownership check under either API.
+	for _, api := range []API{testCamAPI, testSensAPI} {
+		got, err = g.OwnedNodeBySimpleNameAndAPI("dev", api)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, got, test.ShouldEqual, localComposite)
+	}
 }
 
 func TestCompositeIndexMaintenance(t *testing.T) {
