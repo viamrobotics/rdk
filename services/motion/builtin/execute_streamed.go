@@ -3,6 +3,7 @@ package builtin
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -116,27 +117,15 @@ func (ms *builtIn) armsAndWaypoints(
 	return arms, waypoints
 }
 
-// allRevolute reports whether every joint of a is revolute, which it finds from how the arm's model
-// converts inputs: revolute ones from radians to degrees, prismatic ones not at all. Like the arm
-// client, it takes an arm without kinematics to be revolute.
+// allRevolute reports whether every joint of a is revolute. Like the arm client, it takes an arm
+// without kinematics to be revolute.
 func allRevolute(ctx context.Context, a arm.Arm, dof int) bool {
 	model, err := a.Kinematics(ctx)
 	if err != nil || model == nil {
 		return true
 	}
-	if len(model.DoF()) != dof {
-		return false
-	}
-	ones := make([]referenceframe.Input, dof)
-	for i := range ones {
-		ones[i] = 1
-	}
-	for _, v := range model.ProtobufFromInput(ones).GetValues() {
-		if v == 1 {
-			return false
-		}
-	}
-	return true
+	revolute := referenceframe.RevoluteDoF(model)
+	return len(revolute) == dof && !slices.Contains(revolute, false)
 }
 
 // allStream reports whether every arm supports streaming. The only way to find out is to try, so it
