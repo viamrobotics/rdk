@@ -13,7 +13,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	rdkgrpc "go.viam.com/rdk/grpc"
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/operation"
 	"go.viam.com/rdk/protoutils"
@@ -328,20 +327,9 @@ func (s *serviceServer) Get3DModels(ctx context.Context, req *commonpb.Get3DMode
 	if err != nil {
 		return nil, err
 	}
-	models, err := arm.Get3DModels(ctx, req.Extra.AsMap())
-	if err != nil && !rdkgrpc.IsUnimplementedError(err) {
+	models, err := framesystem.Get3DModelsWithFallback(ctx, arm, req.Extra.AsMap())
+	if err != nil {
 		return nil, err
-	}
-	if len(models) == 0 {
-		// an arm with no table of its own serves the visual meshes its model carries
-		if model, kerr := arm.Kinematics(ctx); kerr == nil {
-			if fromModel := referenceframe.VisualMeshes(model); len(fromModel) > 0 {
-				return &commonpb.Get3DModelsResponse{Models: fromModel}, nil
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
 	}
 	return &commonpb.Get3DModelsResponse{Models: models}, nil
 }

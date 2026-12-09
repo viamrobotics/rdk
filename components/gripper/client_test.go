@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/golang/geo/r3"
+	commonpb "go.viam.com/api/common/v1"
 	"go.viam.com/test"
 	"go.viam.com/utils/rpc"
 
@@ -187,6 +188,44 @@ func TestClient(t *testing.T) {
 
 		test.That(t, gripper1Client.Close(context.Background()), test.ShouldBeNil)
 
+		test.That(t, conn.Close(), test.ShouldBeNil)
+	})
+
+	t.Run("gripper client Get3DModels", func(t *testing.T) {
+		conn, err := viamgrpc.Dial(context.Background(), listener1.Addr().String(), logger)
+		test.That(t, err, test.ShouldBeNil)
+		client, err := gripper.NewClientFromConn(context.Background(), conn, "", gripper.Named(testGripperName), logger)
+		test.That(t, err, test.ShouldBeNil)
+		modeled, ok := client.(resource.Modeled3D)
+		test.That(t, ok, test.ShouldBeTrue)
+		t.Cleanup(func() { injectGripper.Get3DModelsFunc = nil })
+
+		var gotExtra map[string]interface{}
+		injectGripper.Get3DModelsFunc = func(ctx context.Context, extra map[string]interface{}) (map[string]*commonpb.Mesh, error) {
+			gotExtra = extra
+			return map[string]*commonpb.Mesh{"part": {ContentType: "glb", Mesh: []byte("part glb")}}, nil
+		}
+		models, err := modeled.Get3DModels(context.Background(), map[string]interface{}{"foo": "bar"})
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, models, test.ShouldHaveLength, 1)
+		test.That(t, models["part"].GetContentType(), test.ShouldEqual, "glb")
+		test.That(t, string(models["part"].GetMesh()), test.ShouldEqual, "part glb")
+		test.That(t, gotExtra, test.ShouldResemble, map[string]interface{}{"foo": "bar"})
+
+		errModelsFailed := errors.New("can't get 3d models")
+		injectGripper.Get3DModelsFunc = func(ctx context.Context, extra map[string]interface{}) (map[string]*commonpb.Mesh, error) {
+			return nil, errModelsFailed
+		}
+		_, err = modeled.Get3DModels(context.Background(), nil)
+		test.That(t, err, test.ShouldNotBeNil)
+		test.That(t, err.Error(), test.ShouldContainSubstring, errModelsFailed.Error())
+
+		// an Unimplemented answer, as from a module built against an older RDK, reaches the caller as such
+		injectGripper.Get3DModelsFunc = nil
+		_, err = modeled.Get3DModels(context.Background(), nil)
+		test.That(t, viamgrpc.IsUnimplementedError(err), test.ShouldBeTrue)
+
+		test.That(t, client.Close(context.Background()), test.ShouldBeNil)
 		test.That(t, conn.Close(), test.ShouldBeNil)
 	})
 
