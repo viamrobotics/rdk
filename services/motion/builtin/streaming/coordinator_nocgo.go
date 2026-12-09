@@ -28,3 +28,11 @@ func Run(
 ) error {
 	return errors.New("arm streaming requires a cgo build with trajex support (build tag viam_rdk_cgo_have_cxx20_rt)")
 }
+
+// TrajexAvailable reports whether this build includes trajex, which RunTrajectory needs.
+const TrajexAvailable = false
+
+// RunTrajectory is the fallback for builds without trajex: callers check TrajexAvailable first.
+func RunTrajectory(ctx context.Context, logger logging.Logger, paths []ArmPath) error {
+	return errors.New("coordinated arm trajectories require a cgo build with trajex support (build tag viam_rdk_cgo_have_cxx20_rt)")
+}

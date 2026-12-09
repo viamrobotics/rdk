@@ -29,8 +29,12 @@ func (r *fakeStreamRecorder) stopCalls() int {
 }
 
 func newFakeStreamingArm() (*inject.Arm, *fakeStreamRecorder) {
+	return newNamedFakeStreamingArm("test-arm")
+}
+
+func newNamedFakeStreamingArm(name string) (*inject.Arm, *fakeStreamRecorder) {
 	rec := &fakeStreamRecorder{}
-	inj := inject.NewArm("test-arm")
+	inj := inject.NewArm(name)
 	inj.StopFunc = func(ctx context.Context, extra map[string]interface{}) error {
 		rec.mu.Lock()
 		defer rec.mu.Unlock()

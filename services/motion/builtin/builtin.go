@@ -30,6 +30,7 @@ import (
 	"go.viam.com/rdk/resource"
 	"go.viam.com/rdk/robot/framesystem"
 	"go.viam.com/rdk/services/motion"
+	"go.viam.com/rdk/services/motion/builtin/streaming"
 	"go.viam.com/rdk/services/slam"
 	"go.viam.com/rdk/services/vision"
 	"go.viam.com/rdk/utils"
@@ -340,11 +341,15 @@ func (ms *builtIn) Move(ctx context.Context, req motion.MoveReq) (bool, error) {
 	defer ms.mu.RUnlock()
 	operation.CancelOtherWithLabel(ctx, builtinOpLabel)
 
+	moveOptions, err := moveOptionsFromExtra(req.Extra)
+	if err != nil {
+		return false, err
+	}
 	plan, _, err := ms.plan(ctx, req, ms.logger)
 	if err != nil {
 		return false, err
 	}
-	err = ms.execute(ctx, plan.Trajectory(), math.MaxFloat64)
+	err = ms.execute(ctx, plan.Trajectory(), math.MaxFloat64, moveOptions)
 	return err == nil, err
 }
 
@@ -403,6 +408,7 @@ func (ms *builtIn) PlanHistory(
 //   - DoExecute takes a Trajectory and executes it
 //     required key: DoExecute
 //     input value: a motionplan.Trajectory
+//     optional key: MoveOptionsKey, as for Move's extra
 //     output value: a bool
 //
 // Streaming:
@@ -466,7 +472,11 @@ func (ms *builtIn) DoCommand(ctx context.Context, cmd map[string]interface{}) (m
 
 			resp[DoExecuteCheckStart] = "resource at starting location"
 		}
-		if err := ms.execute(ctx, trajectory, epsilon); err != nil {
+		moveOptions, err := moveOptionsFromExtra(cmd)
+		if err != nil {
+			return nil, err
+		}
+		if err := ms.execute(ctx, trajectory, epsilon, moveOptions); err != nil {
 			return nil, err
 		}
 		resp[DoExecute] = true
@@ -733,7 +743,12 @@ func (ms *builtIn) planTeleopMulti(
 	return plan, err
 }
 
-func (ms *builtIn) execute(ctx context.Context, trajectory motionplan.Trajectory, epsilon float64) error {
+func (ms *builtIn) execute(
+	ctx context.Context,
+	trajectory motionplan.Trajectory,
+	epsilon float64,
+	moveOptions map[string]arm.MoveOptions,
+) error {
 	// Batch GoToInputs calls if possible; components may want to blend between inputs
 	combinedSteps := []map[string][][]referenceframe.Input{}
 	currStep := map[string][][]referenceframe.Input{}
@@ -807,6 +822,14 @@ func (ms *builtIn) execute(ctx context.Context, trajectory motionplan.Trajectory
 		}
 	}
 	combinedSteps = append(combinedSteps, currStep)
+
+	paths, err := ms.coordinatedArmPaths(ctx, trajectory, moveOptions)
+	if err != nil {
+		return err
+	}
+	if paths != nil {
+		return streaming.RunTrajectory(ctx, ms.logger, paths)
+	}
 
 	// last holds the inputs each component was last sent to, starting from the trajectory's first step.
 	last := map[string][]referenceframe.Input{}

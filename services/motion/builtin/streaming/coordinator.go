@@ -17,8 +17,6 @@ import (
 	"go.viam.com/rdk/services/motion/builtin/streaming/diagnostics"
 )
 
-const stopArmTimeout = time.Minute
-
 // Run executes a streaming session through one trajex session and one arm stream RPC.
 // If jpCh is closed, it samples everything out of the trajex session and sends it to the
 // arm, then waits for the arm to have finished executing before returning.
@@ -46,7 +44,7 @@ func Run(
 	seed []referenceframe.Input,
 	diagnostics *diagnostics.SingleSessionDiagnostics,
 	acks chan<- motion.TempStreamResponse,
-) (err error) {
+) error {
 	if err := opts.Validate(); err != nil {
 		return err
 	}
@@ -54,57 +52,32 @@ func Run(
 		return errors.New("streaming: acks channel must be non-nil")
 	}
 
-	// Derive a cancelable ctx so error returns can end the arm RPC.
-	ctx, cancel := context.WithCancel(ctx)
-	// Start the arm RPC stream.
-	as := newArmStream(ctx, a, diagnostics)
-	defer func() {
-		if err != nil {
-			// On error, cancel first so that the RPC gets interrupted.
-			// as.close() will typically return a cancellation error (due to the
-			// cancel()), but if the arm independently errored just before
-			// cancel(), as.close() will return that error instead.
-			cancel()
-			if closeErr := as.close(); closeErr != nil {
-				err = multierr.Combine(err, fmt.Errorf("failed to close arm stream: %w", closeErr))
+	return runOnArms(ctx, []armJoints{{arm: a, joints: len(seed)}}, diagnostics, func(ctx context.Context, arms *armGroup) error {
+		ts := &trajexSession{logger: logger, opts: opts, diagnostics: diagnostics}
+		if opts.MoveOptions.MaxTCPSpeedMPerSec != nil {
+			model, err := a.Kinematics(ctx)
+			if err != nil {
+				return fmt.Errorf("get the arm's kinematics for max_tcp_speed: %w", err)
 			}
-
-			// Wait for the arm to stop.
-			if stopErr := stopArm(ctx, a); stopErr != nil {
-				err = multierr.Combine(err, fmt.Errorf("failed to stop arm, arm not guaranteed to be stopped: %w", stopErr))
-			} else {
-				err = fmt.Errorf("arm stopped after session error: %w", err)
-			}
-			return
+			ts.model = model
 		}
-		// On success, close first to signal that the RPC can finish.
-		// This blocks until the arm reports that it has completed executing the stream.
-		if closeErr := as.close(); closeErr != nil {
-			err = fmt.Errorf("failed to close arm stream: %w", closeErr)
-			// Wait for the arm to stop.
-			if stopErr := stopArm(ctx, a); stopErr != nil {
-				err = multierr.Combine(err, fmt.Errorf("failed to stop arm, arm not guaranteed to be stopped: %w", stopErr))
-			} else {
-				err = fmt.Errorf("arm stopped after session error: %w", err)
-			}
+		if err := ts.startSession(seed); err != nil {
+			return fmt.Errorf("startSession (seed=%v): %w", seed, err)
 		}
-		cancel()
-	}()
+		defer ts.close()
+		return followTargets(ctx, ts, arms, opts, jpCh, diagnostics, acks)
+	})
+}
 
-	// Start the trajex session.
-	ts := &trajexSession{logger: logger, opts: opts, diagnostics: diagnostics}
-	if opts.MoveOptions.MaxTCPSpeedMPerSec != nil {
-		model, err := a.Kinematics(ctx)
-		if err != nil {
-			return fmt.Errorf("get the arm's kinematics for max_tcp_speed: %w", err)
-		}
-		ts.model = model
-	}
-	if err := ts.startSession(seed); err != nil {
-		return fmt.Errorf("startSession (seed=%v): %w", seed, err)
-	}
-	defer ts.close()
-
+func followTargets(
+	ctx context.Context,
+	ts *trajexSession,
+	arms *armGroup,
+	opts StreamOptions,
+	jpCh <-chan []referenceframe.Input,
+	diagnostics *diagnostics.SingleSessionDiagnostics,
+	acks chan<- motion.TempStreamResponse,
+) error {
 	targetRunway := opts.ArmSideTargetRunway
 
 	sendToArmTicker := time.NewTicker(opts.SendToArmInterval)
@@ -120,19 +93,8 @@ func Run(
 		case jp, ok := <-jpCh:
 			if !ok {
 				// jpCh closed: no more targets can arrive, so nothing can pivot the remaining
-				// trajectory. Send all of it to the arm now, in targetRunway-sized batches.
-				for {
-					pvats, err := ts.sampleAtLeast(ctx, targetRunway)
-					if err != nil {
-						return fmt.Errorf("sample (lastJointPositions=%v): %w", ts.lastJointPositions, err)
-					}
-					if len(pvats) == 0 {
-						return nil
-					}
-					if err := as.send(ctx, pvats); err != nil {
-						return err
-					}
-				}
+				// trajectory. Send all of it to the arm now.
+				return sendRest(ctx, ts, arms, targetRunway)
 			}
 			diagnostics.RecordReceivedJointPositionTargetEvent()
 
@@ -141,7 +103,7 @@ func Run(
 				return fmt.Errorf("addJointPositionsToSession (lastJointPositions=%v): %w", ts.lastJointPositions, err)
 			}
 
-			diagnostics.RecordArmRunway(as.currentEstimatedRunwayInArm())
+			diagnostics.RecordArmRunway(arms.currentEstimatedRunwayInArm())
 			trajexRunway := ts.trajexRunway()
 			diagnostics.RecordTrajexRunway(trajexRunway)
 			runwayMs := int32(trajexRunway.Milliseconds())
@@ -152,30 +114,102 @@ func Run(
 			}
 
 			// Top up in case we missed the last tick.
-			if err := as.topUp(ctx, ts, targetRunway); err != nil {
+			if err := topUp(ctx, ts, arms, targetRunway); err != nil {
 				return err
 			}
 
 		// Time to check whether the arm's runway needs topping up.
 		case <-sendToArmTicker.C:
-			diagnostics.RecordArmRunway(as.currentEstimatedRunwayInArm())
+			diagnostics.RecordArmRunway(arms.currentEstimatedRunwayInArm())
 			diagnostics.RecordTrajexRunway(ts.trajexRunway())
-			if err := as.topUp(ctx, ts, targetRunway); err != nil {
+			if err := topUp(ctx, ts, arms, targetRunway); err != nil {
 				return err
 			}
 		}
 	}
 }
 
-// stopArm stops the arm within stopArmTimeout, regardless of whether ctx has been canceled.
-func stopArm(ctx context.Context, a arm.Arm) error {
-	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopArmTimeout)
-	defer cancel()
-	return a.Stop(stopCtx, nil)
+// TrajexAvailable reports whether this build includes trajex, which RunTrajectory needs.
+const TrajexAvailable = true
+
+// RunTrajectory moves several arms through their paths together, as one motion: at every moment
+// all arms are at the same point along their paths, so waypoint i of every path is passed at the
+// same time. It derives a single time-optimal trajectory over all of the arms' joints at once,
+// within each joint's limits, so the arm whose joints need longest sets the pace for the others,
+// and streams each arm its own part of it on a shared clock. Corners between waypoints are blended
+// within trajex's path tolerance rather than passed exactly. It returns once every arm has
+// finished, and if any arm fails it stops all of them.
+func RunTrajectory(ctx context.Context, logger logging.Logger, paths []ArmPath) error {
+	opts, err := trajectoryOptions(paths)
+	if err != nil {
+		return err
+	}
+	waypoints, err := concatWaypoints(paths)
+	if err != nil {
+		return err
+	}
+	members := make([]armJoints, len(paths))
+	for i, p := range paths {
+		members[i] = armJoints{arm: p.Arm, joints: len(p.Waypoints[0])}
+	}
+	diag := diagnostics.New(0)
+	return runOnArms(ctx, members, diag, func(ctx context.Context, arms *armGroup) error {
+		ts := &trajexSession{logger: logger, opts: opts, diagnostics: diag}
+		if err := ts.startSession(waypoints[0]); err != nil {
+			return fmt.Errorf("startSession (start=%v): %w", waypoints[0], err)
+		}
+		defer ts.close()
+		for _, wp := range waypoints[1:] {
+			if err := ts.addJointPositionsToSession(ctx, wp); err != nil {
+				return fmt.Errorf("addJointPositionsToSession (lastJointPositions=%v): %w", ts.lastJointPositions, err)
+			}
+		}
+		return sendRest(ctx, ts, arms, opts.ArmSideTargetRunway)
+	})
 }
 
-func (s *armStream) topUp(ctx context.Context, ts *trajexSession, targetRunway time.Duration) error {
-	deficit := targetRunway - s.currentEstimatedRunwayInArm()
+// runOnArms opens a stream to each arm and runs body, which sends the arms their trajectory.
+// When body succeeds, runOnArms waits for every arm to finish executing it. When body or any arm
+// fails, it ends every stream and stops every arm, so no arm is left following a trajectory that
+// the others have abandoned.
+func runOnArms(
+	ctx context.Context,
+	members []armJoints,
+	diagnostics *diagnostics.SingleSessionDiagnostics,
+	body func(context.Context, *armGroup) error,
+) error {
+	// Derive a cancelable ctx so error returns can end the arm RPCs.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	arms := newArmGroup(ctx, members, diagnostics)
+
+	stopAfter := func(err error) error {
+		if stopErr := arms.stop(ctx); stopErr != nil {
+			return multierr.Combine(err, fmt.Errorf("failed to stop arm, arm not guaranteed to be stopped: %w", stopErr))
+		}
+		return fmt.Errorf("arm stopped after session error: %w", err)
+	}
+
+	if err := body(ctx, arms); err != nil {
+		// Cancel first so that the RPCs get interrupted. arms.close() will typically return a
+		// cancellation error (due to the cancel()), but if an arm independently errored just
+		// before cancel(), arms.close() will return that error instead.
+		cancel()
+		if closeErr := arms.close(); closeErr != nil {
+			err = multierr.Combine(err, fmt.Errorf("failed to close arm stream: %w", closeErr))
+		}
+		return stopAfter(err)
+	}
+	// Close first to signal that the RPCs can finish. This blocks until every arm reports that
+	// it has completed executing its stream.
+	if closeErr := arms.close(); closeErr != nil {
+		return stopAfter(fmt.Errorf("failed to close arm stream: %w", closeErr))
+	}
+	return nil
+}
+
+func topUp(ctx context.Context, ts *trajexSession, arms *armGroup, targetRunway time.Duration) error {
+	deficit := targetRunway - arms.currentEstimatedRunwayInArm()
 	if deficit <= 0 {
 		return nil
 	}
@@ -183,8 +217,22 @@ func (s *armStream) topUp(ctx context.Context, ts *trajexSession, targetRunway t
 	if err != nil {
 		return fmt.Errorf("sample (lastJointPositions=%v): %w", ts.lastJointPositions, err)
 	}
-	if len(pvats) == 0 {
-		return nil
+	return arms.send(ctx, pvats)
+}
+
+// sendRest samples everything left in ts and sends it to the arms in targetRunway-sized batches,
+// as fast as the arms accept it.
+func sendRest(ctx context.Context, ts *trajexSession, arms *armGroup, targetRunway time.Duration) error {
+	for {
+		pvats, err := ts.sampleAtLeast(ctx, targetRunway)
+		if err != nil {
+			return fmt.Errorf("sample (lastJointPositions=%v): %w", ts.lastJointPositions, err)
+		}
+		if len(pvats) == 0 {
+			return nil
+		}
+		if err := arms.send(ctx, pvats); err != nil {
+			return err
+		}
 	}
-	return s.send(ctx, pvats)
 }

@@ -87,7 +87,7 @@ func TestExecuteMovesComponentsInLockstep(t *testing.T) {
 		{"body": zero, "arm": zero},
 		{"body": {0.2, 0}, "arm": {0, -0.1}},
 	}
-	test.That(t, ms.execute(context.Background(), traj, math.MaxFloat64), test.ShouldBeNil)
+	test.That(t, ms.execute(context.Background(), traj, math.MaxFloat64, nil), test.ShouldBeNil)
 
 	body, arm := rec.moves("body", zero), rec.moves("arm", zero)
 	test.That(t, len(body), test.ShouldEqual, 4)
@@ -123,7 +123,7 @@ func TestExecuteSendsASingleMovingComponentItsWholeMove(t *testing.T) {
 		{"body": zero, "arm": zero},
 		{"body": zero, "arm": {0.5, 0.5}},
 	}
-	test.That(t, ms.execute(context.Background(), traj, math.MaxFloat64), test.ShouldBeNil)
+	test.That(t, ms.execute(context.Background(), traj, math.MaxFloat64, nil), test.ShouldBeNil)
 
 	test.That(t, rec.moves("arm", zero), test.ShouldResemble, [][]referenceframe.Input{{0.5, 0.5}})
 	test.That(t, rec.moves("body", zero), test.ShouldBeEmpty)
