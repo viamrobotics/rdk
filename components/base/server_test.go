@@ -9,6 +9,7 @@ import (
 	pbcommon "go.viam.com/api/common/v1"
 	pb "go.viam.com/api/component/base/v1"
 	"go.viam.com/test"
+	"go.viam.com/utils/protoutils"
 
 	"go.viam.com/rdk/components/base"
 	"go.viam.com/rdk/logging"
@@ -225,6 +226,35 @@ func TestServer(t *testing.T) {
 		resp, err = server.GetGeometries(context.Background(), req)
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, resp, test.ShouldResemble, &pbcommon.GetGeometriesResponse{})
+	})
+
+	t.Run("Get3DModels", func(t *testing.T) {
+		t.Cleanup(func() {
+			workingBase.Get3DModelsFunc = nil
+			brokenBase.Get3DModelsFunc = nil
+		})
+		var gotExtra map[string]interface{}
+		workingBase.Get3DModelsFunc = func(ctx context.Context, extra map[string]interface{}) (map[string]*pbcommon.Mesh, error) {
+			gotExtra = extra
+			return map[string]*pbcommon.Mesh{"chassis": {ContentType: "glb", Mesh: []byte("chassis glb")}}, nil
+		}
+		ext, err := protoutils.StructToStructPb(map[string]interface{}{"foo": "bar"})
+		test.That(t, err, test.ShouldBeNil)
+		resp, err := server.Get3DModels(context.Background(), &pbcommon.Get3DModelsRequest{Name: testBaseName, Extra: ext})
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, resp.GetModels(), test.ShouldHaveLength, 1)
+		test.That(t, string(resp.GetModels()["chassis"].GetMesh()), test.ShouldEqual, "chassis glb")
+		test.That(t, gotExtra, test.ShouldResemble, map[string]interface{}{"foo": "bar"})
+
+		errModelsFailed := errors.New("can't get 3d models")
+		brokenBase.Get3DModelsFunc = func(ctx context.Context, extra map[string]interface{}) (map[string]*pbcommon.Mesh, error) {
+			return nil, errModelsFailed
+		}
+		_, err = server.Get3DModels(context.Background(), &pbcommon.Get3DModelsRequest{Name: failBaseName})
+		test.That(t, err, test.ShouldBeError, errModelsFailed)
+
+		_, err = server.Get3DModels(context.Background(), &pbcommon.Get3DModelsRequest{Name: "dne"})
+		test.That(t, resource.IsNotFoundError(err), test.ShouldBeTrue)
 	})
 
 	t.Run("GetStatus", func(t *testing.T) {

@@ -86,7 +86,7 @@ require (
 	github.com/viam-labs/motion-tools v1.45.2-0.20260825171254-94549756064c
 	github.com/viam-modules/trajex/go v0.102.1
 	github.com/viamrobotics/evdev v0.1.3
-	github.com/viamrobotics/webrtc/v3 v3.99.16
+	github.com/viamrobotics/webrtc/v3 v3.99.17
 	github.com/xfmoulet/qoi v0.2.0
 	github.com/zhuyie/golzf v0.0.0-20161112031142-8387b0307ade
 	go-hep.org/x/hep v0.32.1
@@ -105,7 +105,7 @@ require (
 	go.uber.org/goleak v1.3.0
 	go.uber.org/multierr v1.11.0
 	go.uber.org/zap v1.28.0
-	go.viam.com/api v0.1.611-0.20261203230906-1f8bb5da547f
+	go.viam.com/api v0.1.616-0.20261207232744-3570915a8196
 	go.viam.com/test v1.2.4
 	go.viam.com/utils v0.17.0
 	goji.io v2.0.2+incompatible
@@ -135,7 +135,7 @@ require (
 	atomicgo.dev/keyboard v0.2.9 // indirect
 	atomicgo.dev/schedule v0.1.0 // indirect
 	buf.build/gen/go/bufbuild/protodescriptor/protocolbuffers/go v1.36.11-20261012172039-ff528c23443f.1 // indirect
-	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.11-20260825204119-511051f7f437.1 // indirect
+	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.11-20261204210525-474a40234d2e.1 // indirect
 	cel.dev/expr v0.25.3 // indirect
 	cloud.google.com/go v0.123.0 // indirect
 	cloud.google.com/go/auth v0.18.2 // indirect

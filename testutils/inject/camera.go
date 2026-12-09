@@ -4,9 +4,11 @@ import (
 	"context"
 
 	"github.com/pkg/errors"
+	commonpb "go.viam.com/api/common/v1"
 
 	"go.viam.com/rdk/components/camera"
 	"go.viam.com/rdk/components/camera/rtppassthrough"
+	rdkgrpc "go.viam.com/rdk/grpc"
 	"go.viam.com/rdk/pointcloud"
 	"go.viam.com/rdk/resource"
 	"go.viam.com/rdk/rimage/transform"
@@ -30,6 +32,7 @@ type Camera struct {
 	StatusFunc         func(ctx context.Context) (map[string]interface{}, error)
 	CloseFunc          func(ctx context.Context) error
 	GeometriesFunc     func(context.Context, map[string]interface{}) ([]spatialmath.Geometry, error)
+	Get3DModelsFunc    func(ctx context.Context, extra map[string]interface{}) (map[string]*commonpb.Mesh, error)
 }
 
 // NewCamera returns a new injected camera.
@@ -134,4 +137,16 @@ func (c *Camera) Unsubscribe(ctx context.Context, id rtppassthrough.Subscription
 		return c.RTPPassthroughSource.Unsubscribe(ctx, id)
 	}
 	return errors.New("Unsubscribe unimplemented")
+}
+
+// Get3DModels calls the injected Get3DModels or the real version, which answers Unimplemented when
+// the embedded camera has no models of its own.
+func (c *Camera) Get3DModels(ctx context.Context, extra map[string]interface{}) (map[string]*commonpb.Mesh, error) {
+	if c.Get3DModelsFunc != nil {
+		return c.Get3DModelsFunc(ctx, extra)
+	}
+	if modeled, ok := c.Camera.(resource.Modeled3D); ok {
+		return modeled.Get3DModels(ctx, extra)
+	}
+	return nil, rdkgrpc.UnimplementedError
 }
