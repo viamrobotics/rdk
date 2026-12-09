@@ -58,6 +58,7 @@ func Run(
 	ctx, cancel := context.WithCancel(ctx)
 	// Start the arm RPC stream.
 	as := newArmStream(ctx, a, diagnostics)
+	as.lastPositions = append([]float64(nil), seed...)
 	defer func() {
 		if err != nil {
 			// On error, cancel first so that the RPC gets interrupted.
@@ -175,7 +176,7 @@ func stopArm(ctx context.Context, a arm.Arm) error {
 }
 
 func (s *armStream) topUp(ctx context.Context, ts *trajexSession, targetRunway time.Duration) error {
-	deficit := targetRunway - s.currentEstimatedRunwayInArm()
+	deficit := targetRunway - max(s.currentEstimatedRunwayInArm(), 0)
 	if deficit <= 0 {
 		return nil
 	}
@@ -184,7 +185,7 @@ func (s *armStream) topUp(ctx context.Context, ts *trajexSession, targetRunway t
 		return fmt.Errorf("sample (lastJointPositions=%v): %w", ts.lastJointPositions, err)
 	}
 	if len(pvats) == 0 {
-		return nil
+		return s.hold(ctx, deficit, ts.opts.SendToArmInterval)
 	}
 	return s.send(ctx, pvats)
 }
