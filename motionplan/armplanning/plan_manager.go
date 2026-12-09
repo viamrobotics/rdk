@@ -376,9 +376,67 @@ func (pm *planManager) planSingleGoal(
 	return steps, nil
 }
 
+func generateWaypointsMinArguments(
+	ctx context.Context,
+	start, goal referenceframe.FrameSystemPoses,
+	linearConstraints []motionplan.LinearConstraint,
+) ([]referenceframe.FrameSystemPoses, bool, error) {
+	_, span := trace.StartSpan(ctx, "generateWaypoints")
+	defer span.End()
+	if len(linearConstraints) == 0 {
+		return []referenceframe.FrameSystemPoses{goal}, true, nil
+	}
+
+	tighestConstraint := 10.0
+	for _, lc := range linearConstraints {
+		tighestConstraint = min(tighestConstraint, lc.LineToleranceMm)
+		tighestConstraint = min(tighestConstraint, lc.OrientationToleranceDegs)
+	}
+	tighestConstraint = max(tighestConstraint, 0)
+
+	stepSize := defaultStepSizeMM / max(1, ((10-tighestConstraint)/2))
+	numSteps := 0
+	for frame, pif := range goal {
+		startPIF, ok := start[frame]
+		if !ok {
+			return nil, true, fmt.Errorf("frame system broken?? %v and %v aren't connected?", frame, pif.Parent())
+		}
+
+		steps := motionplan.CalculateStepCount(startPIF.Pose(), pif.Pose(), stepSize)
+		if steps > numSteps {
+			numSteps = steps
+		}
+	}
+
+	waypoints := []referenceframe.FrameSystemPoses{}
+	for i := 1; i <= numSteps; i++ {
+		by := float64(i) / float64(numSteps)
+		to := referenceframe.FrameSystemPoses{}
+
+		for frameName, pif := range goal {
+			if start[frameName].Parent() != pif.Parent() {
+				return nil, false, fmt.Errorf("frame mismatch %v %v", start[frameName].Parent(), pif.Parent())
+			}
+			toPose := spatialmath.Interpolate(start[frameName].Pose(), pif.Pose(), by)
+
+			// Dan: We copy the PoseCloud over to each intermediate (and final goal) waypoint. We do
+			// this thinking that if the PoseCloud describes a set of desirable orientations to make
+			// IK easier, we would like all of the intermediate waypoints to also be more easily
+			// solved for.
+			to[frameName] = referenceframe.NewPoseInFrameWithGoalCloud(pif.Parent(), toPose, pif.GoalCloud)
+		}
+
+		waypoints = append(waypoints, to)
+	}
+
+	return waypoints, tighestConstraint >= 10, nil
+}
+
 // generateWaypoints will return the list of atomic waypoints that correspond to a specific goal in a plan request.
 // bool is if cbirrt is allowed
-func (pm *planManager) generateWaypoints(ctx context.Context, start, goal referenceframe.FrameSystemPoses,
+func (pm *planManager) generateWaypoints(
+	ctx context.Context,
+	start, goal referenceframe.FrameSystemPoses,
 ) ([]referenceframe.FrameSystemPoses, bool, error) {
 	_, span := trace.StartSpan(ctx, "generateWaypoints")
 	defer span.End()
@@ -387,12 +445,10 @@ func (pm *planManager) generateWaypoints(ctx context.Context, start, goal refere
 	}
 
 	tighestConstraint := 10.0
-
 	for _, lc := range pm.request.Constraints.LinearConstraint {
 		tighestConstraint = min(tighestConstraint, lc.LineToleranceMm)
 		tighestConstraint = min(tighestConstraint, lc.OrientationToleranceDegs)
 	}
-
 	tighestConstraint = max(tighestConstraint, 0)
 
 	stepSize := defaultStepSizeMM / max(1, ((10-tighestConstraint)/2))

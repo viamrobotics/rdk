@@ -164,6 +164,8 @@ type PlanSegmentContext struct {
 	// a tracked fixture) is invisible to inputs alone.
 	staticGeomHash uint64
 
+	// Must not use `OptGoal.GoalState`. Use `PlanSegmentContext.goal`. Linear constraints set
+	// `goal` appropriately, but the GoalState is the original end goal from the request.
 	OptGoal *IndividualGoal
 }
 
