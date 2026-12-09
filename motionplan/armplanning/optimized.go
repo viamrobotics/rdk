@@ -96,11 +96,19 @@ func (edge *Edge) ToJointPositions() []referenceframe.FrameSystemInputs {
 		panic("fuuuh")
 	}
 
-	if edge.CheckPath == nil || *edge.CheckPath {
+	// If the path is valid (or not yet checked), we return a straight-line in jointspace path.
+	if edge.CheckPath == nil || *edge.CheckPath || edge.Nudge == nil {
 		return []referenceframe.FrameSystemInputs{edge.Node.ConfigLI.ToFrameSystemInputs()}
 	}
 
+	// If the SLJS (straight-line in joint-space) path is not valid, see if we've nudged.
 	if edge.Nudge != nil {
+		if len(*edge.Nudge) == 0 {
+			fmt.Println("Linear:", edge.Node.Layer.IdvGoal.Constraints.LinearConstraint != nil,
+				"Orientation:", edge.Node.Layer.IdvGoal.Constraints.OrientationConstraint != nil)
+			return []referenceframe.FrameSystemInputs{edge.Node.ConfigLI.ToFrameSystemInputs()}
+		}
+
 		psc, err := NewPlanSegmentContextOptimized(
 			context.Background(), edge.Graph.pc, edge.CameFrom.ConfigLI, edge.Node.Layer.IdvGoal.GoalState.Poses(), edge.Node.Layer.IdvGoal)
 		if err != nil {
@@ -124,7 +132,12 @@ func (edge *Edge) ToJointPositions() []referenceframe.FrameSystemInputs {
 		return edge.Smoothed
 	}
 
-	fmt.Println("Bad case:", edge.CameFrom.Layer.Id)
+	if edge.Node.Layer.IdvGoal.Constraints.LinearConstraint == nil &&
+		edge.Node.Layer.IdvGoal.Constraints.OrientationConstraint == nil {
+		fmt.Println("Bad case:", edge.CameFrom.Layer.Id)
+		panic(edge.CheckPathErr.Error())
+	}
+
 	return []referenceframe.FrameSystemInputs{edge.Node.ConfigLI.ToFrameSystemInputs()}
 }
 
@@ -485,9 +498,9 @@ func (graph *WeightedBipartiteGraph) PrintState() {
 	}
 }
 
-// HasSolution can return an unverified solution. But will not return a solution to be verified as
-// invalid.
-func (graph *WeightedBipartiteGraph) HasSolution() (motionplan.Trajectory, []*Edge) {
+// BestPotentialPathPossiblyUnverified can return an unverified solution. But will not return a
+// solution to be verified as invalid.
+func (graph *WeightedBipartiteGraph) BestPotentialPathPossiblyUnverified() (motionplan.Trajectory, []*Edge) {
 	var ret *GraphNode
 	for _, candidateEndState := range graph.LastLayer().Solutions {
 		// If this node is disconnected or the end configuration is invalid, move onto the next
@@ -979,7 +992,7 @@ func PlanMotionSBE(ctx context.Context, req *BatchRequest, logger logging.Logger
 	}
 	var edges []*Edge
 	var edgeWork UnitOfWork
-	for solution, edges = graph.HasSolution(); !edgesVerified(graph, edges); solution, edges = graph.HasSolution() {
+	for solution, edges = graph.BestPotentialPathPossiblyUnverified(); !edgesVerified(graph, edges); solution, edges = graph.BestPotentialPathPossiblyUnverified() {
 		nodeWork := evaluateFinal(graph, edges)
 		if nodeWork != nil {
 			nodeWork(ctx)
