@@ -86,11 +86,13 @@ func TestAssembleGoCompositeNoCollision(t *testing.T) {
 	cam := sectionFor("camera", "go.viam.com/rdk/components/camera", method(
 		"Image",
 		"(ctx context.Context, mimeType string, extra map[string]interface{}) ([]byte, camera.ImageMetadata, error)",
-		"return nil, camera.ImageMetadata{}, errUnimplemented"))
+		"return nil, camera.ImageMetadata{}, errUnimplemented",
+	))
 	sensor := sectionFor("sensor", "go.viam.com/rdk/components/sensor", method(
 		"Readings",
 		"(ctx context.Context, extra map[string]interface{}) (map[string]interface{}, error)",
-		"return nil, errUnimplemented"))
+		"return nil, errUnimplemented",
+	))
 
 	assembled, err := AssembleGoComposite([]Section{cam, sensor})
 	test.That(t, err, test.ShouldBeNil)
