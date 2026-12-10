@@ -15,6 +15,7 @@ import (
 	"go.viam.com/rdk/motionplan"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/resource"
+	"go.viam.com/rdk/services/motion"
 	"go.viam.com/rdk/testutils/inject"
 )
 
@@ -95,7 +96,7 @@ func TestExecuteMovesComponentsInLockstep(t *testing.T) {
 		{"body": zero, "arm": zero},
 		{"body": {0.2, 0}, "arm": {0, -0.1}},
 	}
-	test.That(t, ms.execute(context.Background(), traj, math.MaxFloat64), test.ShouldBeNil)
+	test.That(t, ms.execute(context.Background(), traj, math.MaxFloat64, nil), test.ShouldBeNil)
 
 	bodyMoves, armMoves := rec.moves("body", zero), rec.moves("arm", zero)
 	test.That(t, len(bodyMoves), test.ShouldEqual, 4)
@@ -131,8 +132,38 @@ func TestExecuteSendsASingleMovingComponentItsWholeMove(t *testing.T) {
 		{"body": zero, "arm": zero},
 		{"body": zero, "arm": {0.5, 0.5}},
 	}
-	test.That(t, ms.execute(context.Background(), traj, math.MaxFloat64), test.ShouldBeNil)
+	test.That(t, ms.execute(context.Background(), traj, math.MaxFloat64, nil), test.ShouldBeNil)
 
 	test.That(t, rec.moves("arm", zero), test.ShouldResemble, [][]referenceframe.Input{{0.5, 0.5}})
 	test.That(t, rec.moves("body", zero), test.ShouldBeEmpty)
+}
+
+func TestExecuteFailsIfItCannotKeepToMoveOptions(t *testing.T) {
+	zero := []referenceframe.Input{0, 0}
+	opts := &arm.MoveOptions{MaxVelRads: 1, MaxAccRads: 2}
+	ms, rec := newLockstepService(t, map[string][]referenceframe.Input{"body": zero, "arm": zero})
+
+	// These fake arms can't stream.
+	for _, end := range []map[string][]referenceframe.Input{
+		{"body": {0.2, 0}, "arm": {0.2, 0}},
+		{"body": {0.2, 0}, "arm": zero},
+	} {
+		err := ms.execute(context.Background(), motionplan.Trajectory{{"body": zero, "arm": zero}, end}, math.MaxFloat64, opts)
+		test.That(t, err, test.ShouldNotBeNil)
+		test.That(t, err.Error(), test.ShouldContainSubstring, "move_options")
+		test.That(t, rec.calls, test.ShouldBeEmpty)
+	}
+}
+
+func TestMoveRejectsBadMoveOptions(t *testing.T) {
+	ms := &builtIn{logger: logging.NewTestLogger(t)}
+	bad := map[string]interface{}{"max_speed": 30}
+	_, err := ms.Move(context.Background(), motion.MoveReq{Extra: map[string]interface{}{motion.MoveOptionsKey: bad}})
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldContainSubstring, "move_options")
+	_, err = ms.DoCommand(context.Background(), map[string]interface{}{
+		DoExecute: motionplan.Trajectory{}, motion.MoveOptionsKey: bad,
+	})
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldContainSubstring, "move_options")
 }

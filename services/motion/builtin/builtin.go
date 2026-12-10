@@ -340,11 +340,15 @@ func (ms *builtIn) Move(ctx context.Context, req motion.MoveReq) (bool, error) {
 	defer ms.mu.RUnlock()
 	operation.CancelOtherWithLabel(ctx, builtinOpLabel)
 
+	opts, err := motion.MoveOptionsFromMap(req.Extra)
+	if err != nil {
+		return false, err
+	}
 	plan, _, err := ms.plan(ctx, req, ms.logger)
 	if err != nil {
 		return false, err
 	}
-	err = ms.execute(ctx, plan.Trajectory(), math.MaxFloat64)
+	err = ms.execute(ctx, plan.Trajectory(), math.MaxFloat64, opts)
 	return err == nil, err
 }
 
@@ -403,6 +407,7 @@ func (ms *builtIn) PlanHistory(
 //   - DoExecute takes a Trajectory and executes it
 //     required key: DoExecute
 //     input value: a motionplan.Trajectory
+//     optional key: motion.MoveOptionsKey, the same speed limits a Move takes in its extra
 //     output value: a bool
 //
 // Streaming:
@@ -453,6 +458,10 @@ func (ms *builtIn) DoCommand(ctx context.Context, cmd map[string]interface{}) (m
 		if err := mapstructure.Decode(req, &trajectory); err != nil {
 			return nil, err
 		}
+		opts, err := motion.MoveOptionsFromMap(cmd)
+		if err != nil {
+			return nil, err
+		}
 		// if included and set to true
 		epsilon := math.MaxFloat64
 		if val, ok := cmd[DoExecuteCheckStart]; ok {
@@ -466,7 +475,7 @@ func (ms *builtIn) DoCommand(ctx context.Context, cmd map[string]interface{}) (m
 
 			resp[DoExecuteCheckStart] = "resource at starting location"
 		}
-		if err := ms.execute(ctx, trajectory, epsilon); err != nil {
+		if err := ms.execute(ctx, trajectory, epsilon, opts); err != nil {
 			return nil, err
 		}
 		resp[DoExecute] = true
@@ -733,7 +742,11 @@ func (ms *builtIn) planTeleopMulti(
 	return plan, err
 }
 
-func (ms *builtIn) execute(ctx context.Context, trajectory motionplan.Trajectory, epsilon float64) error {
+// execute moves the components along trajectory. If opts isn't nil, it fails without moving anything
+// when it can't keep to them.
+func (ms *builtIn) execute(
+	ctx context.Context, trajectory motionplan.Trajectory, epsilon float64, opts *arm.MoveOptions,
+) error {
 	// Batch GoToInputs calls if possible; components may want to blend between inputs
 	combinedSteps := []map[string][][]referenceframe.Input{}
 	currStep := map[string][][]referenceframe.Input{}
@@ -808,7 +821,7 @@ func (ms *builtIn) execute(ctx context.Context, trajectory motionplan.Trajectory
 	}
 	combinedSteps = append(combinedSteps, currStep)
 
-	if streamed, err := ms.executeStreamed(ctx, trajectory); streamed || err != nil {
+	if streamed, err := ms.executeStreamed(ctx, trajectory, opts); streamed || err != nil {
 		return err
 	}
 
