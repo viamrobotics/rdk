@@ -234,8 +234,12 @@ func facadeTypeName(section Section) string {
 	return "inline" + toPascal(section.ResourceSubtype) + "Facade"
 }
 
-// mergeGoImports unions the sections' import lines plus the always-needed shell
-// imports, de-duplicated and sorted.
+// mergeGoImports unions the sections' import lines plus the always-needed shell imports, sorted.
+// It de-duplicates by package path, so a path imported both plain and aliased (e.g. camera for its
+// own API and for another API's NamedImage signatures) lands once; and it drops an import whose
+// package name is already taken by a different path, since two imports cannot share a name. The
+// shell imports are authoritative, so a section's "errors" from github.com/pkg/errors yields to the
+// standard library's. A dropped import is one the stub methods do not reference.
 func mergeGoImports(sections []Section) string {
 	base := []string{
 		"\t\"context\"",
@@ -244,25 +248,46 @@ func mergeGoImports(sections []Section) string {
 		"\t\"go.viam.com/rdk/logging\"",
 		"\t\"go.viam.com/rdk/resource\"",
 	}
-	seen := map[string]bool{}
+	seenPath := map[string]bool{}
+	seenName := map[string]bool{}
 	for _, line := range base {
-		if trimmed := strings.TrimSpace(line); trimmed != "" {
-			seen[trimmed] = true
+		if name, path := parseImport(line); path != "" {
+			seenPath[path] = true
+			seenName[name] = true
 		}
 	}
 	var extra []string
 	for _, section := range sections {
 		for _, line := range strings.Split(section.Imports, "\n") {
-			trimmed := strings.TrimSpace(line)
-			if trimmed == "" || seen[trimmed] {
+			name, path := parseImport(line)
+			if path == "" || seenPath[path] || seenName[name] {
 				continue
 			}
-			seen[trimmed] = true
-			extra = append(extra, "\t"+trimmed)
+			seenPath[path] = true
+			seenName[name] = true
+			extra = append(extra, "\t"+strings.TrimSpace(line))
 		}
 	}
 	sort.Strings(extra)
 	return strings.Join(append(base, extra...), "\n")
+}
+
+// parseImport reads one import line into its local package name and path. The name is the explicit
+// alias, or the path's last segment when there is none. A line with no quoted path yields "", "".
+func parseImport(line string) (name, path string) {
+	q := strings.IndexByte(line, '"')
+	if q < 0 {
+		return "", ""
+	}
+	path = strings.Trim(line[q:], `"`)
+	if alias := strings.TrimSpace(line[:q]); alias != "" {
+		return alias, path
+	}
+	segment := path
+	if i := strings.LastIndexByte(segment, '/'); i >= 0 {
+		segment = segment[i+1:]
+	}
+	return segment, path
 }
 
 func isMethodStart(line string) bool {

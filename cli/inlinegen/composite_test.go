@@ -151,3 +151,43 @@ func TestAssembleGoCompositeImportsAndComments(t *testing.T) {
 	test.That(t, strings.Contains(src,
 		"// Position reports the motor position.\nfunc (s *inlineMotorFacade) Position("), test.ShouldBeTrue)
 }
+
+// TestAssembleGoCompositeImportCollisions covers a path imported both plain and aliased, and two
+// paths that resolve to the same package name. Both must leave one import each so the file compiles.
+func TestAssembleGoCompositeImportCollisions(t *testing.T) {
+	// vision imports camera plain (for its NamedImage signatures) and pkg/errors (package "errors").
+	vision := Section{
+		API: "rdk:service:vision", ResourceType: "service", ResourceSubtype: "vision",
+		Imports: "\t\"github.com/pkg/errors\"\n\t\"go.viam.com/rdk/components/camera\"\n" +
+			"\tvision \"go.viam.com/rdk/services/vision\"",
+		MainModels: "resource.APIModel{ vision.API, ${inline_module_name_lower}.${inline_model_name_pascal}}",
+		Methods: method("Detections",
+			"(ctx context.Context, img *camera.NamedImage, extra map[string]interface{}) error", "return errUnimplemented"),
+	}
+	// camera imports the same path aliased for its own API registration.
+	cam := Section{
+		API: "rdk:component:camera", ResourceType: "component", ResourceSubtype: "camera",
+		Imports:    "\tcamera \"go.viam.com/rdk/components/camera\"",
+		MainModels: "resource.APIModel{ camera.API, ${inline_module_name_lower}.${inline_model_name_pascal}}",
+		Methods: method("Images",
+			"(ctx context.Context, extra map[string]interface{}) ([]camera.NamedImage, error)", "return nil, errUnimplemented"),
+	}
+
+	assembled, err := AssembleGoComposite([]Section{vision, cam})
+	test.That(t, err, test.ShouldBeNil)
+	src := substituteNames(assembled)
+
+	f, parseErr := parser.ParseFile(gotoken.NewFileSet(), "module.go", src, parser.AllErrors)
+	test.That(t, parseErr, test.ShouldBeNil)
+
+	imports := map[string]int{}
+	for _, imp := range f.Imports {
+		imports[imp.Path.Value]++
+	}
+	for path, count := range imports {
+		test.That(t, []any{path, count}, test.ShouldResemble, []any{path, 1})
+	}
+	test.That(t, imports[`"github.com/pkg/errors"`], test.ShouldEqual, 0)
+	test.That(t, imports[`"go.viam.com/rdk/components/camera"`], test.ShouldEqual, 1)
+	test.That(t, imports[`"errors"`], test.ShouldEqual, 1)
+}
