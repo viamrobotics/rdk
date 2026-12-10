@@ -600,8 +600,9 @@ func (g *Graph) NodeBySimpleNameAndAPI(name string, api API) (*GraphNode, error)
 }
 
 // RemoteBySimpleNameAndAPI resolves a simple name and API exactly as [Graph.NodeBySimpleNameAndAPI]
-// does and returns the remote the resolved node belongs to, e.g. "remote1" or, for a resource of a
-// nested remote, "remote1:remote2". It returns "" for a local node.
+// does and returns the configured remote the resolved node belongs to, or "" for a local node. A
+// resource of a nested remote belongs to the remote it was reached through, since remote resources
+// are recorded under the directly connected remote only.
 func (g *Graph) RemoteBySimpleNameAndAPI(name string, api API) (string, error) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()

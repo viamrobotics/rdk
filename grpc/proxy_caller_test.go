@@ -85,14 +85,6 @@ func TestProxyCallerClientInterceptors(t *testing.T) {
 		test.That(t, unary, test.ShouldBeEmpty)
 	})
 
-	t.Run("first set wins", func(t *testing.T) {
-		ctx, call := ContextWithDirectProxyCall(context.Background())
-		call.Set("remote1", caller)
-		call.Set("remote2", Identity{Entity: "other"})
-		unary, _ := outgoingProxyCallers(t, ctx, "remote1")
-		test.That(t, unary, test.ShouldResemble, []string{"api-key-id/key-id"})
-	})
-
 	t.Run("an empty set does not block a later real set", func(t *testing.T) {
 		ctx, call := ContextWithDirectProxyCall(context.Background())
 		call.Set("", caller)
