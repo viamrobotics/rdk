@@ -5,6 +5,7 @@ package streaming
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	trajex "github.com/viam-modules/trajex/go"
 	"github.com/viam-modules/trajex/go/totg"
@@ -14,20 +15,22 @@ import (
 )
 
 // TimePath turns waypoints (all of the same length, in radians) into a smooth trajectory that starts
-// and ends at rest, at the default arm-streaming velocity and acceleration limits. The waypoints can
-// be several arms' joints side by side, in which case the arms share one timeline.
-func TimePath(ctx context.Context, waypoints [][]referenceframe.Input) ([]arm.TrajectoryPoint, error) {
+// and ends at rest, within each joint's velocity (rad/s) and acceleration (rad/s²) limit. The waypoints
+// can be several arms' joints side by side, in which case the arms share one timeline and the joint
+// with the least room sets the pace for all of them.
+func TimePath(
+	ctx context.Context, waypoints [][]referenceframe.Input, vel, acc []float64,
+) ([]arm.TrajectoryPoint, error) {
 	if len(waypoints) == 0 {
 		return nil, errors.New("no waypoints")
 	}
 	dof := len(waypoints[0])
-	var flat, vel, acc []float64
+	if len(vel) != dof || len(acc) != dof {
+		return nil, fmt.Errorf("%d joints but %d velocity and %d acceleration limits", dof, len(vel), len(acc))
+	}
+	var flat []float64
 	for _, wp := range waypoints {
 		flat = append(flat, wp...)
-	}
-	for range dof {
-		vel = append(vel, defaultVelLimitRadPerSec)
-		acc = append(acc, defaultAccelLimitRadPerSec2)
 	}
 
 	in, err := trajex.NewTensorMap()

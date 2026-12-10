@@ -168,3 +168,13 @@ func NewStreamOptions(opts motion.TempStreamOptions) StreamOptions {
 	}
 	return o
 }
+
+// DefaultJointLimits returns dof copies of the default arm-streaming velocity (rad/s) and
+// acceleration (rad/s²) limits, for an arm whose kinematics don't give its own.
+func DefaultJointLimits(dof int) (vel, acc []float64) {
+	vel, acc = make([]float64, dof), make([]float64, dof)
+	for i := range dof {
+		vel[i], acc[i] = defaultVelLimitRadPerSec, defaultAccelLimitRadPerSec2
+	}
+	return vel, acc
+}

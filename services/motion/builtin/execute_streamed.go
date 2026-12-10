@@ -40,7 +40,12 @@ func (ms *builtIn) executeStreamed(ctx context.Context, trajectory motionplan.Tr
 	if len(arms) < 2 || !ms.allStream(ctx, arms) {
 		return false, ctx.Err()
 	}
-	points, err := streaming.TimePath(ctx, waypoints)
+	var vel, acc []float64
+	for _, a := range arms {
+		v, ac := jointLimits(ctx, a.arm, len(trajectory[0][a.name]))
+		vel, acc = append(vel, v...), append(acc, ac...)
+	}
+	points, err := streaming.TimePath(ctx, waypoints, vel, acc)
 	if err != nil {
 		ms.logger.CWarnf(ctx, "can't stream this move, moving in steps instead: %v", err)
 		return false, ctx.Err()
@@ -127,6 +132,20 @@ func allRevolute(ctx context.Context, a arm.Arm, dof int) bool {
 	revolute := referenceframe.RevoluteDoF(model)
 	return len(revolute) == dof && !slices.Contains(revolute, false)
 }
+
+// jointLimits returns the velocity and acceleration limits a's kinematics give each of its dof joints,
+// or the streaming defaults if they don't give both for every joint.
+func jointLimits(ctx context.Context, a arm.Arm, dof int) (vel, acc []float64) {
+	if model, err := a.Kinematics(ctx); err == nil && model != nil {
+		v, ac, ok := referenceframe.TrajectoryLimits(model.DoF())
+		if ok && len(v) == dof && !slices.ContainsFunc(v, nonPositive) && !slices.ContainsFunc(ac, nonPositive) {
+			return v, ac
+		}
+	}
+	return streaming.DefaultJointLimits(dof)
+}
+
+func nonPositive(x float64) bool { return !(x > 0) }
 
 // allStream reports whether every arm supports streaming. The only way to find out is to try, so it
 // opens a stream to each and ends it without sending any points. Finding out before anything moves
