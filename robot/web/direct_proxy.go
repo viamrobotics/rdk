@@ -90,6 +90,9 @@ func (ss *directProxyServerStream) Context() context.Context {
 	return ss.ctx
 }
 
+// RecvMsg sets the mark from the first message only, since that is where a stream names its
+// resource. Until then the stream is unmarked, so nothing it sends to a remote is labeled; handlers
+// read the first message before calling the resource, so the forwarded call carries the label.
 func (ss *directProxyServerStream) RecvMsg(m interface{}) error {
 	if err := ss.ServerStream.RecvMsg(m); err != nil {
 		return err
