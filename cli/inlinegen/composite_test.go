@@ -109,3 +109,45 @@ func TestAssembleGoCompositeNeedsTwoAPIs(t *testing.T) {
 	_, err := AssembleGoComposite([]Section{sectionFor("motor", "go.viam.com/rdk/components/motor", "")})
 	test.That(t, err, test.ShouldNotBeNil)
 }
+
+// TestAssembleGoCompositeImportsAndComments covers the import union and doc-comment placement:
+// a section import that matches a shell base import must not duplicate it, module is only needed by
+// the separate main file, and a colliding method's doc comment follows it into its facade.
+func TestAssembleGoCompositeImportsAndComments(t *testing.T) {
+	motor := Section{
+		API: "rdk:component:motor", ResourceType: "component", ResourceSubtype: "motor",
+		Imports: "\t\"context\"\n\t\"errors\"\n\t\"go.viam.com/rdk/logging\"\n\t\"go.viam.com/rdk/resource\"\n" +
+			"\tmotor \"go.viam.com/rdk/components/motor\"",
+		MainModels: "resource.APIModel{ motor.API, ${inline_module_name_lower}.${inline_model_name_pascal}}",
+		Methods: joinMethods(
+			method("DoCommand", doCommandSig, "return nil, errUnimplemented"),
+			"// Position reports the motor position.\n"+
+				method("Position", "(ctx context.Context, extra map[string]interface{}) (float64, error)", "return 0, errUnimplemented"),
+		),
+	}
+	gantry := sectionFor("gantry", "go.viam.com/rdk/components/gantry", joinMethods(
+		method("DoCommand", doCommandSig, "return nil, errUnimplemented"),
+		method("Position", "(ctx context.Context, extra map[string]interface{}) ([]float64, error)", "return nil, errUnimplemented"),
+	))
+
+	assembled, err := AssembleGoComposite([]Section{motor, gantry})
+	test.That(t, err, test.ShouldBeNil)
+	src := substituteNames(assembled)
+
+	f, parseErr := parser.ParseFile(gotoken.NewFileSet(), "module.go", src, parser.ParseComments)
+	test.That(t, parseErr, test.ShouldBeNil)
+
+	imports := map[string]int{}
+	for _, imp := range f.Imports {
+		imports[imp.Path.Value]++
+	}
+	for path, count := range imports {
+		test.That(t, []any{path, count}, test.ShouldResemble, []any{path, 1})
+	}
+	test.That(t, imports[`"go.viam.com/rdk/module"`], test.ShouldEqual, 0)
+
+	// Position collides (float64 vs []float64) -> facade; its doc comment rides with the facade
+	// method rather than stranding on the previous core method.
+	test.That(t, strings.Contains(src,
+		"// Position reports the motor position.\nfunc (s *inlineMotorFacade) Position("), test.ShouldBeTrue)
+}

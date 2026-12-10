@@ -169,10 +169,7 @@ func AssembleGoComposite(sections []Section) (string, error) {
 // methodSignature returns a method block's signature with the receiver removed,
 // so the same method on two APIs compares equal only when it is truly shareable.
 func methodSignature(block string) string {
-	first := block
-	if nl := strings.IndexByte(block, '\n'); nl >= 0 {
-		first = block[:nl]
-	}
+	first := funcLine(block)
 	closeIdx := strings.IndexByte(first, ')')
 	if closeIdx < 0 {
 		return strings.TrimSpace(first)
@@ -245,10 +242,14 @@ func mergeGoImports(sections []Section) string {
 		"\t\"errors\"",
 		"",
 		"\t\"go.viam.com/rdk/logging\"",
-		"\t\"go.viam.com/rdk/module\"",
 		"\t\"go.viam.com/rdk/resource\"",
 	}
 	seen := map[string]bool{}
+	for _, line := range base {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			seen[trimmed] = true
+		}
+	}
 	var extra []string
 	for _, section := range sections {
 		for _, line := range strings.Split(section.Imports, "\n") {
@@ -280,7 +281,10 @@ func methodBlocks(source string) []string {
 	}
 	for _, line := range strings.Split(source, "\n") {
 		if isMethodStart(line) && len(cur) > 0 {
+			lead := trailingDocLines(cur)
+			cur = cur[:len(cur)-len(lead)]
 			flush()
+			cur = append(cur, lead...)
 		}
 		cur = append(cur, line)
 	}
@@ -288,13 +292,49 @@ func methodBlocks(source string) []string {
 	return blocks
 }
 
+// trailingDocLines is the suffix of lines that forms a doc comment directly before a following
+// method: the comment lines and any blanks around them. It documents the next method, not the
+// one just ended, so methodBlocks carries it onto the next block. Nil when the suffix has no comment.
+func trailingDocLines(lines []string) []string {
+	i := len(lines)
+	hasComment := false
+	for i > 0 {
+		trimmed := strings.TrimSpace(lines[i-1])
+		if trimmed == "" {
+			i--
+			continue
+		}
+		if strings.HasPrefix(trimmed, "//") {
+			hasComment = true
+			i--
+			continue
+		}
+		break
+	}
+	if !hasComment {
+		return nil
+	}
+	return lines[i:]
+}
+
 // methodName returns the name of the method a block declares, or "".
+// funcLine is the method-declaring line of a block, skipping any leading doc comment.
+func funcLine(block string) string {
+	for _, line := range strings.Split(block, "\n") {
+		if isMethodStart(line) {
+			return line
+		}
+	}
+	return ""
+}
+
 func methodName(block string) string {
-	closeIdx := strings.IndexByte(block, ')')
+	line := funcLine(block)
+	closeIdx := strings.IndexByte(line, ')')
 	if closeIdx < 0 {
 		return ""
 	}
-	rest := strings.TrimSpace(block[closeIdx+1:])
+	rest := strings.TrimSpace(line[closeIdx+1:])
 	open := strings.IndexByte(rest, '(')
 	if open < 0 {
 		return ""
