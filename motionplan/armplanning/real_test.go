@@ -885,6 +885,9 @@ func TestOptimizedSequencePlanning(t *testing.T) {
 				collisionBufferMM = val
 			}
 
+			logger.SetLevel(logging.ERROR)
+			PrepSmartSeed(request.FrameSystem, logger)
+			logger.SetLevel(logging.INFO)
 			batchReq.Goals = append(batchReq.Goals, IndividualGoal{
 				Filename:              file,
 				FrameSystem:           request.FrameSystem,
@@ -898,8 +901,10 @@ func TestOptimizedSequencePlanning(t *testing.T) {
 
 	//plan, _, err := PlanMotionOptimized(ctx, &batchReq, logger)
 	// plan, _, err := PlanMotionGraph(ctx, &batchReq, logger)
+	startTime := time.Now()
 	plan, _, err := PlanMotionSBE(ctx, &batchReq, logger)
 	test.That(t, err, test.ShouldBeNil)
+	fmt.Println("Planning time:", time.Since(startTime))
 
 	_, _ = firstRequest, plan
 	if err = visualize(firstRequest, plan, log.Default(), false); err != nil {

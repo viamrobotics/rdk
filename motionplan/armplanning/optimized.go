@@ -9,12 +9,20 @@ import (
 	"math"
 	"math/rand"
 	"slices"
+	"time"
 
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/motionplan"
 	"go.viam.com/rdk/motionplan/ik"
 	"go.viam.com/rdk/referenceframe"
 )
+
+var ikTiming time.Duration
+var evalFinalTiming time.Duration
+var evalEdgesTiming time.Duration
+var evalNudgeTiming time.Duration
+var verifyingTiming time.Duration
+var bestPathTiming time.Duration
 
 type UnitOfWork func(context.Context)
 
@@ -195,6 +203,9 @@ func (gn *GraphNode) Path(lis *referenceframe.LinearInputsSchema) (motionplan.Tr
 		return append(pathPrefix, lis.MustFloatsToInputs(gn.Config).ToFrameSystemInputs()), edgePrefix
 	}
 
+	if gn.BackEdge == nil || gn.BestCameFrom == nil {
+		fmt.Println("Nil backedge. LayerID:", gn.Layer.Id, "BestCameFrom:", gn.BestCameFrom)
+	}
 	backEdge := gn.BackEdge[gn.BestCameFrom.Hash]
 	if backEdge.CheckPath != nil && *backEdge.CheckPath == false && backEdge.Nudge != nil && len(*backEdge.Nudge) == 0 {
 		panic("best came from has invalid backedge")
@@ -249,6 +260,9 @@ type Layer struct {
 		UniqueFamilies int
 		// pointer to prior layer
 		// seed cache?
+		SeedCacheSearches   int
+		BestCostSearches    int
+		RandomStartSearches int
 	}
 
 	// We keep a double-linked list such that we can just pass around `Layer` objects rather than
@@ -428,6 +442,8 @@ func myMax[T myNumeric](left, right T) T {
 }
 
 func (graph *WeightedBipartiteGraph) PrintState() {
+	return
+
 	type bound struct {
 		left, right int
 	}
@@ -467,7 +483,7 @@ func (graph *WeightedBipartiteGraph) PrintState() {
 				bestCost = candidateEndConfig.BestCost
 			}
 		}
-		fmt.Println("Cost:", bestCost)
+		// fmt.Println("Cost:", bestCost)
 
 		minSols, maxSols, minIks, maxIks, totIks := -1, -1, -1, -1, 0.0
 		for _, layer := range graph.Layers[1:] {
@@ -478,8 +494,8 @@ func (graph *WeightedBipartiteGraph) PrintState() {
 			totIks += float64(layer.IK.Solves)
 		}
 
-		fmt.Printf("SinceScoreImproved: %v MinSols: %v MaxSols: %v MinIks: %v MaxIks: %v TotIks: %v AvgIks: %v\n",
-			graph.IK.SinceScoreImproved, minSols, maxSols, minIks, maxIks, totIks, totIks/float64(len(graph.Layers)-1))
+		// fmt.Printf("SinceScoreImproved: %v MinSols: %v MaxSols: %v MinIks: %v MaxIks: %v TotIks: %v AvgIks: %v\n",
+		//  	graph.IK.SinceScoreImproved, minSols, maxSols, minIks, maxIks, totIks, totIks/float64(len(graph.Layers)-1))
 	} else {
 		// Still looking for a path.
 		for idx, run := range layersWithCosts {
@@ -502,6 +518,11 @@ func (graph *WeightedBipartiteGraph) PrintState() {
 // BestPotentialPathPossiblyUnverified can return an unverified solution. But will not return a
 // solution to be verified as invalid.
 func (graph *WeightedBipartiteGraph) BestPotentialPathPossiblyUnverified() (motionplan.Trajectory, []*Edge) {
+	start := time.Now()
+	defer func() {
+		bestPathTiming += time.Since(start)
+	}()
+
 	var ret *GraphNode
 	for _, candidateEndState := range graph.LastLayer().Solutions {
 		// If this node is disconnected or the end configuration is invalid, move onto the next
@@ -606,7 +627,7 @@ func evaluateIkOptions(graph *WeightedBipartiteGraph) UnitOfWork {
 	var candidates []candidate
 	// The 0-index first layer is a fixed start state. There's no IK to perform.
 	for _, layer := range graph.Layers[1:] {
-		if layer.IK.UniqueFamilies >= 2 || layer.IK.Solves >= 10 {
+		if layer.IK.UniqueFamilies >= 2 || layer.IK.Solves >= 5 {
 			continue
 		}
 
@@ -618,17 +639,23 @@ func evaluateIkOptions(graph *WeightedBipartiteGraph) UnitOfWork {
 
 	// least solutions -> most solutions
 	slices.SortFunc(candidates, func(left, right candidate) int {
-		return cmp.Compare(left.SolutionCnt, right.SolutionCnt)
+		if cmp := cmp.Compare(left.SolutionCnt, right.SolutionCnt); cmp != 0 {
+			return cmp
+		}
+
+		return cmp.Compare(left.Layer.Id, right.Layer.Id)
 	})
 	layer := candidates[0].Layer
 
 	return func(ctx context.Context) {
 		graph.IK.TotalSolves++
 		var ikSeed []float64
-		switch layer.IK.Solves % 3 {
-		case 0:
+		if layer.IK.BestCostSearches < 2 || graph.IK.TotalSolves%5 == 0 {
 			_, ikSeed = layer.prev.BestCost()
-		case 1:
+		}
+		if ikSeed != nil {
+			layer.IK.BestCostSearches++
+		} else {
 			layer.logger.SetLevel(logging.ERROR)
 			ssc, err := smartSeed(layer.IdvGoal.FrameSystem, layer.logger)
 			if err == nil {
@@ -645,15 +672,16 @@ func evaluateIkOptions(graph *WeightedBipartiteGraph) UnitOfWork {
 				if len(altSeeds) > 0 {
 					ikSeed = altSeeds[graph.IK.rng.Intn(len(altSeeds))].
 						GetLinearizedInputs()
+					layer.IK.SeedCacheSearches++
 				}
 			}
-		case 2:
-
+			// layer.logger.SetLevel(logging.INFO)
 		}
 
 		if ikSeed == nil {
 			ikSeed = generateRandomPositionsPackedLimits(
 				graph.IK.rng, graph.pc.lis.GetLimits())
+			layer.IK.RandomStartSearches++
 		}
 
 		currBestScore, _ := graph.LastLayer().BestCost()
@@ -769,19 +797,14 @@ func (graph *WeightedBipartiteGraph) UpdateCostsForward(dirtyLayer *Layer, newSo
 var verifiedCounter int = 0
 
 func edgesVerified(graph *WeightedBipartiteGraph, edges []*Edge) bool {
+	start := time.Now()
+	defer func() {
+		verifyingTiming += time.Since(start)
+	}()
 	verifiedCounter++
-	debug := false
-	if verifiedCounter == 200 {
-		debug = true
-		fmt.Println("Edges:", len(edges))
-	}
 
 	ret := true
 	for _, edge := range edges {
-		if debug {
-			fmt.Println("Edge:", edge)
-		}
-
 		// `CheckPath: != nil` implies `*CheckFinal` is true.
 		if edge.CheckPath == nil {
 			ret = false
@@ -805,8 +828,12 @@ func edgesVerified(graph *WeightedBipartiteGraph, edges []*Edge) bool {
 		}
 	}
 
-	if debug {
-		return true
+	if verifiedCounter == 1000 && ret == false {
+		panic("bad looping")
+	}
+
+	if ret == true {
+		fmt.Println("Verified counter at success:", verifiedCounter)
 	}
 
 	return ret
@@ -859,8 +886,8 @@ func evaluateEdges(graph *WeightedBipartiteGraph, edges []*Edge) UnitOfWork {
 				} else {
 					edge.CheckPath = &falseVar
 					edge.CheckPathErr = err
-					edge.Node.BestCost = -1.0
-					edge.Node.BestCameFrom = nil
+					// edge.Node.BestCost = -1.0
+					// edge.Node.BestCameFrom = nil
 					// graph.UpdateCosts(edge.Node.Layer, edge.Node)
 				}
 			}
@@ -896,6 +923,8 @@ func evaluateNudges(graph *WeightedBipartiteGraph, edges []*Edge) UnitOfWork {
 				fmt.Println("Nudging got answer?", nudged != nil, "Length?", len(nudged))
 				if nudged == nil {
 					edge.Nudge = &emptyArr
+					edge.Node.BestCost = -1
+					edge.Node.BestCameFrom = nil
 					return
 				}
 
@@ -1024,7 +1053,9 @@ func PlanMotionSBE(ctx context.Context, req *BatchRequest, logger logging.Logger
 
 	ikWork := evaluateIkOptions(graph)
 	for ; ikWork != nil; ikWork = evaluateIkOptions(graph) {
+		start := time.Now()
 		ikWork(ctx)
+		ikTiming += time.Since(start)
 		graph.PrintState()
 	}
 	var edges []*Edge
@@ -1032,45 +1063,60 @@ func PlanMotionSBE(ctx context.Context, req *BatchRequest, logger logging.Logger
 	for solution, edges = graph.BestPotentialPathPossiblyUnverified(); !edgesVerified(graph, edges); solution, edges = graph.BestPotentialPathPossiblyUnverified() {
 		nodeWork := evaluateFinal(graph, edges)
 		if nodeWork != nil {
+			start := time.Now()
 			nodeWork(ctx)
+			evalFinalTiming += time.Since(start)
 			continue
 		}
 
 		edgeWork = evaluateEdges(graph, edges)
 		if edgeWork != nil {
+			start := time.Now()
 			edgeWork(ctx)
+			evalEdgesTiming += time.Since(start)
 			continue
 		}
 
 		nudgeWork := evaluateNudges(graph, edges)
 		if nudgeWork != nil {
+			start := time.Now()
 			nudgeWork(ctx)
+			evalNudgeTiming += time.Since(start)
 			continue
 		}
 	}
 
-	for idx, piece := range solution {
-		fmt.Printf("Idx: %v Traj: %v\n", idx, piece)
-	}
-
-	for idx, piece := range graph.PathString() {
-		fmt.Printf("Idx: %v Traj: %v\n", idx, piece)
-	}
-
-	fmt.Println("Num edges:", len(edges))
-	for idx, edge := range edges {
-		fmt.Println("Idx:", idx)
-		fmt.Println("  Final:", *edge.Node.CheckFinal)
-		fmt.Println("  Path:", *edge.CheckPath)
-		if *edge.CheckPath == false {
-			fmt.Println("    Err:", edge.CheckPathErr)
-			fmt.Println("    Nudged:", len(*edge.Nudge))
-			fmt.Println("    Smoothed:", len(edge.Smoothed))
+	if false {
+		for idx, piece := range solution {
+			fmt.Printf("Idx: %v Traj: %v\n", idx, piece)
 		}
+
+		for idx, piece := range graph.PathString() {
+			fmt.Printf("Idx: %v Traj: %v\n", idx, piece)
+		}
+
+		fmt.Println("Num edges:", len(edges))
+		for idx, edge := range edges {
+			fmt.Println("Idx:", idx)
+			fmt.Println("  Final:", *edge.Node.CheckFinal)
+			if edge.CheckPath == nil {
+				fmt.Println("Edge:", edge.String())
+			}
+			fmt.Println("  Path:", *edge.CheckPath)
+			if *edge.CheckPath == false {
+				fmt.Println("    Err:", edge.CheckPathErr)
+				fmt.Println("    Nudged:", len(*edge.Nudge))
+				fmt.Println("    Smoothed:", len(edge.Smoothed))
+			}
+		}
+
+		fmt.Println("Moves:", len(solution), "Evaluations:", graph.IK.TotalSolves, "Since Improved:", graph.IK.SinceScoreImproved)
+		fmt.Println("Best Cost Discovered on IK Solve:", graph.IK.TotalSolves-graph.IK.SinceScoreImproved)
 	}
 
-	fmt.Println("Moves:", len(solution), "Evaluations:", graph.IK.TotalSolves, "Since Improved:", graph.IK.SinceScoreImproved)
-	fmt.Println("Best Cost Discovered on IK Solve:", graph.IK.TotalSolves-graph.IK.SinceScoreImproved)
+	fmt.Printf("Timing.\n\tIK: %v\n\tFinal: %v\n\tEdges: %v\n\tNudge: %v\n\tVerifying: %v\n\tBestPath: %v\n",
+		ikTiming, evalFinalTiming, evalEdgesTiming, evalNudgeTiming, verifyingTiming, bestPathTiming)
+
 	// pretty.Println("Layer 4:", graph.Layers[4].Solutions)
 	return motionplan.NewSimplePlan(nil, solution), nil, nil
 }
