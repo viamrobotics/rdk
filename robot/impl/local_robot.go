@@ -239,9 +239,23 @@ func (r *localRobot) FindBySimpleNameAndAPI(name string, api resource.API) (reso
 }
 
 // RemoteBySimpleNameAndAPI returns the configured remote serving the resource FindBySimpleNameAndAPI
-// would resolve, or "" for a local resource.
+// would resolve, or "" for a local resource. A resource of a nested remote belongs to the remote it
+// was reached through, since remote resources are recorded under the directly connected remote only.
 func (r *localRobot) RemoteBySimpleNameAndAPI(name string, api resource.API) (string, error) {
-	return r.manager.resources.RemoteBySimpleNameAndAPI(name, api)
+	if _, err := r.manager.resources.NodeBySimpleNameAndAPI(name, api); err != nil {
+		return "", err
+	}
+	if api.Type.Namespace == resource.APINamespaceRDKInternal || !(api.IsComponent() || api.IsService()) {
+		return "", nil
+	}
+	// There is a small race between NodeBySimpleNameAndAPI and FindBySimpleName, since a reconfigure could
+	// happen between these two. Even if it happens, the worst case scenario is a wrong remote getting an
+	// unlabeled call, which would still check the permissions of the calling machine.
+	owner, err := r.manager.resources.FindBySimpleName(name)
+	if err != nil {
+		return "", err
+	}
+	return owner.Remote, nil
 }
 
 // ResourceByName returns a resource by name. It routes an api-specific name to FindBySimpleNameAndAPI
