@@ -1328,9 +1328,9 @@ func TestSimpleNamesWhereNameUniqueness(t *testing.T) {
 	}
 }
 
-func TestOwnedNodeBySimpleNameAndAPI(t *testing.T) {
-	// Only the node that owns a simple name machine-wide resolves; one hidden by a collision does not,
-	// even though NodeBySimpleNameAndAPI still finds it.
+func TestNodeBySimpleNameAndAPIOwnership(t *testing.T) {
+	// Only the node that owns a simple name machine-wide resolves through the Graph; one hidden by a
+	// collision does not, even though the raw graphStorage lookup still finds it.
 	logger := logging.NewTestLogger(t)
 
 	compA := APINamespace("namespace").WithComponentType("aapi")
@@ -1352,28 +1352,28 @@ func TestOwnedNodeBySimpleNameAndAPI(t *testing.T) {
 	test.That(t, g.AddNode(Name{API: internalA, Name: "shared"}, internal), test.ShouldBeNil)
 	test.That(t, g.AddNode(Name{API: internalB, Name: "shared"}, newNode()), test.ShouldBeNil)
 
-	got, err := g.OwnedNodeBySimpleNameAndAPI("solo", compA)
+	got, err := g.NodeBySimpleNameAndAPI("solo", compA)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, got, test.ShouldEqual, solo)
 
-	got, err = g.OwnedNodeBySimpleNameAndAPI("localWins", compA)
+	got, err = g.NodeBySimpleNameAndAPI("localWins", compA)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, got, test.ShouldEqual, localWins)
 
-	// Remote shadowed by a local resource of another API.
-	_, err = g.NodeBySimpleNameAndAPI("localWins", svcB)
+	// Remote shadowed by a local resource of another API: the raw lookup finds it, the Graph hides it.
+	_, err = g.nodes.NodeBySimpleNameAndAPI("localWins", svcB)
 	test.That(t, err, test.ShouldBeNil)
-	_, err = g.OwnedNodeBySimpleNameAndAPI("localWins", svcB)
+	_, err = g.NodeBySimpleNameAndAPI("localWins", svcB)
 	test.That(t, IsNodeNotFoundError(err), test.ShouldBeTrue)
 
 	// Remotes colliding with each other across APIs.
-	_, err = g.NodeBySimpleNameAndAPI("dupRemote", compA)
+	_, err = g.nodes.NodeBySimpleNameAndAPI("dupRemote", compA)
 	test.That(t, err, test.ShouldBeNil)
-	_, err = g.OwnedNodeBySimpleNameAndAPI("dupRemote", compA)
+	_, err = g.NodeBySimpleNameAndAPI("dupRemote", compA)
 	test.That(t, IsMultipleMatchingNamesError(err), test.ShouldBeTrue)
 
 	// rdk-internal resources are outside name uniqueness.
-	got, err = g.OwnedNodeBySimpleNameAndAPI("shared", internalA)
+	got, err = g.NodeBySimpleNameAndAPI("shared", internalA)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, got, test.ShouldEqual, internal)
 }
@@ -1646,18 +1646,10 @@ func TestLocalCompositeWinsOverRemote(t *testing.T) {
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, got, test.ShouldEqual, localComposite)
 
-	// The composite's canonical API still resolves to it directly, and the remote is reachable only
-	// under its own prefixed name once prefixed (unprefixed, local wins).
+	// The composite owns "dev", so its canonical API also resolves to it (not the same-named remote).
 	got, err = g.NodeBySimpleNameAndAPI("dev", testCamAPI)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, got, test.ShouldEqual, localComposite)
-
-	// The composite owns "dev", so it passes the ownership check under either API.
-	for _, api := range []API{testCamAPI, testSensAPI} {
-		got, err = g.OwnedNodeBySimpleNameAndAPI("dev", api)
-		test.That(t, err, test.ShouldBeNil)
-		test.That(t, got, test.ShouldEqual, localComposite)
-	}
 }
 
 func TestCompositeIndexMaintenance(t *testing.T) {
@@ -1942,7 +1934,8 @@ func TestCompositeRemotePrefixChangeKeepsAPIs(t *testing.T) {
 func TestRemoteCompositeAmbiguityCountsAllRemotes(t *testing.T) {
 	// Two remotes, no local: remote A serves a composite "foo" {cam, sensor}, remote B a plain sensor
 	// "foo". Looking up (foo, sensor) reaches A through the composite side map and B through primary. Both
-	// are remote, so find must report the ambiguity, not silently return A.
+	// are remote, so the raw find must report the ambiguity, not silently return A. (Machine-wide the name
+	// "foo" has no owner, so the Graph lookup hides it entirely; this exercises the raw primitive.)
 	model := NewModel("acme", "test", "ambigcombo")
 	RegisterMultiAPI([]API{testCamAPI, testSensAPI}, model, newComboConstructor())
 	defer Deregister(testCamAPI, model)
@@ -1957,7 +1950,7 @@ func TestRemoteCompositeAmbiguityCountsAllRemotes(t *testing.T) {
 	plainName := Name{API: testSensAPI, Remote: "remoteB", Name: "foo"}
 	test.That(t, g.AddNode(plainName, NewUnconfiguredGraphNode(Config{}, nil)), test.ShouldBeNil)
 
-	_, err := g.NodeBySimpleNameAndAPI("foo", testSensAPI)
+	_, err := g.nodes.NodeBySimpleNameAndAPI("foo", testSensAPI)
 	test.That(t, err, shouldMatchMultipleNodesErr, &MultipleMatchingRemoteNodesError{
 		Name:    "foo",
 		API:     testSensAPI,
@@ -1965,7 +1958,7 @@ func TestRemoteCompositeAmbiguityCountsAllRemotes(t *testing.T) {
 	})
 
 	// The composite's canonical api is served only by remote A, so it resolves to A with no ambiguity.
-	got, err := g.NodeBySimpleNameAndAPI("foo", testCamAPI)
+	got, err := g.nodes.NodeBySimpleNameAndAPI("foo", testCamAPI)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, got, test.ShouldEqual, compNode)
 }

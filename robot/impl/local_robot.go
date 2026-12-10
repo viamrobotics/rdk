@@ -223,11 +223,11 @@ func (r *localRobot) UploadDataFromPath(ctx context.Context, path string, md *da
 // FindBySimpleNameAndAPI finds a resource by its simple name and API. This is queried through the
 // resourceGetterForAPI for all incoming gRPC requests related to a resource. It returns a nil resource
 // and an error when no resource is found, when multiple remote resources match, or when the resource is
-// hidden by a name collision (see [resource.Graph.OwnedNodeBySimpleNameAndAPI]). It unwraps a composite
+// hidden by a name collision (see [resource.Graph.NodeBySimpleNameAndAPI]). It unwraps a composite
 // to the sub-resource serving that API, so a caller that type-asserts sees the real typed instance rather
 // than the composite wrapper.
 func (r *localRobot) FindBySimpleNameAndAPI(name string, api resource.API) (resource.Resource, error) {
-	n, err := r.manager.resources.OwnedNodeBySimpleNameAndAPI(name, api)
+	n, err := r.manager.resources.NodeBySimpleNameAndAPI(name, api)
 	if err != nil {
 		return nil, err
 	}
