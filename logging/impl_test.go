@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"net"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap/zapcore"
 	"go.viam.com/test"
 )
@@ -288,6 +291,56 @@ func TestContextLogging(t *testing.T) {
 	logger.CErrorw(ctxWithDebug, "Errorw log", "key", "value")
 	assertLogMatches(t, notStdout,
 		`2023-10-30T09:12:09.459Z	ERROR	impl	logging/impl_test.go:200	Errorw log	{"traceKey":"foobar","key":"value"}`)
+}
+
+func TestContextLoggingWithTraceID(t *testing.T) {
+	notStdout := &bytes.Buffer{}
+	logger := &impl{
+		name:                     "impl",
+		level:                    NewAtomicLevelAt(INFO),
+		appenders:                []Appender{NewWriterAppender(notStdout)},
+		registry:                 newRegistry(),
+		testHelper:               func() {},
+		recentMessageCounts:      make(map[string]int),
+		recentMessageEntries:     make(map[string]LogEntry),
+		recentMessageWindowStart: time.Now(),
+	}
+
+	traceID, err := trace.TraceIDFromHex("0af7651916cd43dd8448eb211c80319c")
+	test.That(t, err, test.ShouldBeNil)
+	// Unsampled, as trace IDs must reach logs even when the trace itself is never exported.
+	ctxWithTrace := trace.ContextWithSpanContext(context.Background(), trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: traceID,
+		SpanID:  trace.SpanID{1},
+	}))
+
+	logger.CInfo(context.Background(), "Info log")
+	assertLogMatches(t, notStdout,
+		`2023-10-30T09:12:09.459Z	INFO	impl	logging/impl_test.go:200	Info log`)
+
+	logger.CDebug(ctxWithTrace, "Debug log")
+	test.That(t, notStdout.Len(), test.ShouldEqual, 0)
+
+	logger.CInfo(ctxWithTrace, "Info log")
+	assertLogMatches(t, notStdout,
+		`2023-10-30T09:12:09.459Z	INFO	impl	logging/impl_test.go:200	Info log	{"trace_id":"0af7651916cd43dd8448eb211c80319c"}`)
+
+	logger.CInfof(ctxWithTrace, "Infof log %v", "Infof")
+	assertLogMatches(t, notStdout,
+		`2023-10-30T09:12:09.459Z	INFO	impl	logging/impl_test.go:200	Infof log Infof	{"trace_id":"0af7651916cd43dd8448eb211c80319c"}`)
+
+	logger.CInfow(ctxWithTrace, "Infow log", "key", "value")
+	assertLogMatches(t, notStdout,
+		`2023-10-30T09:12:09.459Z	INFO	impl	logging/impl_test.go:200	Infow log	{"trace_id":"0af7651916cd43dd8448eb211c80319c","key":"value"}`)
+
+	logger.WithFields("with", "field").CInfo(ctxWithTrace, "With log")
+	assertLogMatches(t, notStdout,
+		`2023-10-30T09:12:09.459Z	INFO	impl	logging/impl_test.go:200	With log	{"trace_id":"0af7651916cd43dd8448eb211c80319c","with":"field"}`)
+
+	ctxWithBoth := EnableDebugModeWithKey(ctxWithTrace, "foobar")
+	logger.CDebug(ctxWithBoth, "Debug log")
+	assertLogMatches(t, notStdout,
+		`2023-10-30T09:12:09.459Z	DEBUG	impl	logging/impl_test.go:200	Debug log	{"traceKey":"foobar","trace_id":"0af7651916cd43dd8448eb211c80319c"}`)
 }
 
 func TestSublogger(t *testing.T) {
@@ -599,24 +652,32 @@ func TestLoggingDeduplication(t *testing.T) {
 		`2023-10-30T13:19:45.806Z	INFO	impl	logging/impl_test.go:132	foo	{"key":"value"}`)
 
 	// Assert that using different ignored fields does _not_ use separate aggregation.
-	for ignoredLogFieldKey := range ignoredLogFieldKeys {
+	for i, ignoredLogFieldKey := range slices.Sorted(maps.Keys(ignoredLogFieldKeys)) {
 		loggerWith.Infow(identicalMsg, ignoredLogFieldKey, "bar")
-		assertLogMatches(t, notStdout,
-			fmt.Sprintf(
-				`2023-10-30T13:19:45.806Z	INFO	impl	logging/impl_test.go:132	identical message	{"%s":"bar","key":"value"}`,
-				ignoredLogFieldKey,
-			))
+		switch {
+		case i < noisyMessageCountThreshold:
+			assertLogMatches(t, notStdout,
+				fmt.Sprintf(
+					`2023-10-30T13:19:45.806Z	INFO	impl	logging/impl_test.go:132	identical message	{"%s":"bar","key":"value"}`,
+					ignoredLogFieldKey,
+				))
+		case i == noisyMessageCountThreshold:
+			assertLogMatches(t, notStdout,
+				fmt.Sprintf(
+					//nolint:lll
+					`2023-10-30T13:19:45.806Z	INFO	impl	logging/impl_test.go:132	Message logged 3 times; suppressing for rest of window (500ms): identical message	{"%s":"bar","key":"value"}`,
+					ignoredLogFieldKey,
+				))
+		default:
+			test.That(t, notStdout.Len(), test.ShouldEqual, 0)
+		}
 	}
-	loggerWith.Info(identicalMsg) // not output due to being noisy; emits suppression notice
-	assertLogMatches(t, notStdout,
-		//nolint:lll
-		`2023-10-30T13:19:45.806Z	INFO	impl	logging/impl_test.go:132	Message logged 3 times; suppressing for rest of window (500ms): identical message	{"key":"value"}`)
 	time.Sleep(noisyMessageWindowDuration)
 	loggerWith.Info("foo") // log arbitrary message to force output of aggregated message
 	assertLogMatches(t, notStdout,
 		//nolint:lll
-		fmt.Sprintf(`2023-10-30T13:19:45.806Z	INFO	impl	logging/impl_test.go:132	Message logged %d times in past 500ms: identical message	{"key":"value"}`,
-			len(ignoredLogFieldKeys)+1))
+		fmt.Sprintf(`2023-10-30T13:19:45.806Z	INFO	impl	logging/impl_test.go:132	Message logged %d times in past 500ms: identical message	{"%s":"bar","key":"value"}`,
+			len(ignoredLogFieldKeys), slices.Sorted(maps.Keys(ignoredLogFieldKeys))[len(ignoredLogFieldKeys)-1]))
 	assertLogMatches(t, notStdout,
 		`2023-10-30T13:19:45.806Z	INFO	impl	logging/impl_test.go:132	foo	{"key":"value"}`)
 }
