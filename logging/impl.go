@@ -73,6 +73,7 @@ var ignoredLogFieldKeys = map[string]struct{}{
 	"grpc.time_ms":    {},
 	"grpc.start_time": {},
 	"log_ts":          {},
+	TraceIDFieldKey:   {},
 }
 
 // HashKey creates a hash key string for a `LogEntry`. Should be used to emplace a log
@@ -173,7 +174,7 @@ func (imp *impl) Activity(activity, event string, keysAndValues ...any) {
 
 	// Prepend so activity and event lead the rendered fields.
 	keysAndValues = append([]any{"activity", activity, "event", event}, keysAndValues...)
-	entry := al.formatw(activityLevel, emptyTraceKey, "", keysAndValues...)
+	entry := al.formatw(activityLevel, nil, "", keysAndValues...)
 	al.Write(entry)
 }
 
@@ -403,8 +404,8 @@ func (imp *impl) Write(entry *LogEntry) {
 	}
 }
 
-// Constructs the log message by forwarding to `fmt.Sprint`. `traceKey` may be the empty string.
-func (imp *impl) format(logLevel Level, traceKey string, args ...interface{}) *LogEntry {
+// Constructs the log message by forwarding to `fmt.Sprint`. `ctxFields` come from `contextFields`.
+func (imp *impl) format(logLevel Level, ctxFields []zapcore.Field, args ...interface{}) *LogEntry {
 	logEntry := imp.NewLogEntry()
 	logEntry.Level = logLevel.AsZap()
 	// Use `Sprintln` to put spaces between `args`. E.g:
@@ -423,39 +424,33 @@ func (imp *impl) format(logLevel Level, traceKey string, args ...interface{}) *L
 	// will always have `length >= 1`.
 	logEntry.Message = msg[0 : len(msg)-1]
 
-	if traceKey != emptyTraceKey {
-		logEntry.Fields = append(logEntry.Fields, zap.String("traceKey", traceKey))
-	}
+	logEntry.Fields = append(logEntry.Fields, ctxFields...)
 
 	return logEntry
 }
 
-// Constructs the log message by forwarding to `fmt.Sprintf`. `traceKey` may be the empty string.
-func (imp *impl) formatf(logLevel Level, traceKey, template string, args ...interface{}) *LogEntry {
+// Constructs the log message by forwarding to `fmt.Sprintf`. `ctxFields` come from `contextFields`.
+func (imp *impl) formatf(logLevel Level, ctxFields []zapcore.Field, template string, args ...interface{}) *LogEntry {
 	logEntry := imp.NewLogEntry()
 	logEntry.Level = logLevel.AsZap()
 	logEntry.Message = fmt.Sprintf(template, args...)
 
-	if traceKey != emptyTraceKey {
-		logEntry.Fields = append(logEntry.Fields, zap.String("traceKey", traceKey))
-	}
+	logEntry.Fields = append(logEntry.Fields, ctxFields...)
 
 	return logEntry
 }
 
 // Turns `keysAndValues` into a map where the odd elements are the keys and their following even
 // counterpart is the value. The keys are expected to be strings. The values are json
-// serialized. Only public fields are included in the serialization. `traceKey` may be the empty
-// string.
-func (imp *impl) formatw(logLevel Level, traceKey, msg string, keysAndValues ...interface{}) *LogEntry {
+// serialized. Only public fields are included in the serialization. `ctxFields` come from
+// `contextFields`.
+func (imp *impl) formatw(logLevel Level, ctxFields []zapcore.Field, msg string, keysAndValues ...interface{}) *LogEntry {
 	logEntry := imp.NewLogEntry()
 	logEntry.Level = logLevel.AsZap()
 	logEntry.Message = msg
 
-	logEntry.Fields = make([]zapcore.Field, 0, len(keysAndValues)/2+1)
-	if traceKey != emptyTraceKey {
-		logEntry.Fields = append(logEntry.Fields, zap.String("traceKey", traceKey))
-	}
+	logEntry.Fields = make([]zapcore.Field, 0, len(keysAndValues)/2+len(ctxFields))
+	logEntry.Fields = append(logEntry.Fields, ctxFields...)
 
 	for keyIdx := 0; keyIdx < len(keysAndValues); keyIdx += 2 {
 		keyObj := keysAndValues[keyIdx]
@@ -481,7 +476,7 @@ func (imp *impl) formatw(logLevel Level, traceKey, msg string, keysAndValues ...
 func (imp *impl) Debug(args ...interface{}) {
 	imp.testHelper()
 	if imp.shouldLog(DEBUG) {
-		imp.Write(imp.format(DEBUG, emptyTraceKey, args...))
+		imp.Write(imp.format(DEBUG, nil, args...))
 	}
 }
 
@@ -491,14 +486,14 @@ func (imp *impl) CDebug(ctx context.Context, args ...interface{}) {
 
 	// We log if the logger is configured for debug, or if there's a trace key.
 	if imp.shouldLog(DEBUG) || dbgName != emptyTraceKey {
-		imp.Write(imp.format(DEBUG, dbgName, args...))
+		imp.Write(imp.format(DEBUG, contextFields(ctx), args...))
 	}
 }
 
 func (imp *impl) Debugf(template string, args ...interface{}) {
 	imp.testHelper()
 	if imp.shouldLog(DEBUG) {
-		imp.Write(imp.formatf(DEBUG, emptyTraceKey, template, args...))
+		imp.Write(imp.formatf(DEBUG, nil, template, args...))
 	}
 }
 
@@ -508,14 +503,14 @@ func (imp *impl) CDebugf(ctx context.Context, template string, args ...interface
 
 	// We log if the logger is configured for debug, or if there's a trace key.
 	if imp.shouldLog(DEBUG) || dbgName != emptyTraceKey {
-		imp.Write(imp.formatf(DEBUG, dbgName, template, args...))
+		imp.Write(imp.formatf(DEBUG, contextFields(ctx), template, args...))
 	}
 }
 
 func (imp *impl) Debugw(msg string, keysAndValues ...interface{}) {
 	imp.testHelper()
 	if imp.shouldLog(DEBUG) {
-		imp.Write(imp.formatw(DEBUG, emptyTraceKey, msg, keysAndValues...))
+		imp.Write(imp.formatw(DEBUG, nil, msg, keysAndValues...))
 	}
 }
 
@@ -525,14 +520,14 @@ func (imp *impl) CDebugw(ctx context.Context, msg string, keysAndValues ...inter
 
 	// We log if the logger is configured for debug, or if there's a trace key.
 	if imp.shouldLog(DEBUG) || dbgName != emptyTraceKey {
-		imp.Write(imp.formatw(DEBUG, dbgName, msg, keysAndValues...))
+		imp.Write(imp.formatw(DEBUG, contextFields(ctx), msg, keysAndValues...))
 	}
 }
 
 func (imp *impl) Info(args ...interface{}) {
 	imp.testHelper()
 	if imp.shouldLog(INFO) {
-		imp.Write(imp.format(INFO, emptyTraceKey, args...))
+		imp.Write(imp.format(INFO, nil, args...))
 	}
 }
 
@@ -542,14 +537,14 @@ func (imp *impl) CInfo(ctx context.Context, args ...interface{}) {
 
 	// We log if the logger is configured for info, or if there's a trace key.
 	if imp.shouldLog(INFO) || dbgName != emptyTraceKey {
-		imp.Write(imp.format(INFO, dbgName, args...))
+		imp.Write(imp.format(INFO, contextFields(ctx), args...))
 	}
 }
 
 func (imp *impl) Infof(template string, args ...interface{}) {
 	imp.testHelper()
 	if imp.shouldLog(INFO) {
-		imp.Write(imp.formatf(INFO, emptyTraceKey, template, args...))
+		imp.Write(imp.formatf(INFO, nil, template, args...))
 	}
 }
 
@@ -559,14 +554,14 @@ func (imp *impl) CInfof(ctx context.Context, template string, args ...interface{
 
 	// We log if the logger is configured for info, or if there's a trace key.
 	if imp.shouldLog(INFO) || dbgName != emptyTraceKey {
-		imp.Write(imp.formatf(INFO, dbgName, template, args...))
+		imp.Write(imp.formatf(INFO, contextFields(ctx), template, args...))
 	}
 }
 
 func (imp *impl) Infow(msg string, keysAndValues ...interface{}) {
 	imp.testHelper()
 	if imp.shouldLog(INFO) {
-		imp.Write(imp.formatw(INFO, emptyTraceKey, msg, keysAndValues...))
+		imp.Write(imp.formatw(INFO, nil, msg, keysAndValues...))
 	}
 }
 
@@ -576,14 +571,14 @@ func (imp *impl) CInfow(ctx context.Context, msg string, keysAndValues ...interf
 
 	// We log if the logger is configured for info, or if there's a trace key.
 	if imp.shouldLog(INFO) || dbgName != emptyTraceKey {
-		imp.Write(imp.formatw(INFO, dbgName, msg, keysAndValues...))
+		imp.Write(imp.formatw(INFO, contextFields(ctx), msg, keysAndValues...))
 	}
 }
 
 func (imp *impl) Warn(args ...interface{}) {
 	imp.testHelper()
 	if imp.shouldLog(WARN) {
-		imp.Write(imp.format(WARN, emptyTraceKey, args...))
+		imp.Write(imp.format(WARN, nil, args...))
 	}
 }
 
@@ -593,14 +588,14 @@ func (imp *impl) CWarn(ctx context.Context, args ...interface{}) {
 
 	// We log if the logger is configured for warn, or if there's a trace key.
 	if imp.shouldLog(WARN) || dbgName != emptyTraceKey {
-		imp.Write(imp.format(WARN, dbgName, args...))
+		imp.Write(imp.format(WARN, contextFields(ctx), args...))
 	}
 }
 
 func (imp *impl) Warnf(template string, args ...interface{}) {
 	imp.testHelper()
 	if imp.shouldLog(WARN) {
-		imp.Write(imp.formatf(WARN, emptyTraceKey, template, args...))
+		imp.Write(imp.formatf(WARN, nil, template, args...))
 	}
 }
 
@@ -610,14 +605,14 @@ func (imp *impl) CWarnf(ctx context.Context, template string, args ...interface{
 
 	// We log if the logger is configured for warn, or if there's a trace key.
 	if imp.shouldLog(WARN) || dbgName != emptyTraceKey {
-		imp.Write(imp.formatf(WARN, dbgName, template, args...))
+		imp.Write(imp.formatf(WARN, contextFields(ctx), template, args...))
 	}
 }
 
 func (imp *impl) Warnw(msg string, keysAndValues ...interface{}) {
 	imp.testHelper()
 	if imp.shouldLog(WARN) {
-		imp.Write(imp.formatw(WARN, emptyTraceKey, msg, keysAndValues...))
+		imp.Write(imp.formatw(WARN, nil, msg, keysAndValues...))
 	}
 }
 
@@ -627,14 +622,14 @@ func (imp *impl) CWarnw(ctx context.Context, msg string, keysAndValues ...interf
 
 	// We log if the logger is configured for warn, or if there's a trace key.
 	if imp.shouldLog(WARN) || dbgName != emptyTraceKey {
-		imp.Write(imp.formatw(WARN, dbgName, msg, keysAndValues...))
+		imp.Write(imp.formatw(WARN, contextFields(ctx), msg, keysAndValues...))
 	}
 }
 
 func (imp *impl) Error(args ...interface{}) {
 	imp.testHelper()
 	if imp.shouldLog(ERROR) {
-		imp.Write(imp.format(ERROR, emptyTraceKey, args...))
+		imp.Write(imp.format(ERROR, nil, args...))
 	}
 }
 
@@ -644,14 +639,14 @@ func (imp *impl) CError(ctx context.Context, args ...interface{}) {
 
 	// We log if the logger is configured for error, or if there's a trace key.
 	if imp.shouldLog(ERROR) || dbgName != emptyTraceKey {
-		imp.Write(imp.format(ERROR, dbgName, args...))
+		imp.Write(imp.format(ERROR, contextFields(ctx), args...))
 	}
 }
 
 func (imp *impl) Errorf(template string, args ...interface{}) {
 	imp.testHelper()
 	if imp.shouldLog(ERROR) {
-		imp.Write(imp.formatf(ERROR, emptyTraceKey, template, args...))
+		imp.Write(imp.formatf(ERROR, nil, template, args...))
 	}
 }
 
@@ -661,14 +656,14 @@ func (imp *impl) CErrorf(ctx context.Context, template string, args ...interface
 
 	// We log if the logger is configured for error, or if there's a trace key.
 	if imp.shouldLog(ERROR) || dbgName != emptyTraceKey {
-		imp.Write(imp.formatf(ERROR, dbgName, template, args...))
+		imp.Write(imp.formatf(ERROR, contextFields(ctx), template, args...))
 	}
 }
 
 func (imp *impl) Errorw(msg string, keysAndValues ...interface{}) {
 	imp.testHelper()
 	if imp.shouldLog(ERROR) {
-		imp.Write(imp.formatw(ERROR, emptyTraceKey, msg, keysAndValues...))
+		imp.Write(imp.formatw(ERROR, nil, msg, keysAndValues...))
 	}
 }
 
@@ -678,14 +673,14 @@ func (imp *impl) CErrorw(ctx context.Context, msg string, keysAndValues ...inter
 
 	// We log if the logger is configured for error, or if there's a trace key.
 	if imp.shouldLog(ERROR) || dbgName != emptyTraceKey {
-		imp.Write(imp.formatw(ERROR, dbgName, msg, keysAndValues...))
+		imp.Write(imp.formatw(ERROR, contextFields(ctx), msg, keysAndValues...))
 	}
 }
 
 // These Fatal* methods log as errors then exit the process.
 func (imp *impl) Fatal(args ...interface{}) {
 	imp.testHelper()
-	imp.Write(imp.format(ERROR, emptyTraceKey, args...))
+	imp.Write(imp.format(ERROR, nil, args...))
 	// Close all net appenders before exiting the process to force one last sync to the
 	// cloud.
 	for _, appender := range imp.getAppenders() {
@@ -698,7 +693,7 @@ func (imp *impl) Fatal(args ...interface{}) {
 
 func (imp *impl) Fatalf(template string, args ...interface{}) {
 	imp.testHelper()
-	imp.Write(imp.formatf(ERROR, emptyTraceKey, template, args...))
+	imp.Write(imp.formatf(ERROR, nil, template, args...))
 	// Close all net appenders before exiting the process to force one last sync to the
 	// cloud.
 	for _, appender := range imp.getAppenders() {
@@ -711,7 +706,7 @@ func (imp *impl) Fatalf(template string, args ...interface{}) {
 
 func (imp *impl) Fatalw(msg string, keysAndValues ...interface{}) {
 	imp.testHelper()
-	imp.Write(imp.formatw(ERROR, emptyTraceKey, msg, keysAndValues...))
+	imp.Write(imp.formatw(ERROR, nil, msg, keysAndValues...))
 	// Close all net appenders before exiting the process to force one last sync to the
 	// cloud.
 	for _, appender := range imp.getAppenders() {
@@ -748,7 +743,7 @@ func getCaller() zapcore.EntryCaller {
 func (imp *implWith) Debug(args ...interface{}) {
 	imp.testHelper()
 	if imp.shouldLog(DEBUG) {
-		entry := imp.format(DEBUG, emptyTraceKey, args...)
+		entry := imp.format(DEBUG, nil, args...)
 		entry.Fields = append(entry.Fields, imp.logFields...)
 		imp.Write(entry)
 	}
@@ -760,7 +755,7 @@ func (imp *implWith) CDebug(ctx context.Context, args ...interface{}) {
 
 	// We log if the logger is configured for debug, or if there's a trace key.
 	if imp.shouldLog(DEBUG) || dbgName != emptyTraceKey {
-		entry := imp.format(DEBUG, dbgName, args...)
+		entry := imp.format(DEBUG, contextFields(ctx), args...)
 		entry.Fields = append(entry.Fields, imp.logFields...)
 		imp.Write(entry)
 	}
@@ -769,7 +764,7 @@ func (imp *implWith) CDebug(ctx context.Context, args ...interface{}) {
 func (imp *implWith) Debugf(template string, args ...interface{}) {
 	imp.testHelper()
 	if imp.shouldLog(DEBUG) {
-		entry := imp.formatf(DEBUG, emptyTraceKey, template, args...)
+		entry := imp.formatf(DEBUG, nil, template, args...)
 		entry.Fields = append(entry.Fields, imp.logFields...)
 		imp.Write(entry)
 	}
@@ -781,7 +776,7 @@ func (imp *implWith) CDebugf(ctx context.Context, template string, args ...inter
 
 	// We log if the logger is configured for debug, or if there's a trace key.
 	if imp.shouldLog(DEBUG) || dbgName != emptyTraceKey {
-		entry := imp.formatf(DEBUG, dbgName, template, args...)
+		entry := imp.formatf(DEBUG, contextFields(ctx), template, args...)
 		entry.Fields = append(entry.Fields, imp.logFields...)
 		imp.Write(entry)
 	}
@@ -790,7 +785,7 @@ func (imp *implWith) CDebugf(ctx context.Context, template string, args ...inter
 func (imp *implWith) Debugw(msg string, keysAndValues ...interface{}) {
 	imp.testHelper()
 	if imp.shouldLog(DEBUG) {
-		entry := imp.formatw(DEBUG, emptyTraceKey, msg, keysAndValues...)
+		entry := imp.formatw(DEBUG, nil, msg, keysAndValues...)
 		entry.Fields = append(entry.Fields, imp.logFields...)
 		imp.Write(entry)
 	}
@@ -802,7 +797,7 @@ func (imp *implWith) CDebugw(ctx context.Context, msg string, keysAndValues ...i
 
 	// We log if the logger is configured for debug, or if there's a trace key.
 	if imp.shouldLog(DEBUG) || dbgName != emptyTraceKey {
-		entry := imp.formatw(DEBUG, dbgName, msg, keysAndValues...)
+		entry := imp.formatw(DEBUG, contextFields(ctx), msg, keysAndValues...)
 		entry.Fields = append(entry.Fields, imp.logFields...)
 		imp.Write(entry)
 	}
@@ -811,7 +806,7 @@ func (imp *implWith) CDebugw(ctx context.Context, msg string, keysAndValues ...i
 func (imp *implWith) Info(args ...interface{}) {
 	imp.testHelper()
 	if imp.shouldLog(INFO) {
-		entry := imp.format(INFO, emptyTraceKey, args...)
+		entry := imp.format(INFO, nil, args...)
 		entry.Fields = append(entry.Fields, imp.logFields...)
 		imp.Write(entry)
 	}
@@ -823,7 +818,7 @@ func (imp *implWith) CInfo(ctx context.Context, args ...interface{}) {
 
 	// We log if the logger is configured for debug, or if there's a trace key.
 	if imp.shouldLog(INFO) || dbgName != emptyTraceKey {
-		entry := imp.format(INFO, dbgName, args...)
+		entry := imp.format(INFO, contextFields(ctx), args...)
 		entry.Fields = append(entry.Fields, imp.logFields...)
 		imp.Write(entry)
 	}
@@ -832,7 +827,7 @@ func (imp *implWith) CInfo(ctx context.Context, args ...interface{}) {
 func (imp *implWith) Infof(template string, args ...interface{}) {
 	imp.testHelper()
 	if imp.shouldLog(INFO) {
-		entry := imp.formatf(INFO, emptyTraceKey, template, args...)
+		entry := imp.formatf(INFO, nil, template, args...)
 		entry.Fields = append(entry.Fields, imp.logFields...)
 		imp.Write(entry)
 	}
@@ -844,7 +839,7 @@ func (imp *implWith) CInfof(ctx context.Context, template string, args ...interf
 
 	// We log if the logger is configured for debug, or if there's a trace key.
 	if imp.shouldLog(INFO) || dbgName != emptyTraceKey {
-		entry := imp.formatf(INFO, dbgName, template, args...)
+		entry := imp.formatf(INFO, contextFields(ctx), template, args...)
 		entry.Fields = append(entry.Fields, imp.logFields...)
 		imp.Write(entry)
 	}
@@ -853,7 +848,7 @@ func (imp *implWith) CInfof(ctx context.Context, template string, args ...interf
 func (imp *implWith) Infow(msg string, keysAndValues ...interface{}) {
 	imp.testHelper()
 	if imp.shouldLog(INFO) {
-		entry := imp.formatw(INFO, emptyTraceKey, msg, keysAndValues...)
+		entry := imp.formatw(INFO, nil, msg, keysAndValues...)
 		entry.Fields = append(entry.Fields, imp.logFields...)
 		imp.Write(entry)
 	}
@@ -865,7 +860,7 @@ func (imp *implWith) CInfow(ctx context.Context, msg string, keysAndValues ...in
 
 	// We log if the logger is configured for debug, or if there's a trace key.
 	if imp.shouldLog(INFO) || dbgName != emptyTraceKey {
-		entry := imp.formatw(INFO, dbgName, msg, keysAndValues...)
+		entry := imp.formatw(INFO, contextFields(ctx), msg, keysAndValues...)
 		entry.Fields = append(entry.Fields, imp.logFields...)
 		imp.Write(entry)
 	}
@@ -874,7 +869,7 @@ func (imp *implWith) CInfow(ctx context.Context, msg string, keysAndValues ...in
 func (imp *implWith) Warn(args ...interface{}) {
 	imp.testHelper()
 	if imp.shouldLog(WARN) {
-		entry := imp.format(WARN, emptyTraceKey, args...)
+		entry := imp.format(WARN, nil, args...)
 		entry.Fields = append(entry.Fields, imp.logFields...)
 		imp.Write(entry)
 	}
@@ -886,7 +881,7 @@ func (imp *implWith) CWarn(ctx context.Context, args ...interface{}) {
 
 	// We log if the logger is configured for debug, or if there's a trace key.
 	if imp.shouldLog(WARN) || dbgName != emptyTraceKey {
-		entry := imp.format(WARN, dbgName, args...)
+		entry := imp.format(WARN, contextFields(ctx), args...)
 		entry.Fields = append(entry.Fields, imp.logFields...)
 		imp.Write(entry)
 	}
@@ -895,7 +890,7 @@ func (imp *implWith) CWarn(ctx context.Context, args ...interface{}) {
 func (imp *implWith) Warnf(template string, args ...interface{}) {
 	imp.testHelper()
 	if imp.shouldLog(WARN) {
-		entry := imp.formatf(WARN, emptyTraceKey, template, args...)
+		entry := imp.formatf(WARN, nil, template, args...)
 		entry.Fields = append(entry.Fields, imp.logFields...)
 		imp.Write(entry)
 	}
@@ -907,7 +902,7 @@ func (imp *implWith) CWarnf(ctx context.Context, template string, args ...interf
 
 	// We log if the logger is configured for debug, or if there's a trace key.
 	if imp.shouldLog(WARN) || dbgName != emptyTraceKey {
-		entry := imp.formatf(WARN, dbgName, template, args...)
+		entry := imp.formatf(WARN, contextFields(ctx), template, args...)
 		entry.Fields = append(entry.Fields, imp.logFields...)
 		imp.Write(entry)
 	}
@@ -916,7 +911,7 @@ func (imp *implWith) CWarnf(ctx context.Context, template string, args ...interf
 func (imp *implWith) Warnw(msg string, keysAndValues ...interface{}) {
 	imp.testHelper()
 	if imp.shouldLog(WARN) {
-		entry := imp.formatw(WARN, emptyTraceKey, msg, keysAndValues...)
+		entry := imp.formatw(WARN, nil, msg, keysAndValues...)
 		entry.Fields = append(entry.Fields, imp.logFields...)
 		imp.Write(entry)
 	}
@@ -928,7 +923,7 @@ func (imp *implWith) CWarnw(ctx context.Context, msg string, keysAndValues ...in
 
 	// We log if the logger is configured for debug, or if there's a trace key.
 	if imp.shouldLog(WARN) || dbgName != emptyTraceKey {
-		entry := imp.formatw(WARN, dbgName, msg, keysAndValues...)
+		entry := imp.formatw(WARN, contextFields(ctx), msg, keysAndValues...)
 		entry.Fields = append(entry.Fields, imp.logFields...)
 		imp.Write(entry)
 	}
@@ -937,7 +932,7 @@ func (imp *implWith) CWarnw(ctx context.Context, msg string, keysAndValues ...in
 func (imp *implWith) Error(args ...interface{}) {
 	imp.testHelper()
 	if imp.shouldLog(ERROR) {
-		entry := imp.format(ERROR, emptyTraceKey, args...)
+		entry := imp.format(ERROR, nil, args...)
 		entry.Fields = append(entry.Fields, imp.logFields...)
 		imp.Write(entry)
 	}
@@ -949,7 +944,7 @@ func (imp *implWith) CError(ctx context.Context, args ...interface{}) {
 
 	// We log if the logger is configured for debug, or if there's a trace key.
 	if imp.shouldLog(ERROR) || dbgName != emptyTraceKey {
-		entry := imp.format(ERROR, dbgName, args...)
+		entry := imp.format(ERROR, contextFields(ctx), args...)
 		entry.Fields = append(entry.Fields, imp.logFields...)
 		imp.Write(entry)
 	}
@@ -958,7 +953,7 @@ func (imp *implWith) CError(ctx context.Context, args ...interface{}) {
 func (imp *implWith) Errorf(template string, args ...interface{}) {
 	imp.testHelper()
 	if imp.shouldLog(ERROR) {
-		entry := imp.formatf(ERROR, emptyTraceKey, template, args...)
+		entry := imp.formatf(ERROR, nil, template, args...)
 		entry.Fields = append(entry.Fields, imp.logFields...)
 		imp.Write(entry)
 	}
@@ -970,7 +965,7 @@ func (imp *implWith) CErrorf(ctx context.Context, template string, args ...inter
 
 	// We log if the logger is configured for debug, or if there's a trace key.
 	if imp.shouldLog(ERROR) || dbgName != emptyTraceKey {
-		entry := imp.formatf(ERROR, dbgName, template, args...)
+		entry := imp.formatf(ERROR, contextFields(ctx), template, args...)
 		entry.Fields = append(entry.Fields, imp.logFields...)
 		imp.Write(entry)
 	}
@@ -979,7 +974,7 @@ func (imp *implWith) CErrorf(ctx context.Context, template string, args ...inter
 func (imp *implWith) Errorw(msg string, keysAndValues ...interface{}) {
 	imp.testHelper()
 	if imp.shouldLog(ERROR) {
-		entry := imp.formatw(ERROR, emptyTraceKey, msg, keysAndValues...)
+		entry := imp.formatw(ERROR, nil, msg, keysAndValues...)
 		entry.Fields = append(entry.Fields, imp.logFields...)
 		imp.Write(entry)
 	}
@@ -991,7 +986,7 @@ func (imp *implWith) CErrorw(ctx context.Context, msg string, keysAndValues ...i
 
 	// We log if the logger is configured for debug, or if there's a trace key.
 	if imp.shouldLog(ERROR) || dbgName != emptyTraceKey {
-		entry := imp.formatw(ERROR, dbgName, msg, keysAndValues...)
+		entry := imp.formatw(ERROR, contextFields(ctx), msg, keysAndValues...)
 		entry.Fields = append(entry.Fields, imp.logFields...)
 		imp.Write(entry)
 	}
@@ -999,7 +994,7 @@ func (imp *implWith) CErrorw(ctx context.Context, msg string, keysAndValues ...i
 
 func (imp *implWith) Fatal(args ...interface{}) {
 	imp.testHelper()
-	entry := imp.format(ERROR, emptyTraceKey, args...)
+	entry := imp.format(ERROR, nil, args...)
 	entry.Fields = append(entry.Fields, imp.logFields...)
 	imp.Write(entry)
 	os.Exit(1)
@@ -1007,7 +1002,7 @@ func (imp *implWith) Fatal(args ...interface{}) {
 
 func (imp *implWith) Fatalf(template string, args ...interface{}) {
 	imp.testHelper()
-	entry := imp.formatf(ERROR, emptyTraceKey, template, args...)
+	entry := imp.formatf(ERROR, nil, template, args...)
 	entry.Fields = append(entry.Fields, imp.logFields...)
 	imp.Write(entry)
 	os.Exit(1)
@@ -1015,7 +1010,7 @@ func (imp *implWith) Fatalf(template string, args ...interface{}) {
 
 func (imp *implWith) Fatalw(msg string, keysAndValues ...interface{}) {
 	imp.testHelper()
-	entry := imp.formatw(ERROR, emptyTraceKey, msg, keysAndValues...)
+	entry := imp.formatw(ERROR, nil, msg, keysAndValues...)
 	entry.Fields = append(entry.Fields, imp.logFields...)
 	imp.Write(entry)
 	os.Exit(1)
