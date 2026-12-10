@@ -162,6 +162,40 @@ func TestProxyCallerChain(t *testing.T) {
 		expectDenied(t, forged, outsider)
 	})
 
+	t.Run("C counts calls by the machine before it and the caller that started the chain", func(t *testing.T) {
+		cStats := func() map[string]int64 {
+			return c.(*localRobot).webSvc.ProxyCallerStats().Stats().(map[string]int64)
+		}
+		changedSince := func(before map[string]int64) map[string]int64 {
+			changed := map[string]int64{}
+			for k, v := range cStats() {
+				if d := v - before[k]; d != 0 {
+					changed[k] = d
+				}
+			}
+			return changed
+		}
+		machine := label(bKeyID)
+
+		before := cStats()
+		unaryErr, streamErr := audioInCallErrors(ctx, member, "rec", logger)
+		test.That(t, unaryErr, test.ShouldBeNil)
+		test.That(t, streamErr, test.ShouldBeNil)
+		test.That(t, changedSince(before), test.ShouldResemble, map[string]int64{
+			machine + "." + label(memberKeyID) + ".rec.allowed": 2,
+		})
+
+		// Labels are a claim, not proof: a forged first label is counted as that caller, though
+		// the call is still denied because the forger is checked too.
+		before = cStats()
+		forged := metadata.AppendToOutgoingContext(ctx, rgrpc.ProxyCallerMetadataKey, label(memberKeyID))
+		expectDenied(t, forged, outsider)
+		test.That(t, changedSince(before), test.ShouldResemble, map[string]int64{
+			machine + "." + label(memberKeyID) + ".rec.rejected":  1,
+			machine + "." + label(memberKeyID) + "._any.rejected": 1,
+		})
+	})
+
 	t.Run("full hop A drops the chain and B labels A's key", func(t *testing.T) {
 		a.Reconfigure(ctx, aCfg(false))
 		defer a.Reconfigure(ctx, aCfg(true))
