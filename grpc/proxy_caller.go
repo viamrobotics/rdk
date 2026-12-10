@@ -47,8 +47,7 @@ func DirectProxyCallFromContext(ctx context.Context) *DirectProxyCall {
 }
 
 // Set records that the request addresses a resource served by remote on behalf of caller. It is a
-// no-op on a nil call, for a local resource (empty remote), for an unauthenticated caller, or once
-// the call has already been set.
+// no-op on a nil call, for a local resource (empty remote), or for an unauthenticated caller.
 func (c *DirectProxyCall) Set(remote string, caller Identity) {
 	if c == nil || remote == "" {
 		return
@@ -57,7 +56,7 @@ func (c *DirectProxyCall) Set(remote string, caller Identity) {
 	if label == "" {
 		return
 	}
-	c.target.CompareAndSwap(nil, &directProxyTarget{remote: remote, caller: label})
+	c.target.Store(&directProxyTarget{remote: remote, caller: label})
 }
 
 // proxyCallerFor returns the caller label to send to remote, if ctx is a direct-proxy call to it.
