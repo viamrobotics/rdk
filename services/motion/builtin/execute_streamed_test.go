@@ -73,7 +73,7 @@ func TestExecuteStreamsArmsTogether(t *testing.T) {
 		{"body": {0.2, 0}, "arm": {0, -0.1}, "head": zero},
 		{"body": {0.6, 0}, "arm": {0, -0.3}, "head": zero},
 	}
-	test.That(t, ms.execute(context.Background(), traj, math.MaxFloat64), test.ShouldBeNil)
+	test.That(t, ms.execute(context.Background(), traj, math.MaxFloat64, nil), test.ShouldBeNil)
 
 	test.That(t, goTo.calls, test.ShouldBeEmpty)
 	test.That(t, rec.points["head"], test.ShouldBeEmpty)
@@ -110,7 +110,7 @@ func TestExecuteStreamedHoldsAnArmMissingFromAStep(t *testing.T) {
 		{"body": {0.2, 0}, "arm": {0.2, 0}},
 		{"arm": {0.4, 0}},
 	}
-	test.That(t, ms.execute(context.Background(), traj, math.MaxFloat64), test.ShouldBeNil)
+	test.That(t, ms.execute(context.Background(), traj, math.MaxFloat64, nil), test.ShouldBeNil)
 	body, moved := rec.points["body"], rec.points["arm"]
 	test.That(t, body[len(body)-1].Positions[0], test.ShouldAlmostEqual, 0.2, 1e-6)
 	test.That(t, moved[len(moved)-1].Positions[0], test.ShouldAlmostEqual, 0.4, 1e-6)
@@ -125,7 +125,7 @@ func TestExecuteStreamedStopsEveryArmOnError(t *testing.T) {
 		{"body": zero, "arm": zero},
 		{"body": {0.6, 0}, "arm": {0.6, 0}},
 	}
-	err := ms.execute(context.Background(), traj, math.MaxFloat64)
+	err := ms.execute(context.Background(), traj, math.MaxFloat64, nil)
 	test.That(t, errors.Is(err, errBoom), test.ShouldBeTrue)
 	test.That(t, err.Error(), test.ShouldContainSubstring, "arm")
 	test.That(t, rec.stops, test.ShouldResemble, map[string]int{"body": 1, "arm": 1})
@@ -148,7 +148,7 @@ func TestExecuteStepsIfOneArmCannotStream(t *testing.T) {
 		{"body": zero, "arm": zero},
 		{"body": {0.2, 0}, "arm": {0.2, 0}},
 	}
-	test.That(t, ms.execute(context.Background(), traj, math.MaxFloat64), test.ShouldBeNil)
+	test.That(t, ms.execute(context.Background(), traj, math.MaxFloat64, nil), test.ShouldBeNil)
 	test.That(t, tries.Load(), test.ShouldEqual, 1)
 	test.That(t, rec.points, test.ShouldBeEmpty) // the arm that can stream didn't move ahead
 	test.That(t, len(goTo.moves("body", zero)), test.ShouldEqual, 4)
@@ -182,7 +182,68 @@ func TestExecuteStreamedStopsWhenCancelled(t *testing.T) {
 		{"body": zero, "arm": zero},
 		{"body": {0.6, 0}, "arm": {0.6, 0}},
 	}
-	err := ms.execute(ctx, traj, math.MaxFloat64)
+	err := ms.execute(ctx, traj, math.MaxFloat64, nil)
 	test.That(t, errors.Is(err, context.Canceled), test.ShouldBeTrue)
 	test.That(t, rec.stops, test.ShouldResemble, map[string]int{"body": 1, "arm": 1})
+}
+
+func TestExecuteStreamedKeepsToMoveOptions(t *testing.T) {
+	zero := []referenceframe.Input{0, 0}
+	opts := &arm.MoveOptions{MaxVelRads: 1, MaxAccRads: 2}
+	fastest := func(points []arm.TrajectoryPoint) (vel, acc float64) {
+		for _, p := range points {
+			vel = max(vel, math.Abs(p.Constraints.Velocities[0]))
+			acc = max(acc, math.Abs(p.Constraints.Accelerations[0]))
+		}
+		return vel, acc
+	}
+
+	t.Run("several arms", func(t *testing.T) {
+		ms, goTo := newLockstepService(t, map[string][]referenceframe.Input{"body": zero, "arm": zero})
+		rec := addStreaming(ms, "", nil)
+		traj := motionplan.Trajectory{
+			{"body": zero, "arm": zero},
+			{"body": {1.5, 0}, "arm": {0.75, 0}},
+		}
+		test.That(t, ms.execute(context.Background(), traj, math.MaxFloat64, opts), test.ShouldBeNil)
+		vel, acc := fastest(rec.points["body"])
+		test.That(t, vel, test.ShouldAlmostEqual, 1, 0.02)
+		test.That(t, acc, test.ShouldAlmostEqual, 2, 0.04)
+		vel, _ = fastest(rec.points["arm"])
+		test.That(t, vel, test.ShouldAlmostEqual, 0.5, 0.01)
+		test.That(t, goTo.calls, test.ShouldBeEmpty)
+	})
+
+	t.Run("one arm", func(t *testing.T) {
+		traj := motionplan.Trajectory{
+			{"body": zero, "arm": zero},
+			{"body": {1.5, 0}, "arm": zero},
+		}
+		ms, goTo := newLockstepService(t, map[string][]referenceframe.Input{"body": zero, "arm": zero})
+		rec := addStreaming(ms, "", nil)
+		test.That(t, ms.execute(context.Background(), traj, math.MaxFloat64, nil), test.ShouldBeNil)
+		test.That(t, rec.points, test.ShouldBeEmpty)
+		test.That(t, goTo.calls, test.ShouldNotBeEmpty)
+
+		ms, goTo = newLockstepService(t, map[string][]referenceframe.Input{"body": zero, "arm": zero})
+		rec = addStreaming(ms, "", nil)
+		test.That(t, ms.execute(context.Background(), traj, math.MaxFloat64, opts), test.ShouldBeNil)
+		vel, _ := fastest(rec.points["body"])
+		test.That(t, vel, test.ShouldAlmostEqual, 1, 0.02)
+		test.That(t, rec.points["arm"], test.ShouldBeEmpty)
+		test.That(t, goTo.calls, test.ShouldBeEmpty)
+	})
+
+	t.Run("only a speed", func(t *testing.T) {
+		ms, _ := newLockstepService(t, map[string][]referenceframe.Input{"body": zero, "arm": zero})
+		rec := addStreaming(ms, "", nil)
+		traj := motionplan.Trajectory{
+			{"body": zero, "arm": zero},
+			{"body": {0.6, 0}, "arm": {0.6, 0}},
+		}
+		test.That(t, ms.execute(context.Background(), traj, math.MaxFloat64, &arm.MoveOptions{MaxVelRads: 0.1}), test.ShouldBeNil)
+		vel, acc := fastest(rec.points["body"])
+		test.That(t, vel, test.ShouldAlmostEqual, 0.1, 0.002)
+		test.That(t, acc, test.ShouldAlmostEqual, 10*math.Pi/180, 0.005)
+	})
 }
