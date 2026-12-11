@@ -100,4 +100,17 @@ func TestProxyCallerClientInterceptors(t *testing.T) {
 		unary, _ := outgoingProxyCallers(t, ctx, "remote1")
 		test.That(t, unary, test.ShouldResemble, []string{"api-key-id/key-id"})
 	})
+
+	t.Run("does not label a call made without the direct-proxy call", func(t *testing.T) {
+		ctx, call := ContextWithDirectProxyCall(context.Background())
+		call.Set("remote1", caller)
+		own := ContextWithoutDirectProxyCall(ctx)
+		test.That(t, DirectProxyCallFromContext(own), test.ShouldBeNil)
+		unary, stream := outgoingProxyCallers(t, own, "remote1")
+		test.That(t, unary, test.ShouldBeEmpty)
+		test.That(t, stream, test.ShouldBeEmpty)
+
+		unary, _ = outgoingProxyCallers(t, ctx, "remote1")
+		test.That(t, unary, test.ShouldResemble, []string{"api-key-id/key-id"})
+	})
 }

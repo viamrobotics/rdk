@@ -46,6 +46,17 @@ func DirectProxyCallFromContext(ctx context.Context) *DirectProxyCall {
 	return call
 }
 
+// ContextWithoutDirectProxyCall returns ctx with any DirectProxyCall hidden. Use it for calls a
+// machine makes on its own behalf while serving a request, such as opening state that later calls
+// from every caller share, so that they are not labeled with the caller who happened to trigger
+// them.
+func ContextWithoutDirectProxyCall(ctx context.Context) context.Context {
+	if DirectProxyCallFromContext(ctx) == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, directProxyContextKey{}, (*DirectProxyCall)(nil))
+}
+
 // Set records that the request addresses a resource served by remote on behalf of caller. It is a
 // no-op on a nil call, for a local resource (empty remote), or for an unauthenticated caller.
 func (c *DirectProxyCall) Set(remote string, caller Identity) {
