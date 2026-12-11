@@ -12,10 +12,15 @@ const (
 	// emailClaim is the auth metadata claim carrying the caller's e-mail. It is used only
 	// for human-readable logging, never for authorization (e-mails are PII and mutable).
 	emailClaim = "email"
+)
 
-	// authTypeAPIKeyID and authTypeAppUserID match the user_permissions user types.
-	authTypeAPIKeyID  = "api-key-id"
-	authTypeAppUserID = "app-user-id"
+const (
+	// AuthTypeAPIKeyID identifies a caller by the ID of the API key they authenticate with. It
+	// is also the user_permissions user type and the viam-proxy-caller label prefix for such callers.
+	AuthTypeAPIKeyID = "api-key-id"
+	// AuthTypeAppUserID identifies a caller by their Viam app user ID. It is also the
+	// user_permissions user type and the viam-proxy-caller label prefix for such callers.
+	AuthTypeAppUserID = "app-user-id"
 )
 
 // Identity is the authorization-relevant identity of a connected client.
@@ -44,9 +49,9 @@ func (id Identity) AuthType() string {
 	case !id.Authenticated():
 		return "unauthenticated"
 	case id.AppUserID != "":
-		return authTypeAppUserID
+		return AuthTypeAppUserID
 	default:
-		return authTypeAPIKeyID
+		return AuthTypeAPIKeyID
 	}
 }
 
