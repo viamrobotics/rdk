@@ -217,6 +217,7 @@ type teleopPipeline struct {
 
 	streamConf   TeleopStreamConfig
 	runArmStream teleopArmStreamRunner
+	trace        *teleopTrace
 
 	streamCtx      context.Context
 	streamCancel   context.CancelFunc
@@ -482,7 +483,7 @@ func (tp *teleopPipeline) executeTeleop(ctx context.Context, ms *builtIn, traj m
 			continue
 		}
 
-		if _, ok := ie.(arm.Arm); ok {
+		if armComp, ok := ie.(arm.Arm); ok {
 			sent, err := tp.executeStreamed(ctx, name, traj[0][name], steps)
 			if err != nil {
 				mu.Lock()
@@ -490,6 +491,7 @@ func (tp *teleopPipeline) executeTeleop(ctx context.Context, ms *builtIn, traj m
 				mu.Unlock()
 			} else if sent {
 				tp.setCommanded(name, steps[len(steps)-1])
+				tp.trace.cmd(name, armComp, steps[len(steps)-1])
 			}
 			continue
 		}
@@ -788,6 +790,7 @@ func (tp *teleopPipeline) resetPlanningHead(ctx context.Context, ms *builtIn) {
 func (tp *teleopPipeline) stop(ctx context.Context, ms *builtIn) {
 	tp.workers.Stop()
 	tp.closeStreams(ctx)
+	tp.trace.close()
 }
 
 func (tp *teleopPipeline) closeStreams(ctx context.Context) {
@@ -865,8 +868,10 @@ func (ms *builtIn) addTeleopComponent(cmdCtx context.Context, req motion.MoveReq
 		}
 
 		var streamConf TeleopStreamConfig
+		diagDir := ""
 		if ms.conf != nil {
 			streamConf = ms.conf.TeleopStream
+			diagDir = ms.conf.StreamDiagnosticsFilePath
 		}
 		if streamConf.ChaseGainPerSec > teleop.MaxGainPerSec {
 			ms.logger.Warnf("teleop_stream.chase_gain_per_sec is %v; using %v, the highest the arm stream stays stable at",
@@ -893,12 +898,14 @@ func (ms *builtIn) addTeleopComponent(cmdCtx context.Context, req motion.MoveReq
 			commandedJoints:  make(map[string][]referenceframe.Input),
 			arms:             make(map[string]*teleopArmState),
 		}
+		tp.trace = newTeleopTrace(tp.logger, diagDir)
 	}
 
 	arms := armsMovingFrame(tp.cachedFrameSys, ms.components, req.ComponentName)
 	if err := tp.openArmStreams(cmdCtx, ms.components, arms); err != nil {
 		if ms.teleopPipeline == nil {
 			tp.closeStreams(cmdCtx)
+			tp.trace.close()
 		}
 		return err
 	}
@@ -1065,6 +1072,7 @@ func (ms *builtIn) handleTeleopCommand(
 		}
 
 		comp.latestPose.Store(pif)
+		tp.trace.goal(comp.name, pif)
 		trySendNotify(tp.notify)
 
 		resp[DoTeleopMove] = true
