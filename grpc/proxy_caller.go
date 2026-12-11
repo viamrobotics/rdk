@@ -67,8 +67,9 @@ func ContextWithoutDirectProxyCall(ctx context.Context) context.Context {
 	return context.WithValue(ctx, directProxyContextKey{}, (*DirectProxyCall)(nil))
 }
 
-// Set records that the request addresses a resource served by remote on behalf of caller. It is a
-// no-op on a nil call, for a local resource (empty remote), or for an unauthenticated caller.
+// Set records that the request addresses a resource served by remote on behalf of caller, who is
+// appended to the chain the request arrived with. It is a no-op on a nil call, for a local resource
+// (empty remote), or for an unauthenticated caller.
 func (c *DirectProxyCall) Set(remote string, caller Identity) {
 	if c == nil || remote == "" {
 		return
