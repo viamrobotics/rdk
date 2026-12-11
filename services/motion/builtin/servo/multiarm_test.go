@@ -163,7 +163,8 @@ func TestSelfCollisionHolds(t *testing.T) {
 		for i, a := range gs {
 			for _, b := range gs[i+1:] {
 				ia, ib := idx(a.Label()), idx(b.Label())
-				if ia < 0 || ib < 0 || math.Abs(float64(ia-ib)) <= 2 {
+				test.That(t, ia >= 0 && ib >= 0, test.ShouldBeTrue) // an unknown label would silently skip the oracle
+				if math.Abs(float64(ia-ib)) <= 2 {
 					continue
 				}
 				d, err := a.DistanceFrom(b)
