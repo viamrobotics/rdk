@@ -210,6 +210,9 @@ var (
 	// sub by the requested interface's own API, not the first sub that happens to satisfy it. Each API needs
 	// a distinct interface type or the map is last-writer-wins. Guarded by registryMu.
 	apiByInterfaceType = map[reflect.Type]API{}
+	// kinematicAPIs records APIs marked by RegisterKinematicAPI. rdk no longer reads it.
+	// Guarded by registryMu.
+	kinematicAPIs = map[API]bool{}
 )
 
 // DefaultServices returns all servies that will be constructed by default if not
@@ -325,6 +328,14 @@ func Register[ResourceT Resource, ConfigT ConfigValidator](
 	reg.api = api
 	reg.configType = zeroT
 	registry[apiModel] = makeGenericResourceRegistration(reg)
+}
+
+// RegisterKinematicAPI marks api as kinematic (its resources implement the frame system's InputEnabled).
+// rdk no longer consults the mark: a composite may serve several kinematic APIs.
+func RegisterKinematicAPI(api API) {
+	registryMu.Lock()
+	defer registryMu.Unlock()
+	kinematicAPIs[api] = true
 }
 
 // RegisterMultiAPI registers one model that serves one or more APIs. The single constructor is
