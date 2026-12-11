@@ -90,11 +90,26 @@ func NewModelFromWorldState(ws *WorldState, name string) (*ModelConfigURDF, erro
 // triangles to keep for the i-th mesh collision geometry in the URDF (in document order, skipping capsules and
 // non-mesh collisions). Values must be in (0, 1] where 1.0 means no decimation. If nil or shorter than the
 // number of mesh collisions, unspecified meshes are left undecimated.
+// A URDF that branches has more than one end effector, so its config does not parse into a model
+// until OutputFrames names the frame to take its pose at; ReadURDFModel picks one.
 func UnmarshalModelXML(
 	xmlData []byte,
 	modelName string,
 	meshMap map[string]*commonpb.Mesh,
 	meshDecimationRatios []float64,
+) (*ModelConfigJSON, error) {
+	return unmarshalModelXML(xmlData, modelName, meshMap, meshDecimationRatios, "")
+}
+
+// unmarshalModelXML is UnmarshalModelXML for a model whose pose is taken at outputFrame, which
+// may be empty. A link named there keeps the URDF link's own frame: the origin of its child joint
+// is not folded into it.
+func unmarshalModelXML(
+	xmlData []byte,
+	modelName string,
+	meshMap map[string]*commonpb.Mesh,
+	meshDecimationRatios []float64,
+	outputFrame string,
 ) (*ModelConfigJSON, error) {
 	// Unmarshal into a URDF ModelConfig
 	urdf := &ModelConfigURDF{}
@@ -110,7 +125,8 @@ func UnmarshalModelXML(
 
 	// A link holds the origin of its one child joint, the way a serial chain's links do. A link with
 	// more than one child joint cannot, so each moving child joint there gets an origin link of its
-	// own; a fixed child joint is already a link with its own origin.
+	// own; a fixed child joint is already a link with its own origin. The output frame gets one too,
+	// since its pose would otherwise be taken at its child joint rather than at the link.
 	childJoints := map[string]int{}
 	names := map[string]bool{}
 	for _, linkElem := range urdf.Links {
@@ -234,7 +250,7 @@ func UnmarshalModelXML(
 			if !ok {
 				return nil, NewFrameNotInListOfTransformsError(jointElem.Parent.Link)
 			}
-			if childJoints[jointElem.Parent.Link] > 1 {
+			if childJoints[jointElem.Parent.Link] > 1 || jointElem.Parent.Link == outputFrame {
 				originID := uniqueFrameName(jointElem.Name+"_origin", names)
 				links[originID] = &LinkConfig{
 					ID:          originID,
@@ -299,9 +315,6 @@ func UnmarshalModelXML(
 			Bytes:     xmlData,
 			Extension: "urdf",
 		},
-	}
-	if branch := branchPoint(cfg); branch != "" {
-		cfg.OutputFrames = []string{branch}
 	}
 	return cfg, nil
 }
@@ -464,8 +477,9 @@ func resolveURDFMeshPath(original, urdfDir, packageRoot string) (meshPath, absol
 // geometries to the model with their bytes, in whatever format the file names, so the converted
 // model carries them. A visual nothing of ours can show, a DAE mesh or a cylinder, is left out and
 // described in the second result so the caller can say so. A non-empty outputFrame names the
-// frame the model's pose is taken at, in place of the URDF's end effector, or for a URDF that
-// branches, the frame its branches share.
+// link or joint the model's pose is taken at, in place of the URDF's end effector; a joint's frame
+// is its child link's. With none, a URDF that branches is posed at the link its branches share,
+// which the caller should report, since that link may not be the one wanted.
 func ReadURDFModel(filename, packageRoot, outputFrame string) (Model, []string, error) {
 	//nolint:gosec
 	xmlData, err := os.ReadFile(filename)
@@ -477,9 +491,12 @@ func ReadURDFModel(filename, packageRoot, outputFrame string) (Model, []string, 
 	if err != nil {
 		return nil, nil, errors.Wrap(err, "failed to build mesh map")
 	}
-	mc, err := UnmarshalModelXML(xmlData, "", meshMap, nil)
+	mc, err := unmarshalModelXML(xmlData, "", meshMap, nil, outputFrame)
 	if err != nil {
 		return nil, nil, err
+	}
+	if outputFrame == "" {
+		outputFrame = branchPoint(mc)
 	}
 	if outputFrame != "" {
 		mc.OutputFrames = []string{outputFrame}

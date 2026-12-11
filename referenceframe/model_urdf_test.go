@@ -379,9 +379,12 @@ func TestUR20URDFWithMeshes(t *testing.T) {
 // one base, so each branch needs its own origin and the model needs a frame to output at.
 func TestBranchingURDF(t *testing.T) {
 	urdfPath := utils.ResolveFile("referenceframe/testfiles/test_branching_gripper.urdf")
-	model, err := ParseModelXMLFile(urdfPath, "g", nil)
+	m, _, err := ReadURDFModel(urdfPath, "", "")
 	test.That(t, err, test.ShouldBeNil)
+	model, ok := m.(*SimpleModel)
+	test.That(t, ok, test.ShouldBeTrue)
 	test.That(t, len(model.DoF()), test.ShouldEqual, 1)
+	label := func(link string) string { return model.Name() + ":" + link }
 
 	centers := func(opening float64) map[string]r3.Vector {
 		t.Helper()
@@ -404,9 +407,9 @@ func TestBranchingURDF(t *testing.T) {
 		} {
 			got := centers(tc.opening)
 			test.That(t, got, test.ShouldHaveLength, 3)
-			test.That(t, spatialmath.R3VectorAlmostEqual(got["g:base"], r3.Vector{Z: 25}, 1e-6), test.ShouldBeTrue)
-			test.That(t, spatialmath.R3VectorAlmostEqual(got["g:left_finger"], tc.left, 1e-6), test.ShouldBeTrue)
-			test.That(t, spatialmath.R3VectorAlmostEqual(got["g:right_finger"], tc.right, 1e-6), test.ShouldBeTrue)
+			test.That(t, spatialmath.R3VectorAlmostEqual(got[label("base")], r3.Vector{Z: 25}, 1e-6), test.ShouldBeTrue)
+			test.That(t, spatialmath.R3VectorAlmostEqual(got[label("left_finger")], tc.left, 1e-6), test.ShouldBeTrue)
+			test.That(t, spatialmath.R3VectorAlmostEqual(got[label("right_finger")], tc.right, 1e-6), test.ShouldBeTrue)
 		}
 	})
 
@@ -430,6 +433,30 @@ func TestBranchingURDF(t *testing.T) {
 		test.That(t, err.Error(), test.ShouldContainSubstring, "not_a_frame")
 	})
 
+	// Without a frame to take the pose at, the branch point is a guess, and for an arm whose URDF
+	// adds a fixed frame off its base, as Universal Robots' does, it is the base, which never moves.
+	// Only a caller that can report the guess and take another frame makes it.
+	t.Run("viam-server's loaders refuse a branching URDF as before", func(t *testing.T) {
+		_, err := ParseModelXMLFile(urdfPath, "g", nil)
+		test.That(t, err, test.ShouldNotBeNil)
+		test.That(t, err.Error(), test.ShouldContainSubstring, "need exactly one end effector")
+
+		xmlData, err := os.ReadFile(utils.ResolveFile("referenceframe/testfiles/ur5e.urdf"))
+		test.That(t, err, test.ShouldBeNil)
+		withBase := strings.Replace(string(xmlData), "</robot>", `<link name="base"/>
+<joint name="base_link-base_fixed_joint" type="fixed">
+  <parent link="base_link"/>
+  <child link="base"/>
+  <origin xyz="0 0 0" rpy="0 0 3.141592653589793"/>
+</joint>
+</robot>`, 1)
+		armPath := filepath.Join(t.TempDir(), "ur5e_with_base.urdf")
+		test.That(t, os.WriteFile(armPath, []byte(withBase), 0o600), test.ShouldBeNil)
+		_, err = KinematicModelFromFile(armPath, "arm")
+		test.That(t, err, test.ShouldNotBeNil)
+		test.That(t, err.Error(), test.ShouldContainSubstring, "need exactly one end effector")
+	})
+
 	t.Run("a serial chain imports as before", func(t *testing.T) {
 		xmlData, err := os.ReadFile(utils.ResolveFile("referenceframe/testfiles/ur5e.urdf"))
 		test.That(t, err, test.ShouldBeNil)
@@ -440,6 +467,23 @@ func TestBranchingURDF(t *testing.T) {
 			test.That(t, link.ID, test.ShouldNotEndWith, "_origin")
 		}
 	})
+}
+
+// A serial chain's link holds the origin of the joint after it, so taking the pose at that link
+// would land on the next joint.
+func TestURDFOutputFrameAtAMidChainLink(t *testing.T) {
+	urdfPath := utils.ResolveFile("referenceframe/testfiles/ur5e.urdf")
+	atLink, _, err := ReadURDFModel(urdfPath, "", "wrist_2_link")
+	test.That(t, err, test.ShouldBeNil)
+	atJoint, _, err := ReadURDFModel(urdfPath, "", "wrist_2_joint")
+	test.That(t, err, test.ShouldBeNil)
+	for _, inputs := range [][]Input{make([]Input, 6), {0.3, -0.7, 1.1, -0.4, 0.6, 0.9}} {
+		linkPose, err := atLink.Transform(inputs[:len(atLink.DoF())])
+		test.That(t, err, test.ShouldBeNil)
+		jointPose, err := atJoint.Transform(inputs[:len(atJoint.DoF())])
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, spatialmath.PoseAlmostEqual(linkPose, jointPose), test.ShouldBeTrue)
+	}
 }
 
 func TestUniqueFrameName(t *testing.T) {

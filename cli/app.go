@@ -3967,7 +3967,8 @@ Examples:
 						&cli.StringFlag{
 							Name: kinematicsFlagOutputFrame,
 							Usage: "link or joint of a URDF that the model's pose is taken at, such as a tool center point, " +
-								"in place of its end effector or, for a URDF that branches, the link its branches share",
+								"in place of its end effector or, for a URDF that branches, the link its branches share. " +
+								"A joint's frame is its child link's",
 						},
 						&cli.FloatFlag{
 							Name:        kinematicsFlagDecimate,

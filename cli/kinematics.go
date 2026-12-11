@@ -81,6 +81,10 @@ func readKinematicsInput(inputFile, packageRoot, outputFrame string, w io.Writer
 		for _, reason := range skipped {
 			warningf(w, "skipped %s", reason)
 		}
+		if sm, ok := model.(*referenceframe.SimpleModel); ok && outputFrame == "" && len(sm.ModelConfig().OutputFrames) > 0 {
+			warningf(w, "%s branches, so the model's pose is taken at %s, the link its branches share; "+
+				"pass --%s to take it elsewhere", inputFile, sm.ModelConfig().OutputFrames[0], kinematicsFlagOutputFrame)
+		}
 		return model, nil
 	case ".json":
 		if packageRoot != "" {

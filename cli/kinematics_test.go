@@ -125,8 +125,14 @@ func TestKinematicsConvert(t *testing.T) {
 			{"tcp", []string{"tcp"}, 90},
 		} {
 			outputFile := filepath.Join(t.TempDir(), "gripper.json")
-			_, err := runConvert(t, kinematicsConvertArgs{InputFile: gripper, OutputFile: outputFile, OutputFrame: tc.outputFrame})
+			out, err := runConvert(t, kinematicsConvertArgs{InputFile: gripper, OutputFile: outputFile, OutputFrame: tc.outputFrame})
 			test.That(t, err, test.ShouldBeNil)
+			if tc.outputFrame == "" {
+				test.That(t, out, test.ShouldContainSubstring, "pose is taken at base")
+				test.That(t, out, test.ShouldContainSubstring, "--"+kinematicsFlagOutputFrame)
+			} else {
+				test.That(t, out, test.ShouldNotContainSubstring, "branches")
+			}
 			pb, err := referenceframe.ReadKinematicModelFile(outputFile)
 			test.That(t, err, test.ShouldBeNil)
 			test.That(t, pb.GetOutputFrames(), test.ShouldResemble, tc.wantFrames)
