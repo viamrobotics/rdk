@@ -2,6 +2,7 @@
 package framesystem
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -136,7 +137,7 @@ func GeometriesFromKinematics(ctx context.Context, res InputEnabled) ([]spatialm
 // FrameContribution reports the frame-system capabilities a resource offers: its kinematic (InputEnabled),
 // model (ModelFramer), and geometry (Shaped) handles, any of which may be nil. For an ordinary resource each is
 // the resource itself when it implements that interface; for a composite each is resolved across the
-// several APIs it serves. A composite may have several kinematic subs; the first in sorted API order owns the frame.
+// several APIs it serves.
 func FrameContribution(res resource.Resource) (kinematic InputEnabled, model ModelFramer, shaped resource.Shaped) {
 	// A composite is one physical device, so each handle takes the first sub that provides it.
 	for _, api := range resource.APIsOf(res) {
@@ -165,10 +166,7 @@ func FrameContribution(res resource.Resource) (kinematic InputEnabled, model Mod
 // entry, so the owner of a composite's frame is the same sub FrameContribution picks.
 func SortForFrameOwnership(names []resource.Name) {
 	slices.SortFunc(names, func(a, b resource.Name) int {
-		if c := strings.Compare(a.ShortName(), b.ShortName()); c != 0 {
-			return c
-		}
-		return strings.Compare(a.API.String(), b.API.String())
+		return cmp.Or(strings.Compare(a.ShortName(), b.ShortName()), strings.Compare(a.API.String(), b.API.String()))
 	})
 }
 

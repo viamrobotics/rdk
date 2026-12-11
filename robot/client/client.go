@@ -1362,7 +1362,7 @@ func (rc *RobotClient) TransformPointCloud(ctx context.Context, srcpc pointcloud
 // See https://viam.atlassian.net/browse/RSDK-14393.
 func (rc *RobotClient) CurrentInputs(ctx context.Context) (referenceframe.FrameSystemInputs, error) {
 	input := make(referenceframe.FrameSystemInputs)
-	names := slices.Clone(rc.ResourceNames())
+	names := rc.ResourceNames()
 	// A composite surfaces once per API under one short name; ask only its frame owner.
 	framesystem.SortForFrameOwnership(names)
 	for _, name := range names {
