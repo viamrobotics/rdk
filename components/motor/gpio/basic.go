@@ -216,7 +216,7 @@ func (m *Motor) setPWM(ctx context.Context, powerPct float64, extra map[string]i
 		}
 	}
 
-	powerPct = math.Max(math.Abs(powerPct), m.minPowerPct)
+	powerPct = math.Abs(powerPct)
 	return multierr.Combine(
 		errs,
 		pwmPin.SetPWMFreq(ctx, m.pwmFreq, extra),
