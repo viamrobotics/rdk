@@ -389,10 +389,15 @@ func (m *module) stopProcess() error {
 		}
 	}()
 
+	return stopManagedProcess(m.process)
+}
+
+// stopManagedProcess stops p without touching the module's restart handler.
+func stopManagedProcess(p pexec.ManagedProcess) error {
 	// TODO(RSDK-2551): stop ignoring exit status 143 once Python modules handle
 	// SIGTERM correctly.
 	// Also ignore if error is that the process no longer exists.
-	if err := m.process.Stop(); err != nil {
+	if err := p.Stop(); err != nil {
 		var processNotExistsErr *pexec.ProcessNotExistsError
 		if strings.Contains(err.Error(), errMessageExitStatus143) || errors.As(err, &processNotExistsErr) {
 			return nil
