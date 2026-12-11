@@ -33,6 +33,7 @@ import (
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 	"golang.org/x/tools/go/ast/astutil"
+	"golang.org/x/tools/imports"
 
 	"go.viam.com/rdk/cli/module_generate/modulegen"
 	gen "go.viam.com/rdk/cli/module_generate/scripts"
@@ -1369,8 +1370,7 @@ func generateGolangStubs(module modulegen.ModuleInputs) error {
 		return errors.Wrap(err, "cannot generate go stubs -- unable to write to file")
 	}
 
-	// run goimports on module file out here
-	err = runGoImports(moduleFile)
+	err = sortGoImports(modulePath)
 	if err != nil {
 		return errors.Wrap(err, "cannot generate go stubs -- unable to sort imports")
 	}
@@ -1458,47 +1458,17 @@ func runGoWithRetry(dir string, args ...string) ([]byte, error) {
 	}
 }
 
-// run goimports to remove unused imports and add necessary imports.
-func runGoImports(moduleFile *os.File) error {
-	// check if the gopath is set
-	goPath, err := checkGoPath()
+// sortGoImports removes the imports filePath does not use and adds the ones it needs.
+// goimports runs as a library here rather than as a subprocess: the binary ships with no
+// Go installation, so running it meant first installing it from the module proxy, which
+// left every generated file waiting on a network fetch that nothing bounds.
+func sortGoImports(filePath string) error {
+	formatted, err := imports.Process(filePath, nil, nil)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to sort imports in %s: %w", filePath, err)
 	}
-
-	// check if goimports exists in the bin directory
-	goImportsName := "goimports"
-	if runtime.GOOS == osWindows {
-		goImportsName = "goimports.exe"
-	}
-	goImportsPath := filepath.Join(goPath, "bin", goImportsName)
-	if _, err := os.Stat(goImportsPath); os.IsNotExist(err) {
-		// installing goimports
-		if out, err := runGoWithRetry("", "install", "golang.org/x/tools/cmd/goimports@latest"); err != nil {
-			return fmt.Errorf("failed to install goimports: %w\n%s", err, out)
-		}
-	}
-
-	// goimports is installed. Run goimport on the module file
-	//nolint: gosec,noctx
-	formatCmd := exec.Command(goImportsPath, "-w", moduleFile.Name())
-	_, err = formatCmd.Output()
-	if err != nil {
-		return fmt.Errorf("failed to run goimports: %w", err)
-	}
-	return err
-}
-
-func checkGoPath() (string, error) {
-	//nolint: noctx
-	goPathCmd := exec.Command("go", "env", "GOPATH")
-	goPathBytes, err := goPathCmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("failed to get GOPATH: %w", err)
-	}
-	goPath := strings.TrimSpace(string(goPathBytes))
-
-	return goPath, err
+	//nolint:gosec
+	return os.WriteFile(filePath, formatted, 0o644)
 }
 
 func checkVersionCompatible(versionOutput, languageName, minVersion string) error {
@@ -1955,7 +1925,7 @@ func addGolangModelFile(dir string, module modulegen.ModuleInputs) error {
 	if _, err = modelFile.Write(out); err != nil {
 		return errors.Wrap(err, "unable to write model file")
 	}
-	if err = runGoImports(modelFile); err != nil {
+	if err = sortGoImports(modelFilePath); err != nil {
 		return errors.Wrap(err, "unable to sort imports")
 	}
 	return nil
@@ -2450,7 +2420,7 @@ func addGoWebappFile(dir string, data appTemplateData) error {
 	if err := tmpl.Execute(destFile, data); err != nil {
 		return errors.Wrap(err, "error rendering webapp template")
 	}
-	if err := runGoImports(destFile); err != nil {
+	if err := sortGoImports(destPath); err != nil {
 		return errors.Wrap(err, "unable to sort imports")
 	}
 	return nil
