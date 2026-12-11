@@ -104,9 +104,10 @@ func LocalAppTestingAction(ctx context.Context, cmd *cli.Command, args localAppT
 		printf(cmd.Root().Writer, "Warning: Could not open browser: %v", err)
 	}
 
-	notifyCtx, _ := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-
+	notifyCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	<-notifyCtx.Done()
+	// Unregister now so a second Ctrl+C ends the CLI
+	stop()
 
 	if err := httpServer.Shutdown(context.Background()); err != nil {
 		return fmt.Errorf("error shutting down server: %w", err)
