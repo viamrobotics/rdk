@@ -27,18 +27,8 @@ var bestPathTiming time.Duration
 type UnitOfWork func(context.Context)
 
 type BatchRequest struct {
-	StartState *PlanState
-	Goals      []IndividualGoal
-	Options    *PlannerOptions
-}
-
-type IndividualGoal struct {
-	Filename              string
-	FrameSystem           *referenceframe.FrameSystem
-	GoalState             *PlanState
-	ObstaclesInWorldFrame *referenceframe.GeometriesInFrame
-	Constraints           *motionplan.Constraints
-	CollisionBufferMM     float64
+	StartState referenceframe.FrameSystemInputs
+	Requests   []*PlanRequest
 }
 
 // generateRandomPositions generates a random set of positions within the limits of this solver.
@@ -84,12 +74,13 @@ func hashLinearInputsRounded(floats []float64) uint64 {
 
 // Edge is incrementally updated.
 type Edge struct {
-	Graph    *WeightedBipartiteGraph
 	Node     *GraphNode
 	CameFrom *GraphNode
 
 	Segment motionplan.SegmentFS
 	Cost    *float64
+
+	Psc *PlanSegmentContext
 	// true iff the path to the final configuration is valid. Only evaluted after
 	// `GraphNode.CheckFinal` is true.
 	CheckPath    *bool
@@ -118,7 +109,7 @@ func (edge *Edge) ToJointPositions() []referenceframe.FrameSystemInputs {
 		}
 
 		psc, err := NewPlanSegmentContextOptimized(
-			context.Background(), edge.Graph.pc, edge.CameFrom.ConfigLI, edge.Node.Layer.GoalPoses, edge.Node.Layer.IdvGoal)
+			context.Background(), edge.Node.Layer.Pc, edge.CameFrom.ConfigLI, edge.Node.Layer.GoalPoses, edge.Node.Layer.IdvGoal)
 		if err != nil {
 			panic("boo")
 		}
@@ -242,11 +233,16 @@ func LinearizeFSMetric(lis *referenceframe.LinearInputsSchema, fs *referencefram
 // structure keeps track of those solutions and can be useful in determining if more effort is
 // likely to yield more answers.
 type Layer struct {
-	Id        int
-	IdvGoal   *IndividualGoal
+	Id int
+	// A Request may span multiple consecutive Layers. This is when a request has a linear
+	// constraint.
+	Request *PlanRequest
+	Pc      *PlanContext
+
+	// The goal pose of this layer. When the input `Request` has multiple goals, or there's linear
+	// constraint, this will just be one of the goals towards satisfying the input `Request`.
 	GoalPoses referenceframe.FrameSystemPoses
-	Graph     *WeightedBipartiteGraph
-	lis       *referenceframe.LinearInputsSchema
+
 	// Solutions contains nodes/configurations that all result in the `Goal` state.
 	Solutions []*GraphNode
 	// solMap is used to deduplicate solutions that are similar. It is a map keyed by a hash of
@@ -262,7 +258,7 @@ type Layer struct {
 		// seed cache?
 		SeedCacheSearches   int
 		BestCostSearches    int
-		RandomStartSearches int
+		RandomStartSearches int // just get rid of random searches?
 	}
 
 	// We keep a double-linked list such that we can just pass around `Layer` objects rather than
@@ -312,13 +308,19 @@ func (layer *Layer) BestCost() (float64, []float64) {
 	return bestCost, bestConfig
 }
 
-func NewLayer(layerId int, idvGoal *IndividualGoal, actualGoalPose referenceframe.FrameSystemPoses, minFunc ik.CostFunc, limits []referenceframe.Limit, lis *referenceframe.LinearInputsSchema, logger logging.Logger) *Layer {
+func NewLayer(
+	layerId int,
+	pc *PlanContext,
+	actualGoalPose referenceframe.FrameSystemPoses,
+	minFunc ik.CostFunc,
+	limits []referenceframe.Limit,
+	logger logging.Logger,
+) *Layer {
 	ret := &Layer{
 		Id:        layerId,
-		solMap:    make(map[uint64]*GraphNode),
-		lis:       lis,
-		IdvGoal:   idvGoal,
+		Pc:        pc,
 		GoalPoses: actualGoalPose,
+		solMap:    make(map[uint64]*GraphNode),
 		logger:    logger,
 	}
 
@@ -418,7 +420,7 @@ type GraphIK struct {
 
 type WeightedBipartiteGraph struct {
 	Layers []*Layer
-	pc     *PlanContext
+	// pc     *PlanContext
 
 	IK GraphIK
 }
@@ -849,7 +851,7 @@ func evaluateFinal(graph *WeightedBipartiteGraph, edges []*Edge) UnitOfWork {
 				node := edge.Node
 
 				psc, err := NewPlanSegmentContextOptimized(
-					ctx, graph.pc, edge.CameFrom.ConfigLI, node.Layer.GoalPoses, node.Layer.IdvGoal)
+					ctx, edge.Node.Layer.Pc, edge.CameFrom.ConfigLI, node.Layer.GoalPoses, node.Layer.IdvGoal)
 				if err != nil {
 					panic(err)
 				}
@@ -875,7 +877,7 @@ func evaluateEdges(graph *WeightedBipartiteGraph, edges []*Edge) UnitOfWork {
 			// psc.Checker.CheckStateConstraintsAcrossSegmentFS
 			return func(ctx context.Context) {
 				psc, err := NewPlanSegmentContextOptimized(
-					ctx, graph.pc, edge.CameFrom.ConfigLI, edge.Node.Layer.GoalPoses, edge.Node.Layer.IdvGoal)
+					ctx, edge.Node.Layer.Pc, edge.CameFrom.ConfigLI, edge.Node.Layer.GoalPoses, edge.Node.Layer.IdvGoal)
 				if err != nil {
 					panic(err)
 				}
@@ -910,7 +912,7 @@ func evaluateNudges(graph *WeightedBipartiteGraph, edges []*Edge) UnitOfWork {
 
 			return func(ctx context.Context) {
 				psc, err := NewPlanSegmentContextOptimized(
-					ctx, graph.pc, edge.CameFrom.ConfigLI, edge.Node.Layer.GoalPoses, edge.Node.Layer.IdvGoal)
+					ctx, edge.Node.Layer.Pc, edge.CameFrom.ConfigLI, edge.Node.Layer.GoalPoses, edge.Node.Layer.IdvGoal)
 				if err != nil {
 					panic(err)
 				}
@@ -939,40 +941,17 @@ func evaluateNudges(graph *WeightedBipartiteGraph, edges []*Edge) UnitOfWork {
 func PlanMotionSBE(ctx context.Context, req *BatchRequest, logger logging.Logger) (motionplan.Plan, *PlanMeta, error) {
 	meta := PlanMeta{}
 
-	// Invariant/Limitation: The `FrameSystem` of every individual goal must have the same actuating
-	// frames -> DoF. `FrameSystem`s can vary in terms of transforms and obstacles, but the semantic
-	// degrees of freedom must be constant.
-	lis, err := referenceframe.NewLinearInputs().GetSchema(req.Goals[0].FrameSystem)
-	if err != nil {
-		return nil, nil, fmt.Errorf("Error generating input schema: %w", err)
-	}
-
 	logger.SetLevel(logging.INFO)
-	pc := PlanContext{
-		ConfigurationDistanceFunc: motionplan.FSConfigurationL2Distance,
-		planOpts:                  req.Options,
-		randseed:                  rand.New(rand.NewSource(int64(req.Options.RandomSeed))), //nolint:gosec
-		planMeta:                  &meta,
-		logger:                    logger.Sublogger("planning"),
-		collisionCache:            motionplan.NewCollisionCache(),
-		lis:                       lis,
-		req:                       req,
-		// Leave pscs in such that `optimized_old` compiles. But nil it out such that we panic if that assumption fails.
-		pscs: nil,
-	}
-
 	graph := &WeightedBipartiteGraph{
 		// +1 for the start state.
-		Layers: make([]*Layer, 1, len(req.Goals)+1),
-		pc:     &pc,
+		Layers: make([]*Layer, 1, len(req.Requests)+1),
 		IK: GraphIK{
 			rng: rand.New(rand.NewSource(0)),
 		},
 	}
 	defer graph.Close()
 	graph.Layers[0] = &Layer{
-		Id:    0,
-		Graph: graph,
+		Id: 0,
 		Solutions: []*GraphNode{
 			&GraphNode{
 				Config:   req.StartState.LinearConfiguration().GetLinearizedInputs(),
@@ -984,51 +963,58 @@ func PlanMotionSBE(ctx context.Context, req *BatchRequest, logger logging.Logger
 				// Unnecessary for start state?
 				stateFS: motionplan.StateFS{
 					Configuration: req.StartState.LinearConfiguration(),
-					FS:            req.Goals[0].FrameSystem,
+					FS:            req.Requests[0].FrameSystem,
 				},
 			},
 		},
-		lis:    lis,
 		solMap: make(map[uint64]*GraphNode),
 	}
 	graph.Layers[0].Solutions[0].Layer = graph.Layers[0]
 
-	limits := lis.GetLimits()
 	layerIdx := 1
-	for goalIdx := range req.Goals {
-		goal := &req.Goals[goalIdx]
-		if len(goal.Constraints.LinearConstraint) == 0 {
-			minFunc := LinearizeFSMetric(lis, goal.FrameSystem, pc.planOpts.GetGoalMetric(goal.GoalState.Poses()))
-			graph.Layers = append(graph.Layers, NewLayer(layerIdx, goal, goal.GoalState.Poses(), minFunc, limits, lis, logger))
-			graph.Layers[layerIdx].Graph = graph
-			layerIdx++
-		} else {
-			startPose, err := req.StartState.ComputePoses(ctx, goal.FrameSystem)
-			if err != nil {
-				panic(err)
-			}
-			if goalIdx > 0 {
-				startPose, err = req.Goals[goalIdx-1].GoalState.ComputePoses(ctx, goal.FrameSystem)
+	for reqIdx, req := range req.Requests {
+		pc, err := NewPlanContext(ctx, logger, req, &PlanMeta{})
+		if err != nil {
+			panic(err)
+		}
+
+		for _, goal := range req.Goals {
+			if len(req.Constraints.LinearConstraint) == 0 {
+				minFunc := LinearizeFSMetric(pc.lis, req.FrameSystem, pc.planOpts.GetGoalMetric(goal.Poses()))
+				goalPoses, err := goal.ComputePoses(ctx, pc.fs)
 				if err != nil {
 					panic(err)
 				}
-			}
 
-			wps, _, err := generateWaypointsMinArguments(ctx,
-				startPose,
-				goal.GoalState.Poses(),
-				goal.Constraints.LinearConstraint)
-			if err != nil {
-				panic(err)
-			}
-
-			for _, wp := range wps {
-				minFunc := LinearizeFSMetric(lis, goal.FrameSystem, pc.planOpts.GetGoalMetric(wp))
-				graph.Layers = append(graph.Layers, NewLayer(layerIdx, goal, wp, minFunc, limits, lis, logger))
-				graph.Layers[layerIdx].Graph = graph
+				graph.Layers = append(graph.Layers, NewLayer(layerIdx, pc, goalPoses, minFunc, pc.lis.GetLimits(), logger))
 				layerIdx++
-			}
+			} else {
+				startPose, err := req.StartState.ComputePoses(ctx, req.FrameSystem)
+				if err != nil {
+					panic(err)
+				}
+				if reqIdx > 0 {
+					startPose, err = req.Goals[reqIdx-1].ComputePoses(ctx, req.FrameSystem)
+					if err != nil {
+						panic(err)
+					}
+				}
 
+				wps, _, err := generateWaypointsMinArguments(ctx,
+					startPose,
+					goal.GoalState.Poses(),
+					goal.Constraints.LinearConstraint)
+				if err != nil {
+					panic(err)
+				}
+
+				for _, wp := range wps {
+					minFunc := LinearizeFSMetric(lis, req.FrameSystem, pc.planOpts.GetGoalMetric(wp))
+					graph.Layers = append(graph.Layers, NewLayer(layerIdx, req, wp, minFunc, limits, lis, logger))
+					layerIdx++
+				}
+
+			}
 		}
 	}
 

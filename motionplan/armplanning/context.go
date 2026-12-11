@@ -142,11 +142,9 @@ func (psc *PlanSegmentContext) LinearizeFSMetric(metric motionplan.StateFSMetric
 type PlanSegmentContext struct {
 	pc *PlanContext
 
-	start             *referenceframe.LinearInputs
-	origGoal          referenceframe.FrameSystemPoses // goals are defined in frames willy nilly
-	goal              referenceframe.FrameSystemPoses // all in world
-	fs                *referenceframe.FrameSystem
-	collisionBufferMM *float64
+	start    *referenceframe.LinearInputs
+	origGoal referenceframe.FrameSystemPoses // goals are defined in frames willy nilly
+	goal     referenceframe.FrameSystemPoses // all in world
 
 	// Used to reject solutions that come from IK at the `process` stage.
 	rejectedSolutions []referenceframe.FrameSystemInputs
@@ -163,110 +161,6 @@ type PlanSegmentContext struct {
 	// the frame system (a door whose fixed transform is updated between plans,
 	// a tracked fixture) is invisible to inputs alone.
 	staticGeomHash uint64
-
-	// Must not use `OptGoal.GoalState`. Use `PlanSegmentContext.goal`. Linear constraints set
-	// `goal` appropriately, but the GoalState is the original end goal from the request.
-	OptGoal *IndividualGoal
-}
-
-func (psc *PlanSegmentContext) FS() *referenceframe.FrameSystem {
-	if psc.fs != nil {
-		return psc.fs
-	}
-
-	return psc.pc.fs
-}
-
-func (psc *PlanSegmentContext) GetCollisionBufferMM() float64 {
-	if psc.collisionBufferMM != nil {
-		return *psc.collisionBufferMM
-	}
-
-	return psc.pc.planOpts.CollisionBufferMM
-}
-
-func (psc *PlanSegmentContext) Constraints() *motionplan.Constraints {
-	if psc.OptGoal != nil {
-		return psc.OptGoal.Constraints
-	}
-
-	return psc.pc.request.Constraints
-}
-
-func NewPlanSegmentContextOptimized(ctx context.Context, pc *PlanContext, start *referenceframe.LinearInputs,
-	goal referenceframe.FrameSystemPoses, batchGoal *IndividualGoal,
-) (*PlanSegmentContext, error) {
-	_, span := trace.StartSpan(ctx, "NewPlanSegmentContext")
-	defer span.End()
-	psc := &PlanSegmentContext{
-		pc:       pc,
-		start:    start,
-		origGoal: goal,
-		fs:       batchGoal.FrameSystem,
-		OptGoal:  batchGoal,
-	}
-
-	var err error
-	// Translate user-stated goals into the world reference frame. Consider the case where one
-	// desires to move the gripper forward 100mm:
-	//
-	// `Move("gripper", PoseInFrame("gripper", {X: 100}))`.
-	//
-	// We must evaluate the goal position before moving, otherwise we'll be trying to hit a forever
-	// moving target.
-	psc.goal, err = translateGoalsToWorldPosition(psc.FS(), psc.start, psc.origGoal)
-	if err != nil {
-		return nil, err
-	}
-
-	psc.startPoses, err = start.ComputePoses(psc.FS())
-	if err != nil {
-		return nil, err
-	}
-
-	psc.motionChains, err = motionChainsFromPlanState(psc.FS(), goal)
-	if err != nil {
-		return nil, err
-	}
-
-	// TODO: this is duplicated work as it's also done in motionplan.NewConstraintChecker
-	frameSystemGeometries, err := referenceframe.FrameSystemGeometries(psc.FS(), start.ToFrameSystemInputs())
-	if err != nil {
-		return nil, err
-	}
-
-	movingRobotGeometries, staticRobotGeometries, movingFrameNames := psc.motionChains.geometries(psc.FS(), frameSystemGeometries)
-	psc.staticGeomHash = spatialmath.GeometrySetHash(staticRobotGeometries)
-
-	psc.Checker, err = motionplan.NewConstraintChecker(
-		batchGoal.CollisionBufferMM,
-		batchGoal.Constraints,
-		psc.startPoses,
-		goal,
-		psc.FS(),
-		movingRobotGeometries, staticRobotGeometries,
-		movingFrameNames,
-		start,
-		batchGoal.ObstaclesInWorldFrame,
-		pc.logger.Sublogger("constraint"),
-		pc.collisionCache,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	if pc.planOpts.CableConstraint {
-		err = psc.Checker.AddCableConstraint(psc.FS(), start, motionplan.CableConstraint{
-			MaxTwistDegs:  pc.planOpts.MaxCableTwistDegs,
-			ReferenceDegs: pc.planOpts.CableTwistReferenceDegs,
-			Frames:        pc.planOpts.CableConstraintFrames,
-		})
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	return psc, nil
 }
 
 // NewPlanSegmentContext returns a new PlanSegmentContext.

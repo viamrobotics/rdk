@@ -895,6 +895,7 @@ func TestOptimizedSequencePlanning(t *testing.T) {
 				ObstaclesInWorldFrame: request.ObstaclesInWorldFrame,
 				Constraints:           request.Constraints,
 				CollisionBufferMM:     collisionBufferMM,
+				Request:               request,
 			})
 		}
 	}
