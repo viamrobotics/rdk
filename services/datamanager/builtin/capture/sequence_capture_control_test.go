@@ -329,3 +329,27 @@ func TestSetActiveSequences_CancelOneOfTwo_OtherStaysOpen(t *testing.T) {
 	test.That(t, filepath.Ext(names[0]), test.ShouldEqual, data.InProgressSequenceFileExt)
 	test.That(t, readSeqFiles(t, c), test.ShouldBeEmpty)
 }
+
+func TestSetActiveSequences_RedoAfterCancel_Reopens(t *testing.T) {
+	c, clk := newCaptureForTest(t)
+	entry := sequence([]string{"episode:2"}, resources("camera-1", "GetImages"))
+
+	c.SetActiveSequences([]datamanager.SequenceReading{entry})
+	var cancelledID string
+	for _, seq := range c.openSequences {
+		cancelledID = seq.ID
+	}
+	clk.Add(5 * time.Second)
+	c.SetActiveSequences([]datamanager.SequenceReading{cancelled(entry)})
+	clk.Add(time.Second)
+	c.SetActiveSequences([]datamanager.SequenceReading{entry})
+
+	test.That(t, len(c.openSequences), test.ShouldEqual, 1)
+	for _, seq := range c.openSequences {
+		test.That(t, seq.ID, test.ShouldNotEqual, cancelledID)
+	}
+	names := sequenceFileNames(t, c)
+	test.That(t, len(names), test.ShouldEqual, 1)
+	test.That(t, filepath.Ext(names[0]), test.ShouldEqual, data.InProgressSequenceFileExt)
+	test.That(t, readSeqFiles(t, c), test.ShouldBeEmpty)
+}

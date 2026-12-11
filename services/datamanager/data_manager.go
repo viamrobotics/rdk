@@ -245,6 +245,7 @@ type SequenceReading struct {
 	// Resources are the resource/method pairs to include in the sequence. At least one is required.
 	Resources []ResourceMethod `json:"resources"`
 	// Cancelled discards the open sequence with the same resources and tags. A cancelled entry
-	// never opens a sequence, so a sensor may keep emitting it until the next episode ends.
+	// never opens a sequence, so a sensor should keep emitting it until the next sequence starts,
+	// then drop it: while it is emitted, a new sequence with identical resources and tags cannot open.
 	Cancelled bool `json:"cancelled,omitempty"`
 }
