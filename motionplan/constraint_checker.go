@@ -541,8 +541,7 @@ func NewCollisionConstraintFS(
 	coverTable *frameCoverTable,
 	logger logging.Logger,
 ) (CollisionConstraintFunc, error) {
-	ignoreCollisions, err := computeInitialCollisionsToIgnore(fs, moving, static,
-		collisionSpecifications, collisionBufferMM, logger)
+	ignoreCollisions, err := computeInitialCollisionsToIgnore(fs, moving, static, collisionSpecifications, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -772,12 +771,11 @@ func computeInitialCollisionsToIgnore(
 	fs *referenceframe.FrameSystem,
 	group1, group2 []spatialmath.Geometry,
 	collisionSpecifications []Collision,
-	collisionBufferMM float64,
 	logger logging.Logger,
 ) ([]Collision, error) {
-	// Geometries in collision at move start should thereafter be ignored
+	// Geometries in collision at move start should thereafter be ignored; being within the buffer doesn't count.
 	initialCollisions, _, err := checkCollisionsHinted(
-		group1, group2, nil, makeAllowedCollisionsLookup(collisionSpecifications), collisionBufferMM, true, nil, logger,
+		group1, group2, nil, makeAllowedCollisionsLookup(collisionSpecifications), defaultCollisionBufferMM, true, nil, logger,
 	)
 	if err != nil {
 		return nil, err
