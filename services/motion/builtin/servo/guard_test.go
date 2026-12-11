@@ -147,3 +147,42 @@ func TestGuardEscapeFromInside(t *testing.T) {
 	}
 	test.That(t, tcpXMM(t, m, r.l.Status().QCmd)-wall, test.ShouldBeGreaterThan, 0.0)
 }
+
+func TestGuardSlowsBeforeWall(t *testing.T) {
+	m := loadModel(t, "ur5e")
+	wall := tcpXMM(t, m, ur5eHome) - 40
+	guarded := newRig(t, rigOpts{cfg: func(c *LoopConfig) {
+		c.Clearance = planeClearance(m, wall, nil)
+		c.SlowZoneMM = 60
+	}})
+	free := newRig(t, rigOpts{})
+	p0, err := m.Transform(ur5eHome)
+	test.That(t, err, test.ShouldBeNil)
+	through := spatialmath.NewPose(p0.Point().Add(r3.Vector{X: -200}), p0.Orientation())
+	lastStep := func(r *rig) float64 {
+		pts := r.out.points()
+		prev := ur5eHome
+		if len(pts) > 1 {
+			prev = pts[len(pts)-2].Positions
+		}
+		n := 0.0
+		for i, v := range pts[len(pts)-1].Positions {
+			n += (v - prev[i]) * (v - prev[i])
+		}
+		return math.Sqrt(n)
+	}
+	slowed := false
+	for i := 0; i < 100; i++ {
+		for _, r := range []*rig{guarded, free} {
+			test.That(t, r.l.SetTarget(through, [6]float64{}), test.ShouldBeTrue)
+			test.That(t, r.tick(), test.ShouldBeNil)
+		}
+		sl := guarded.l.Status().ClearanceMM
+		gs, fs := lastStep(guarded), lastStep(free)
+		// g = slack/zone: at 8-15 mm of 60 the slow rule alone cuts the step to under 40% (the brake ramp alone leaves 50-80%)
+		if sl > 8 && sl < 15 && gs > 0 && gs < 0.4*fs {
+			slowed = true
+		}
+	}
+	test.That(t, slowed, test.ShouldBeTrue)
+}
