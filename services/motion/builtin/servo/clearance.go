@@ -76,7 +76,7 @@ func NewClearance(cfg ClearanceConfig, q0 []float64) (*Clearance, error) {
 			}
 			d, err := a.DistanceFrom(b)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("distance %s–%s: %w", a.Label(), b.Label(), err)
 			}
 			if d <= cfg.BufferMM || jointsApart(c.g.movers[a.Label()], c.g.movers[b.Label()]) <= neighbourJoints {
 				c.ignored[pairKey(a.Label(), b.Label())] = true
@@ -113,8 +113,8 @@ func (c *Clearance) Prepare(now time.Time) (Check, error) {
 		for _, g := range gif.Geometries() {
 			switch {
 			case c.g.own[frame] && !c.g.fixed[g.Label()]:
-				// recomputed per candidate
-			case c.g.fixed[g.Label()] || c.g.own[frame] || c.g.owner[frame] == "":
+				continue // recomputed per candidate
+			case c.g.fixed[g.Label()]:
 				static = append(static, g)
 			default:
 				st := states[c.g.owner[frame]]
@@ -122,7 +122,7 @@ func (c *Clearance) Prepare(now time.Time) (Check, error) {
 				if v == 0 {
 					v = c.cfg.OtherSpeedMPS
 				}
-				movers = append(movers, mover{g: g, mmPS: 1000 * v, extra: st.TBrake + now.Sub(st.At)})
+				movers = append(movers, mover{g: g, mmPS: 1000 * v, extra: st.TBrake + max(0, now.Sub(st.At))})
 			}
 		}
 	}
@@ -142,7 +142,7 @@ func (c *Clearance) Prepare(now time.Time) (Check, error) {
 		consider := func(a, b spatialmath.Geometry, stop float64) error {
 			d, err := a.DistanceFrom(b)
 			if err != nil {
-				return err
+				return fmt.Errorf("distance %s–%s: %w", a.Label(), b.Label(), err)
 			}
 			if s := d - stop; s < best {
 				best, pair = s, [2]string{a.Label(), b.Label()}
@@ -322,5 +322,5 @@ func pairKey(a, b string) [2]string {
 }
 
 // Check returns the minimum slack (mm; negative inside the margin) of the arm at q, given its own brake
-// time tSelf, and the geometry pair that set it.
+// time tSelf, and the geometry pair that set it. A Check is not safe for concurrent use.
 type Check func(q []float64, tSelf time.Duration) (slackMM float64, pair [2]string, err error)
