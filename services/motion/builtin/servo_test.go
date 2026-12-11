@@ -747,3 +747,71 @@ func TestServoStreamedSessionRefusesDoCommandWrites(t *testing.T) {
 	}
 	test.That(t, do(t, ms, DoServoStatus, map[string]interface{}{"session_id": id})["state"], test.ShouldNotBeEmpty)
 }
+
+func TestServoCellRefreshReadsIdleArms(t *testing.T) {
+	ms, _ := newServoService(t, nil, nil)
+	failed, err := ms.refreshCell(context.Background())
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, failed, test.ShouldBeEmpty)
+	fs, states := ms.cell.world()
+	test.That(t, fs, test.ShouldNotBeNil)
+	test.That(t, states["arm"].Q, test.ShouldResemble, []float64(servoHome))
+	test.That(t, states["arm"].SpeedMPS, test.ShouldEqual, 0.0)
+}
+
+func TestServoCellConcurrent(t *testing.T) {
+	ms, _ := newServoService(t, nil, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	var wg sync.WaitGroup
+	for i := 0; i < 3; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for ctx.Err() == nil {
+				ms.cell.publish("arm", servo.ArmState{Q: []float64(servoHome), At: time.Now()})
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for ctx.Err() == nil {
+				_, states := ms.cell.world()
+				for _, st := range states {
+					for _, q := range st.Q {
+						_ = q
+					}
+				}
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for ctx.Err() == nil {
+			_, err := ms.refreshCell(context.Background())
+			test.That(t, err, test.ShouldBeNil)
+		}
+	}()
+	wg.Wait()
+}
+
+func TestServoCellStopWaitsForPoller(t *testing.T) {
+	ms, _ := newServoService(t, nil, nil)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ms.cellJoin()
+		ms.stopCell()
+		ms.stopCell()
+		<-ms.cellLeave()
+		ms.cell.mu.Lock()
+		live := ms.cell.live
+		ms.cell.mu.Unlock()
+		test.That(t, live, test.ShouldEqual, 0)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stopCell/cellLeave blocked")
+	}
+}

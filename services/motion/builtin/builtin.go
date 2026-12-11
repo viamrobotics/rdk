@@ -255,6 +255,8 @@ type builtIn struct {
 
 	// Arm ownership: one holder (servo session, teleop or stream) per arm. Has its own lock.
 	reg registry
+	// cell is the joint snapshot shared by every servo session's clearance check.
+	cell servoCell
 }
 
 // NewBuiltIn returns a new move and grab service for the given robot.
@@ -407,6 +409,7 @@ func (ms *builtIn) Close(ctx context.Context) error {
 	err := ms.Stop(ctx, nil)
 	ms.abortStreams(ctx)
 	ms.reg.forgetAll()
+	ms.stopCell()
 
 	return err
 }

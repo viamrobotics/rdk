@@ -142,6 +142,13 @@ func (r *registry) bumpGen() {
 	r.gen++
 }
 
+// generation is the current registry generation.
+func (r *registry) generation() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.gen
+}
+
 // close marks the registry closed; later publishes fail.
 func (r *registry) close() {
 	r.mu.Lock()
