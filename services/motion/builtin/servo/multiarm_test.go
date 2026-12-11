@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/rand"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -101,6 +102,7 @@ func TestTwoLoopRace(t *testing.T) {
 	next := map[*Loop]time.Time{left: clk.Now(), right: clk.Now()}
 	period := map[*Loop]time.Duration{left: 20 * time.Millisecond, right: 33 * time.Millisecond}
 	minDist := math.Inf(1)
+	crossArm := false
 	for step := 0; step < 4000; step++ { // 4 s at 1 ms
 		clk.Advance(time.Millisecond)
 		for _, l := range []*Loop{left, right} {
@@ -111,11 +113,17 @@ func TestTwoLoopRace(t *testing.T) {
 			test.That(t, l.Tick(context.Background()), test.ShouldBeNil)
 			next[l] = clk.Now().Add(period[l] + time.Duration(rng.Intn(7)-3)*time.Millisecond)
 			minDist = math.Min(minDist, trueMinDist(t, w))
-			held[l] = held[l] || slices.Contains(l.Status().LimitedBy, LimitCollision)
+			if st := l.Status(); slices.Contains(st.LimitedBy, LimitCollision) {
+				held[l] = true
+				p := st.ClosestPair
+				crossArm = crossArm || (strings.HasPrefix(p[0], "left:") && strings.HasPrefix(p[1], "right:")) ||
+					(strings.HasPrefix(p[0], "right:") && strings.HasPrefix(p[1], "left:"))
+			}
 		}
 	}
 	test.That(t, held[left] && held[right], test.ShouldBeTrue) // the arms really met
-	test.That(t, minDist, test.ShouldBeGreaterThanOrEqualTo, buffer-1)
+	test.That(t, crossArm, test.ShouldBeTrue)
+	test.That(t, minDist, test.ShouldBeGreaterThanOrEqualTo, buffer)
 	test.That(t, left.Status().State, test.ShouldNotEqual, StateFaulted)
 	test.That(t, right.Status().State, test.ShouldNotEqual, StateFaulted)
 }
@@ -130,8 +138,6 @@ func TestSelfCollisionHolds(t *testing.T) {
 	test.That(t, err, test.ShouldBeNil)
 	fold := spatialmath.NewPose(r3.Vector{X: -80, Z: 60}, home.Orientation()) // into its own base
 	sawHold := false
-	c, err := NewClearance(ClearanceConfig{Arm: "left", BufferMM: 10, World: w.get}, ur5eHome)
-	test.That(t, err, test.ShouldBeNil)
 	for i := 0; i < 200; i++ {
 		clk.Advance(testDT)
 		test.That(t, l.SetTarget(fold, [6]float64{}), test.ShouldBeTrue)
@@ -139,12 +145,32 @@ func TestSelfCollisionHolds(t *testing.T) {
 		sawHold = sawHold || slices.Contains(l.Status().LimitedBy, LimitCollision)
 	}
 	test.That(t, sawHold, test.ShouldBeTrue)
-	check, err := c.Prepare(clk.Now())
-	test.That(t, err, test.ShouldBeNil)
+	chain := []string{"base_link", "shoulder_link", "upper_arm_link", "forearm_link", "wrist_1_link", "wrist_2_link", "ee_link"}
+	idx := func(label string) int {
+		for i, n := range chain {
+			if strings.HasSuffix(label, n) {
+				return i
+			}
+		}
+		return -1
+	}
 	for _, pt := range out.points() {
-		s, _, err := check(pt.Positions, 0)
+		in, err := inputsFor(w.fs, map[string]ArmState{"left": {Q: pt.Positions}, "right": {Q: ur5eHome}})
 		test.That(t, err, test.ShouldBeNil)
-		test.That(t, s, test.ShouldBeGreaterThan, -1.0)
+		geoms, err := referenceframe.FrameSystemGeometriesForFrames(w.fs, in.ToLinearInputs(), map[string]bool{"left": true})
+		test.That(t, err, test.ShouldBeNil)
+		gs := geoms["left"].Geometries()
+		for i, a := range gs {
+			for _, b := range gs[i+1:] {
+				ia, ib := idx(a.Label()), idx(b.Label())
+				if ia < 0 || ib < 0 || math.Abs(float64(ia-ib)) <= 2 {
+					continue
+				}
+				d, err := a.DistanceFrom(b)
+				test.That(t, err, test.ShouldBeNil)
+				test.That(t, d, test.ShouldBeGreaterThanOrEqualTo, 10.0-1)
+			}
+		}
 	}
 }
 
