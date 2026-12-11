@@ -30,6 +30,26 @@ func sequence(tags []string, resources ...datamanager.ResourceMethod) datamanage
 	return datamanager.SequenceReading{SequenceTags: tags, Resources: resources}
 }
 
+func cancelled(s datamanager.SequenceReading) datamanager.SequenceReading {
+	s.Cancelled = true
+	return s
+}
+
+// sequenceFileNames lists every file in c.captureDir/sequences/, any extension.
+func sequenceFileNames(t *testing.T, c *Capture) []string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(c.captureDir, data.SequencesDir))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	test.That(t, err, test.ShouldBeNil)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
 func resources(name, method string) datamanager.ResourceMethod {
 	return datamanager.ResourceMethod{ResourceName: name, MethodName: method}
 }
@@ -251,4 +271,18 @@ func TestOpenSequenceKey(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSetActiveSequences_CancelOpenSequence_NoFiles(t *testing.T) {
+	c, clk := newCaptureForTest(t)
+	entry := sequence([]string{"episode:1"}, resources("camera-1", "GetImages"))
+
+	c.SetActiveSequences([]datamanager.SequenceReading{entry})
+	test.That(t, len(sequenceFileNames(t, c)), test.ShouldEqual, 1)
+
+	clk.Add(5 * time.Second)
+	c.SetActiveSequences([]datamanager.SequenceReading{cancelled(entry)})
+
+	test.That(t, len(c.openSequences), test.ShouldEqual, 0)
+	test.That(t, sequenceFileNames(t, c), test.ShouldBeEmpty)
 }

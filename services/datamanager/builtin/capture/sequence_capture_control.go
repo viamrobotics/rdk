@@ -37,12 +37,42 @@ type ClosedSequence struct {
 
 // SetActiveSequences reconciles open sequences against the sensor's latest readings.
 // Newly-opened sequences are written to <id>.progseq; ended ones are written to <id>.seq
-// (and the matching .progseq is removed).
+// (and the matching .progseq is removed). A cancelled entry deletes the matching .progseq
+// without writing a .seq, and its key is not opened this tick even if also listed as active.
 func (c *Capture) SetActiveSequences(active []datamanager.SequenceReading) {
 	now := c.clk.Now()
+
+	cancelledKeys := make(map[openSequenceKey]struct{})
+	for _, s := range active {
+		if s.Cancelled {
+			cancelledKeys[newOpenSequenceKey(s)] = struct{}{}
+		}
+	}
+	for k := range cancelledKeys {
+		seq, open := c.openSequences[k]
+		if !open {
+			continue
+		}
+		c.logger.Infow("sequence cancelled",
+			"start_at", seq.StartAt,
+			"cancelled_at", now,
+			"resources", seq.Resources,
+			"tags", seq.SequenceTags,
+		)
+		// Forget it even if removal fails: sync never uploads a .progseq, and the startup
+		// orphan sweep moves any leftover to failed/.
+		if err := removeOpenSequence(c.captureDir, seq.ID); err != nil {
+			c.logger.Errorw("failed to remove cancelled sequence", "error", err, "id", seq.ID)
+		}
+		delete(c.openSequences, k)
+	}
+
 	activeKeys := make(map[openSequenceKey]struct{}, len(active))
 	for _, s := range active {
 		k := newOpenSequenceKey(s)
+		if _, isCancelled := cancelledKeys[k]; isCancelled {
+			continue
+		}
 		activeKeys[k] = struct{}{}
 		if _, exists := c.openSequences[k]; !exists {
 			seq := &OpenSequence{
