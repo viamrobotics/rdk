@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -514,6 +515,39 @@ func TestModManagerKill(t *testing.T) {
 	test.That(t, err, test.ShouldBeNil)
 	if err := kill(pid, syscall.SIGTERM); err != nil {
 		test.That(t, errors.Is(err, os.ErrProcessDone), test.ShouldBeFalse)
+	}
+}
+
+// A restart that fails after spawning must stop the new process, not the one already running.
+func TestFailedRestartStopsNewProcess(t *testing.T) {
+	// TCP mode so the failed process's address is still dialable if it leaks.
+	t.Setenv("VIAM_TCP_SOCKETS", "yes")
+	ctx := context.Background()
+	logger := logging.NewTestLogger(t)
+	parentAddr := setupSocketWithRobot(t)
+	mgr := setupModManager(t, ctx, parentAddr, logger, modmanageroptions.Options{})
+
+	modCfg := config.Module{Name: "test-module", ExePath: rtestutils.BuildTempModule(t, "module/testmodule")}
+	test.That(t, mgr.Add(ctx, modCfg), test.ShouldBeNil)
+	mod, ok := mgr.modules.Load(modCfg.Name)
+	test.That(t, ok, test.ShouldBeTrue)
+	running := mod.process
+
+	// A canceled context fails checkReady after the new process has started.
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	mgr.mu.Lock()
+	err := mgr.attemptRestart(canceledCtx, mod)
+	failedAddr := mod.addr
+	mgr.mu.Unlock()
+	test.That(t, err, test.ShouldNotBeNil)
+
+	test.That(t, mod.process, test.ShouldEqual, running)
+	test.That(t, running.Status(), test.ShouldBeNil)
+	//nolint:noctx
+	if conn, err := net.Dial("tcp", failedAddr); err == nil {
+		test.That(t, conn.Close(), test.ShouldBeNil)
+		t.Fatal("failed restart's process is still running")
 	}
 }
 
