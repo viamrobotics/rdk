@@ -11,9 +11,9 @@ import (
 // Caller is everyone a request must be authorized as: connection and proxy-callers.
 type Caller struct {
 	Identity Identity
-    // ProxyCallers are the labeled callers, as identityPerms lookup keys: only Entity (api-key-id)
-    // or AppUserID (app-user-id) is set. They are not connection identities; Identity methods such
-    // as Authenticated do not apply, and they must only be checked via permsForProxyCaller.
+	// ProxyCallers are the labeled callers, as identityPerms lookup keys: only Entity (api-key-id)
+	// or AppUserID (app-user-id) is set. They are not connection identities; Identity methods such
+	// as Authenticated do not apply, and they must only be checked via ownPermsFor.
 	ProxyCallers []Identity
 	// InvalidProxyCallers is set as long as one proxy caller in the chain could not
 	// provide a valid key-id pair.
@@ -40,9 +40,9 @@ func parseProxyCaller(label string) (Identity, error) {
 		return Identity{}, fmt.Errorf("malformed %s value %q", ProxyCallerMetadataKey, label)
 	}
 	switch userType {
-	case authTypeAPIKeyID:
+	case AuthTypeAPIKeyID:
 		return Identity{Entity: id}, nil
-	case authTypeAppUserID:
+	case AuthTypeAppUserID:
 		return Identity{AppUserID: id}, nil
 	default:
 		return Identity{}, fmt.Errorf("unknown user type in %s value %q", ProxyCallerMetadataKey, label)
@@ -54,9 +54,9 @@ func (c Caller) ProxyCallerLabels() []string {
 	labels := make([]string, 0, len(c.ProxyCallers))
 	for _, id := range c.ProxyCallers {
 		if id.AppUserID != "" {
-			labels = append(labels, authTypeAppUserID+"/"+id.AppUserID)
+			labels = append(labels, AuthTypeAppUserID+"/"+id.AppUserID)
 		} else {
-			labels = append(labels, authTypeAPIKeyID+"/"+id.Entity)
+			labels = append(labels, AuthTypeAPIKeyID+"/"+id.Entity)
 		}
 	}
 	return labels
