@@ -110,7 +110,6 @@ func TestGuardBrakesFromSpeed(t *testing.T) {
 		limited = limited || slices.Contains(r.l.Status().LimitedBy, LimitCollision)
 		minSlack = math.Min(minSlack, tcpXMM(t, m, r.l.Status().QCmd)-wall)
 	}
-	t.Logf("min slack %.2f", minSlack)
 	for _, pt := range r.out.points() {
 		test.That(t, tcpXMM(t, m, pt.Positions)-wall, test.ShouldBeGreaterThan, -1.0)
 	}
@@ -185,4 +184,28 @@ func TestGuardSlowsBeforeWall(t *testing.T) {
 		}
 	}
 	test.That(t, slowed, test.ShouldBeTrue)
+}
+
+func TestGuardFlatSlackInsideMarginMoves(t *testing.T) {
+	m := loadModel(t, "ur5e")
+	n := 0.0
+	r := newRig(t, rigOpts{cfg: func(c *LoopConfig) {
+		c.SlowZoneMM = 60
+		c.Clearance = func(time.Time) (Check, error) {
+			return func([]float64, time.Duration) (float64, [2]string, error) {
+				n++
+				return -5 - 1e-9*n, [2]string{"link", "table"}, nil // inside the margin, motion-independent, noise reads deeper each call
+			}, nil
+		}
+	}})
+	p0, err := m.Transform(ur5eHome)
+	test.That(t, err, test.ShouldBeNil)
+	side := spatialmath.NewPose(p0.Point().Add(r3.Vector{Y: 50}), p0.Orientation())
+	for i := 0; i < 100; i++ {
+		test.That(t, r.l.SetTarget(side, [6]float64{}), test.ShouldBeTrue)
+		test.That(t, r.tick(), test.ShouldBeNil)
+	}
+	p1, _, err := FK(m, r.l.Status().QCmd)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, p1.Y*mmPerM-p0.Point().Y, test.ShouldBeGreaterThan, 10.0)
 }
