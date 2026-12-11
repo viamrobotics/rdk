@@ -679,8 +679,20 @@ jobs:
       - name: Fix cache ownership
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" ~/arm32-cache
+      # Saves are skipped when:
+      #   - the run is for a tag: the entry could not be restored by other refs
+      #     but would still count against the repository cache quota.
+      #   - the run is for a pull request: those runs only get read access to
+      #     the cache, so the save is denied after compressing the whole entry.
+      #   - the job was cancelled: the runner stops the docker CLI but not the
+      #     container, which may still be writing into the cache dirs.
+      # Failed test runs still save, since the build and module caches are valid.
       - name: Save go cache
-        if: always() && steps.gocache.outputs.cache-hit != 'true'
+        if: >-
+          !cancelled()
+          && github.ref_type != 'tag'
+          && !startsWith(github.event_name, 'pull_request')
+          && steps.gocache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |
@@ -688,7 +700,11 @@ jobs:
             ~/arm32-cache/gobuild
           key: ${{ steps.gocache.outputs.cache-primary-key }}
       - name: Save mise cache
-        if: always() && steps.misecache.outputs.cache-hit != 'true'
+        if: >-
+          !cancelled()
+          && github.ref_type != 'tag'
+          && !startsWith(github.event_name, 'pull_request')
+          && steps.misecache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |
