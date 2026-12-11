@@ -42,7 +42,7 @@ Use what you have, in this order:
 - Run `viam whoami` first. It prints the logged-in email, or `key-<id>` for an API key.
 - `viam login` opens a browser. Without one, run `viam login --no-browser` and give the user the URL it prints, or log in with an API key the user provides: `viam login api-key --key-id=<id> --key=<key>`.
 - Never create API keys yourself (`viam organizations|locations|machines api-key create`). If there is no login and no key, ask the user to run `viam login` or to give you a key.
-- Find IDs in order: `viam organizations list`, `viam locations list`, `viam machines list --organization=<org> --location=<location>`, then `viam machines part list --machine=<machine>`.
+- Find IDs in order, each with `--format=json`: `viam organizations list`, `viam locations list`, `viam machines list --organization=<org> --location=<location>`, then `viam machines part list --machine=<machine>`.
 - `viam defaults set-org` and `viam defaults set-location` save flags you would otherwise repeat.
 
 Never guess an ID, and never print a key or secret into the conversation.
@@ -52,13 +52,13 @@ Never guess an ID, and never print a key or secret into the conversation.
 ### Check a machine's health
 
 - **MCP:** `list_machines` to find it, then `read_part_status`. Status is cloud connectivity only (online, offline, awaiting setup, last online); use `read_machine_api` for the state of a resource.
-- **CLI:** `viam machines status --machine=<machine>` prints the machine and each of its parts with a "Last Access" time. A recent time means the part is connected; one minutes or more old means it is probably offline. `viam machines part status --part=<part>` prints the same for one part.
+- **CLI:** `viam machines status --machine=<machine> --format=json` returns the machine and each of its parts with `online_state` (`ONLINE_STATE_ONLINE`, `ONLINE_STATE_OFFLINE` or `ONLINE_STATE_AWAITING_SETUP`) and `last_access`. `viam machines part status --part=<part>` prints one part's "Last Access" time as text only: a time minutes or more old means it is probably offline.
 
 ### Debug a machine that misbehaves
 
 Work from the outside in: is it online, what do the logs say, and what is it configured to run.
 
-1. **Status:** `read_part_status`, or `viam machines status --machine=<machine>`. An offline part can't run anything; check its network and that `viam-server` is running.
+1. **Status:** `read_part_status`, or `viam machines status --machine=<machine> --format=json`. An offline part can't run anything; check its network and that `viam-server` is running.
 2. **Logs:** `read_machine_logs` (newest first, last 24 hours, filter by level), or `viam machines part logs --part=<part> --errors`.
 3. **Config:** `read_machine_config` returns each part's saved config, including fragment imports and their overwrites.
 4. **Resource docs:** `get_registry_item_information` explains a model from the registry; `read_viam_docs` searches the Viam docs.
@@ -101,7 +101,9 @@ For filters, tags, deletes, datasets, sequences, data pipelines and training, re
 
 ## Using the CLI from an agent
 
-- Output is text written for people. Only `viam machines logs --format=json` (machine-level logs, not `machines part logs`), `machines part run`, `machines part config` and `fragment get` print JSON. Match on known lines such as `created new machine with id <uuid>`.
+- Pass `--format=json` to `organizations list`, `locations list`, `machines list`, `machines part list`, `machines status` and `machines logs` (machine-level logs, not `machines part logs`), and read the JSON instead of the text. Times are RFC 3339 UTC.
+- `machines part run`, `machines part config` and `fragment get` always print JSON. Other commands print text written for people; match on known lines such as `created new machine with id <uuid>`.
+- An older CLI rejects `--format` on the list and status commands. Ask the user to update it, or read the text output.
 - The exit code is non-zero on failure.
 - Commands that open a form when run in a terminal (`module generate`, `machines part add-trigger`) need all their flags instead. `machines part cp` needs `--no-progress`.
 
