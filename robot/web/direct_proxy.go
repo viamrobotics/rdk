@@ -11,19 +11,20 @@ import (
 )
 
 // remoteTargetedBy returns the configured remote serving the resource that req addresses, or "" if
-// it addresses a local resource or none. It resolves the name exactly as the resource servers do
-// (see resourceGetterForAPI), so a remote resource is detected whether the caller names it bare or
-// with its configured prefix.
+// it addresses a local resource or none. A remote resource is detected whether the caller names it
+// bare or with its configured prefix.
 func (svc *webService) remoteTargetedBy(fullMethod string, req interface{}) string {
 	name := resourceNameFromRequest(fullMethod, req)
 	if name == "" {
 		return ""
 	}
-	rpcAPI, _, err := robot.TypeAndMethodDescFromMethod(svc.r, fullMethod)
-	if err != nil {
+	// Only resource APIs address a resource by name. Other services' requests can carry a camera's
+	// name too (StreamService's AddStream, GetStreamOptions), and the calls this machine then makes
+	// to that camera on its own behalf must not be labeled with the caller.
+	if _, _, err := robot.TypeAndMethodDescFromMethod(svc.r, fullMethod); err != nil {
 		return ""
 	}
-	remote, err := svc.r.RemoteBySimpleNameAndAPI(name, rpcAPI.API)
+	remote, err := svc.r.RemoteBySimpleName(name)
 	if err != nil {
 		return ""
 	}
