@@ -94,6 +94,19 @@ func TestBuiltInReconfigureComposite(t *testing.T) {
 	// The kinematic sub is kept even when it is the non-canonical API (gantry under a camera-canonical
 	// composite).
 	test.That(t, svc.components["noncanon"], test.ShouldEqual, ncGantry)
+
+	// "duo": a composite of two kinematic APIs, arm + gripper. The arm (sorted first) owns the frame,
+	// whatever order the deps map iterates in.
+	gripperAPI := resource.APINamespaceRDK.WithComponentType("gripper")
+	duoArm := &kinematicRes{Named: resource.NewName(armAPI, "duo").AsNamed()}
+	duoGripper := &kinematicRes{Named: resource.NewName(gripperAPI, "duo").AsNamed()}
+	deps[resource.NewName(armAPI, "duo")] = duoArm
+	deps[resource.NewName(gripperAPI, "duo")] = duoGripper
+	for range 50 {
+		err = svc.BuiltInReconfigure(ctx, deps, resource.Config{ConvertedAttributes: &Config{}})
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, svc.components["duo"], test.ShouldEqual, duoArm)
+	}
 }
 
 // TestFrameContribution checks the helper that resolves a resource's frame contribution across every API

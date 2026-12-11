@@ -4,6 +4,7 @@ package framesystem
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -355,11 +356,17 @@ func (svc *frameSystemService) BuiltInReconfigure(ctx context.Context, deps reso
 	_, span := trace.StartSpan(ctx, "services::framesystem::Reconfigure")
 	defer span.End()
 
-	// svc.components maps a short resource name to its kinematic handle for CurrentInputs.
+	// svc.components maps a short resource name to its kinematic handle for CurrentInputs. A composite
+	// arrives once per API; the first InputEnabled sub in ownership order owns the frame.
 	svc.components = make(map[string]InputEnabled)
-	for name, dep := range deps {
-		kinematic, ok := dep.(InputEnabled)
+	names := slices.Collect(maps.Keys(deps))
+	SortForFrameOwnership(names)
+	for _, name := range names {
+		kinematic, ok := deps[name].(InputEnabled)
 		if !ok {
+			continue
+		}
+		if _, taken := svc.components[name.Name]; taken {
 			continue
 		}
 		svc.components[name.Name] = kinematic
