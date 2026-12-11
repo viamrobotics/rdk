@@ -331,7 +331,7 @@ func (ms *builtIn) BuiltInReconfigure(
 	ms.slamServices = slamServices
 	ms.visionServices = visionServices
 	for name := range ms.components {
-		if _, ok := componentMap[name]; !ok {
+		if _, ok := components[name]; !ok {
 			gone = append(gone, name)
 		}
 	}
@@ -342,7 +342,7 @@ func (ms *builtIn) BuiltInReconfigure(
 			stopping = append(stopping, e) // still wait, so forget runs after its release
 			continue
 		}
-		if ms.servoSurvives(ctx, ms.components[arm], componentMap[arm], e) {
+		if ms.servoSurvives(ctx, ms.components[arm], components[arm], e) {
 			ms.logger.Infof("servo session %s on %q kept across reconfigure", e.id, arm)
 			continue
 		}
