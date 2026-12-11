@@ -457,26 +457,26 @@ func (l *Loop) Tick(ctx context.Context) error {
 		}
 	}
 	step, by := l.limits.Apply(l.qCmd, dq, l.lastStep, l.dt)
-	g, tSent, slack, pair := 1.0, time.Duration(0), math.NaN(), [2]string{}
+	gr := guardResult{step: step, by: by, g: 1, slack: math.NaN()}
 	if l.cfg.Clearance != nil {
-		gr, cerr := l.guard(start, dq, step, by)
-		step, by, g, tSent, slack, pair = gr.step, gr.by, gr.g, gr.tSent, gr.slack, gr.pair
+		var cerr error
+		gr, cerr = l.guard(start, dq, step, by)
 		if cerr != nil && !failed { // counted with solver failures, before the maxSolverFail check below
 			failed, serr = true, fmt.Errorf("clearance: %w", cerr)
 			l.failStreak++
 		}
 	} else if l.cfg.Publish != nil {
-		_, _, tSent, _ = l.brakeEnd(step)
+		_, _, gr.tSent, _ = l.brakeEnd(step)
 	}
 	if !failed {
 		l.failStreak = 0
 	}
-	limited := by != 0 || g < 1
+	limited := gr.by != 0 || gr.g < 1
 	// 4. send one point
 	pt := streaming.Point{
-		Positions: make([]float64, len(step)), Velocities: make([]float64, len(step)), Accelerations: make([]float64, len(step)),
+		Positions: make([]float64, len(gr.step)), Velocities: make([]float64, len(gr.step)), Accelerations: make([]float64, len(gr.step)),
 	}
-	for i, s := range step {
+	for i, s := range gr.step {
 		pt.Positions[i], pt.Velocities[i], pt.Accelerations[i] = l.qCmd[i]+s, s/l.dt, (s-l.lastStep[i])/(l.dt*l.dt)
 	}
 	pt.Time = max(start.Sub(l.cfg.T0)+l.cfg.Lead, l.lastTime+time.Microsecond)
@@ -490,9 +490,9 @@ func (l *Loop) Tick(ctx context.Context) error {
 	}
 	l.lastTime = pt.Time
 	copy(l.qCmd, pt.Positions)
-	copy(l.lastStep, step)
+	copy(l.lastStep, gr.step)
 	if l.cfg.Publish != nil {
-		l.cfg.Publish(slices.Clone(l.qCmd), tSent)
+		l.cfg.Publish(slices.Clone(l.qCmd), gr.tSent)
 	}
 	if failed && l.failStreak >= maxSolverFail { // the braking point is sent first
 		l.mu.Lock()
@@ -536,16 +536,16 @@ func (l *Loop) Tick(ctx context.Context) error {
 		{by&LimitedJointSpeed != 0, LimitJointSpeed},
 		{info.TCPCapped, LimitTCPSpeed},
 		{info.Damping > 0, LimitSingularity},
-		{g < 1, LimitCollision},
+		{gr.g < 1, LimitCollision},
 	} {
 		if c.on {
 			st.LimitedBy = append(st.LimitedBy, c.by)
 		}
 	}
-	st.ClearanceMM, st.ClosestPair = slack, pair
+	st.ClearanceMM, st.ClosestPair = gr.slack, gr.pair
 	st.QCmd, st.QMeas = slices.Clone(l.qCmd), slices.Clone(qm)
 	l.lastReach = ms.convDeg * math.Pi / 180
-	ms.stall.asked = l.asked(ms, ff, scale*g*speedCapFraction(dq, step, by))
+	ms.stall.asked = l.asked(ms, ff, scale*gr.g*speedCapFraction(dq, gr.step, gr.by))
 	l.state = l.nextState(ms, ff != [6]float64{})
 	return nil
 }
@@ -676,93 +676,6 @@ func speedCapFraction(dq, step []float64, by Limited) float64 {
 		return 1
 	}
 	return math.Min(1, math.Sqrt(got/want))
-}
-
-// brakeEnd is where the arm rests if it sends step from qCmd and then brakes: the sent joints q1, the brake
-// tail's end, and the brake time. ok is false when the brake tail is degenerate.
-func (l *Loop) brakeEnd(step []float64) (q1, end []float64, t time.Duration, ok bool) {
-	q1 = make([]float64, len(step))
-	for i := range step {
-		q1[i] = l.qCmd[i] + step[i]
-	}
-	tail := l.limits.BrakeTail(q1, step, l.dt)
-	if tail == nil && slices.ContainsFunc(step, func(v float64) bool { return v != 0 }) {
-		return q1, q1, 0, false
-	}
-	end = slices.Clone(q1)
-	for _, s := range tail {
-		for i := range s {
-			end[i] += s[i]
-		}
-	}
-	return q1, end, time.Duration(float64(len(tail)) * l.dt * float64(time.Second)), true
-}
-
-// guardResult is the step the guard lets through and what it measured.
-type guardResult struct {
-	step  []float64
-	by    Limited
-	g     float64       // share of the solver's step let through: 1 clear, (0, 1) slowing, 0 braking
-	tSent time.Duration // brake time of the step sent
-	slack float64       // mm, of the state sent
-	pair  [2]string
-}
-
-// guard applies the slow-then-stop rule to the limited step: a step that loses clearance inside the
-// slow zone is scaled down, and a step whose brake tail would end inside the margin (or, already inside,
-// deeper than now) is replaced by braking. Every state sent this way can still brake clear.
-func (l *Loop) guard(now time.Time, dq, step []float64, by Limited) (guardResult, error) {
-	check, err := l.cfg.Clearance(now)
-	brake := func(cause error) (guardResult, error) {
-		s, b := l.limits.Apply(l.qCmd, make([]float64, len(dq)), l.lastStep, l.dt)
-		q1, _, t, _ := l.brakeEnd(s)
-		r := guardResult{step: s, by: b, tSent: t, slack: math.NaN()}
-		if cause == nil {
-			if sl, p, err := check(q1, t); err == nil {
-				r.slack, r.pair = sl, p
-			}
-		}
-		return r, cause
-	}
-	if err != nil {
-		return brake(err)
-	}
-	g := 1.0
-	q1, end, t, ok := l.brakeEnd(step)
-	s0, _, err := check(l.qCmd, t)
-	if err != nil {
-		return brake(err)
-	}
-	s1, pair, err := check(q1, t)
-	if err != nil {
-		return brake(err)
-	}
-	if s1 < s0 && s1 < l.cfg.SlowZoneMM {
-		g = math.Max(0, s1/l.cfg.SlowZoneMM)
-		scaled := make([]float64, len(dq))
-		for i := range dq {
-			scaled[i] = dq[i] * g
-		}
-		step, by = l.limits.Apply(l.qCmd, scaled, l.lastStep, l.dt)
-		q1, end, t, ok = l.brakeEnd(step)
-		if s0, _, err = check(l.qCmd, t); err != nil {
-			return brake(err)
-		}
-		if s1, pair, err = check(q1, t); err != nil {
-			return brake(err)
-		}
-	}
-	if !ok {
-		return brake(nil)
-	}
-	se, _, err := check(end, t)
-	if err != nil {
-		return brake(err)
-	}
-	if se < math.Min(0, s0) {
-		return brake(nil)
-	}
-	return guardResult{step: step, by: by, g: g, tSent: t, slack: s1, pair: pair}, nil
 }
 
 // asked is how far, in mm + deg, this tick's control law asks the tool to move: the feed-forward plus gain

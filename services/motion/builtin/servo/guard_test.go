@@ -2,6 +2,7 @@ package servo
 
 import (
 	"errors"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -90,4 +91,59 @@ func TestGuardNilKeepsBehavior(t *testing.T) {
 	st := r.l.Status()
 	test.That(t, slices.Contains(st.LimitedBy, LimitCollision), test.ShouldBeFalse)
 	test.That(t, st.ClosestPair, test.ShouldResemble, [2]string{})
+}
+
+func TestGuardBrakesFromSpeed(t *testing.T) {
+	m := loadModel(t, "ur5e")
+	wall := tcpXMM(t, m, ur5eHome) - 100
+	r := newRig(t, rigOpts{cfg: func(c *LoopConfig) {
+		c.Clearance = planeClearance(m, wall, nil)
+		c.SlowZoneMM = 1
+	}})
+	p0, err := m.Transform(ur5eHome)
+	test.That(t, err, test.ShouldBeNil)
+	through := spatialmath.NewPose(p0.Point().Add(r3.Vector{X: -500}), p0.Orientation())
+	limited, minSlack := false, math.Inf(1)
+	for i := 0; i < 150; i++ {
+		test.That(t, r.l.SetTarget(through, [6]float64{}), test.ShouldBeTrue)
+		test.That(t, r.tick(), test.ShouldBeNil)
+		limited = limited || slices.Contains(r.l.Status().LimitedBy, LimitCollision)
+		minSlack = math.Min(minSlack, tcpXMM(t, m, r.l.Status().QCmd)-wall)
+	}
+	t.Logf("min slack %.2f", minSlack)
+	for _, pt := range r.out.points() {
+		test.That(t, tcpXMM(t, m, pt.Positions)-wall, test.ShouldBeGreaterThan, -1.0)
+	}
+	test.That(t, limited, test.ShouldBeTrue)
+}
+
+func TestGuardEscapeFromInside(t *testing.T) {
+	m := loadModel(t, "ur5e")
+	wall := tcpXMM(t, m, ur5eHome) + 20
+	setup := func() (*rig, spatialmath.Pose) {
+		r := newRig(t, rigOpts{cfg: func(c *LoopConfig) {
+			c.Clearance = planeClearance(m, wall, nil)
+			c.SlowZoneMM = 60
+		}})
+		p0, err := m.Transform(ur5eHome)
+		test.That(t, err, test.ShouldBeNil)
+		return r, p0
+	}
+	r, p0 := setup()
+	deeper := spatialmath.NewPose(p0.Point().Add(r3.Vector{X: -100}), p0.Orientation())
+	for i := 0; i < 50; i++ {
+		test.That(t, r.l.SetTarget(deeper, [6]float64{}), test.ShouldBeTrue)
+		test.That(t, r.tick(), test.ShouldBeNil)
+	}
+	for _, pt := range r.out.points() {
+		test.That(t, tcpXMM(t, m, pt.Positions)-wall, test.ShouldBeGreaterThan, -20.5)
+	}
+
+	r, p0 = setup()
+	out := spatialmath.NewPose(p0.Point().Add(r3.Vector{X: 100}), p0.Orientation())
+	for i := 0; i < 50; i++ {
+		test.That(t, r.l.SetTarget(out, [6]float64{}), test.ShouldBeTrue)
+		test.That(t, r.tick(), test.ShouldBeNil)
+	}
+	test.That(t, tcpXMM(t, m, r.l.Status().QCmd)-wall, test.ShouldBeGreaterThan, 0.0)
 }
