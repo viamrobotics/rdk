@@ -286,3 +286,46 @@ func TestSetActiveSequences_CancelOpenSequence_NoFiles(t *testing.T) {
 	test.That(t, len(c.openSequences), test.ShouldEqual, 0)
 	test.That(t, sequenceFileNames(t, c), test.ShouldBeEmpty)
 }
+
+func TestSetActiveSequences_CancelWithNothingOpen_NoOp(t *testing.T) {
+	c, clk := newCaptureForTest(t)
+	entry := cancelled(sequence([]string{"episode:1"}, resources("camera-1", "GetImages")))
+
+	c.SetActiveSequences([]datamanager.SequenceReading{entry})
+	clk.Add(100 * time.Millisecond)
+	c.SetActiveSequences([]datamanager.SequenceReading{entry})
+
+	test.That(t, len(c.openSequences), test.ShouldEqual, 0)
+	test.That(t, sequenceFileNames(t, c), test.ShouldBeEmpty)
+}
+
+func TestSetActiveSequences_ActiveAndCancelledSameKey_CancelWins(t *testing.T) {
+	c, clk := newCaptureForTest(t)
+	entry := sequence([]string{"episode:1"}, resources("camera-1", "GetImages"))
+
+	c.SetActiveSequences([]datamanager.SequenceReading{entry})
+	clk.Add(5 * time.Second)
+	c.SetActiveSequences([]datamanager.SequenceReading{entry, cancelled(entry)})
+
+	test.That(t, len(c.openSequences), test.ShouldEqual, 0)
+	test.That(t, sequenceFileNames(t, c), test.ShouldBeEmpty)
+}
+
+func TestSetActiveSequences_CancelOneOfTwo_OtherStaysOpen(t *testing.T) {
+	c, clk := newCaptureForTest(t)
+	a := sequence([]string{"a"}, resources("camera-1", "GetImages"))
+	b := sequence([]string{"b"}, resources("arm-1", "JointPositions"))
+
+	c.SetActiveSequences([]datamanager.SequenceReading{a, b})
+	clk.Add(5 * time.Second)
+	c.SetActiveSequences([]datamanager.SequenceReading{cancelled(a), b})
+
+	test.That(t, len(c.openSequences), test.ShouldEqual, 1)
+	for _, seq := range c.openSequences {
+		test.That(t, seq.SequenceTags, test.ShouldResemble, []string{"b"})
+	}
+	names := sequenceFileNames(t, c)
+	test.That(t, len(names), test.ShouldEqual, 1)
+	test.That(t, filepath.Ext(names[0]), test.ShouldEqual, data.InProgressSequenceFileExt)
+	test.That(t, readSeqFiles(t, c), test.ShouldBeEmpty)
+}
