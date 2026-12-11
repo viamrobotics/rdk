@@ -94,3 +94,11 @@ func testLimits(t testing.TB, m referenceframe.Model) Limits {
 	test.That(t, err, test.ShouldBeNil)
 	return l
 }
+
+// loadModelNamed is loadModel("ur5e") with the model named name, so two arms' geometry labels differ.
+func loadModelNamed(t testing.TB, name string) referenceframe.Model {
+	t.Helper()
+	m, err := kinematics.ModelFromName("ur5e", name)
+	test.That(t, err, test.ShouldBeNil)
+	return m
+}
