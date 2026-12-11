@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	rgrpc "go.viam.com/rdk/grpc"
 	"go.viam.com/rdk/resource"
 	"go.viam.com/rdk/robot"
 	"go.viam.com/rdk/session"
@@ -104,8 +105,10 @@ func (rc *RobotClient) sessionMetadata(ctx context.Context, method string) (cont
 		startReq.Resume = rc.currentSessionID
 	}
 
+	// The session is shared by every later call through this client, so it is started on this
+	// machine's behalf rather than labeled with the caller whose request happened to need it first.
 	startResp, err := rc.client.StartSession(
-		ctx,
+		rgrpc.ContextWithoutDirectProxyCall(ctx),
 		&startReq,
 		grpc_retry.WithMax(5),
 		grpc_retry.WithCodes(codes.InvalidArgument),
