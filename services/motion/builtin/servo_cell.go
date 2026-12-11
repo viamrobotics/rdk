@@ -176,7 +176,7 @@ func (ms *builtIn) stopCell() {
 	c := &ms.cell
 	c.mu.Lock()
 	cancel, done := c.cancel, c.done
-	c.live, c.cancel, c.closed = 0, nil, true
+	c.cancel, c.closed = nil, true
 	c.mu.Unlock()
 	if cancel != nil {
 		cancel()
