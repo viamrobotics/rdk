@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.viam.com/rdk/referenceframe"
@@ -27,6 +28,15 @@ type servoCell struct {
 	live   int
 	cancel context.CancelFunc
 	done   chan struct{}
+	// closed is set by stopCell; cellJoin starts nothing afterwards.
+	closed bool
+	// pending is a fetched frame system whose swap was refused (a DoF frame not yet read), kept so later
+	// refreshes reuse it instead of refetching; pendingGen is the registry generation it was fetched at.
+	pending    *referenceframe.FrameSystem
+	pendingGen uint64
+	warned     bool // a refused swap has been logged since the last swap
+	// pollerExited counts poller goroutines that have returned.
+	pollerExited atomic.Int32
 }
 
 func (c *servoCell) publish(name string, st servo.ArmState) {
@@ -50,10 +60,17 @@ func (c *servoCell) world() (*referenceframe.FrameSystem, map[string]servo.ArmSt
 func (ms *builtIn) refreshCell(ctx context.Context) (map[string]error, error) {
 	c := &ms.cell
 	gen := ms.reg.generation()
+	var fs *referenceframe.FrameSystem
 	c.mu.Lock()
-	fs, stale := c.fs, c.fs == nil || c.gen != gen
+	stale := c.fs == nil || c.gen != gen
+	switch {
+	case !stale:
+		fs = c.fs
+	case c.pending != nil && c.pendingGen == gen:
+		fs = c.pending
+	}
 	c.mu.Unlock()
-	if stale {
+	if fs == nil {
 		fctx, cancel := context.WithTimeout(ctx, servoCellFSTimeout)
 		ms.mu.RLock()
 		nfs, err := ms.getFrameSystem(fctx, nil)
@@ -65,18 +82,25 @@ func (ms *builtIn) refreshCell(ctx context.Context) (map[string]error, error) {
 		fs = nfs
 	}
 	failed := ms.readIdleFrames(ctx, fs)
-	if stale { // swap only once every DoF frame has joints, so running checks never see a frame without state
+	if stale { // swap only once every DoF frame has its joints, so running checks never see a frame without state
 		c.mu.Lock()
 		complete := true
 		for _, name := range fs.FrameNames() {
-			if len(fs.Frame(name).DoF()) > 0 && c.states[name].Q == nil {
+			if dof := len(fs.Frame(name).DoF()); dof > 0 && len(c.states[name].Q) != dof {
 				complete = false
 			}
 		}
+		warn := false
 		if complete || c.fs == nil {
-			c.fs, c.gen = fs, gen
+			c.fs, c.gen, c.pending, c.warned = fs, gen, nil, false
+		} else {
+			c.pending, c.pendingGen = fs, gen
+			warn, c.warned = !c.warned, true
 		}
 		c.mu.Unlock()
+		if warn {
+			ms.logger.Warnf("servo cell: frame system swap refused, unreadable frames: %v", failed)
+		}
 	}
 	return failed, nil
 }
@@ -118,6 +142,9 @@ func (ms *builtIn) cellJoin() {
 	c := &ms.cell
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.closed {
+		return
+	}
 	c.live++
 	if c.live > 1 {
 		return
@@ -149,16 +176,19 @@ func (ms *builtIn) stopCell() {
 	c := &ms.cell
 	c.mu.Lock()
 	cancel, done := c.cancel, c.done
-	c.live, c.cancel = 0, nil
+	c.live, c.cancel, c.closed = 0, nil, true
 	c.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if done != nil { // an exiting poller may already be cancelled by the last cellLeave; a closed channel receives again
 		<-done
 	}
 }
 
 func (ms *builtIn) pollCell(ctx context.Context, done chan struct{}) {
 	defer close(done)
+	defer ms.cell.pollerExited.Add(1) // runs before close(done), so a waiter sees the count
 	t := time.NewTicker(time.Second / servoMaxRateHz)
 	defer t.Stop()
 	for {

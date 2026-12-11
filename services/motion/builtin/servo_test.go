@@ -764,6 +764,7 @@ func TestServoCellConcurrent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	var wg sync.WaitGroup
+	var refreshErrs atomic.Int32
 	for i := 0; i < 3; i++ {
 		wg.Add(2)
 		go func() {
@@ -788,11 +789,13 @@ func TestServoCellConcurrent(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for ctx.Err() == nil {
-			_, err := ms.refreshCell(context.Background())
-			test.That(t, err, test.ShouldBeNil)
+			if _, err := ms.refreshCell(context.Background()); err != nil {
+				refreshErrs.Add(1)
+			}
 		}
 	}()
 	wg.Wait()
+	test.That(t, refreshErrs.Load(), test.ShouldEqual, 0)
 }
 
 func TestServoCellStopWaitsForPoller(t *testing.T) {
@@ -804,14 +807,101 @@ func TestServoCellStopWaitsForPoller(t *testing.T) {
 		ms.stopCell()
 		ms.stopCell()
 		<-ms.cellLeave()
-		ms.cell.mu.Lock()
-		live := ms.cell.live
-		ms.cell.mu.Unlock()
-		test.That(t, live, test.ShouldEqual, 0)
 	}()
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("stopCell/cellLeave blocked")
 	}
+	c := &ms.cell
+	test.That(t, c.pollerExited.Load(), test.ShouldEqual, 1)
+	ms.cellJoin()
+	c.mu.Lock()
+	live, cancelSet := c.live, c.cancel != nil
+	c.mu.Unlock()
+	test.That(t, live, test.ShouldEqual, 0)
+	test.That(t, cancelSet, test.ShouldBeFalse)
+	test.That(t, c.pollerExited.Load(), test.ShouldEqual, 1)
+}
+
+func TestServoCellStopWaitsAfterLastLeave(t *testing.T) {
+	ms, _ := newServoService(t, nil, nil)
+	ms.cellJoin()
+	ms.cellLeave() // cancels the poller without waiting
+	ms.stopCell()
+	test.That(t, ms.cell.pollerExited.Load(), test.ShouldEqual, 1)
+}
+
+// addPhantomArm makes the frame system report a second DoF frame the motion service has no component for.
+func addPhantomArm(t *testing.T, ms *builtIn, calls *atomic.Int32) {
+	t.Helper()
+	fs := ms.fsService.(*inject.FrameSystemService)
+	orig := fs.FrameSystemConfigFunc
+	fs.FrameSystemConfigFunc = func(ctx context.Context) (*framesystem.Config, error) {
+		calls.Add(1)
+		cfg, err := orig(ctx)
+		if err != nil {
+			return nil, err
+		}
+		model := cfg.Parts[0].ModelFrame
+		cfg.Parts = append(cfg.Parts, &referenceframe.FrameSystemPart{
+			FrameConfig: referenceframe.NewLinkInFrame("world", spatialmath.NewPoseFromPoint(r3.Vector{X: 1000}), "phantom", nil),
+			ModelFrame:  model,
+		})
+		return cfg, nil
+	}
+}
+
+func TestServoCellRefusedSwapKeepsOldAndDoesNotRefetch(t *testing.T) {
+	ms, _ := newServoService(t, nil, nil)
+	_, err := ms.refreshCell(context.Background())
+	test.That(t, err, test.ShouldBeNil)
+	fs1, _ := ms.cell.world()
+	test.That(t, fs1, test.ShouldNotBeNil)
+
+	var calls atomic.Int32
+	addPhantomArm(t, ms, &calls)
+	ms.reg.bumpGen()
+	for i := 0; i < 3; i++ {
+		failed, err := ms.refreshCell(context.Background())
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, failed, test.ShouldContainKey, "phantom")
+		fs, _ := ms.cell.world()
+		test.That(t, fs, test.ShouldEqual, fs1)
+	}
+	test.That(t, calls.Load(), test.ShouldEqual, 1)
+	ms.cell.mu.Lock()
+	test.That(t, ms.cell.pending, test.ShouldNotBeNil)
+	ms.cell.mu.Unlock()
+}
+
+func TestServoCellSwapNeedsMatchingJointCount(t *testing.T) {
+	ms, _ := newServoService(t, nil, nil)
+	_, err := ms.refreshCell(context.Background())
+	test.That(t, err, test.ShouldBeNil)
+	fs1, _ := ms.cell.world()
+	ms.reg.bumpGen()
+	// the arm's state has the wrong length, and the idle read of it is made to fail
+	ms.cell.publish("arm", servo.ArmState{Q: []float64{0}, At: time.Now()})
+	ms.mu.Lock()
+	ms.components["arm"] = struct{ resource.Resource }{ms.components["arm"]}
+	ms.mu.Unlock()
+	failed, err := ms.refreshCell(context.Background())
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, failed, test.ShouldContainKey, "arm")
+	fs, _ := ms.cell.world()
+	test.That(t, fs, test.ShouldEqual, fs1)
+}
+
+func TestServoCellPollerSkipsArmsWithSession(t *testing.T) {
+	ms, _ := newServoService(t, nil, nil)
+	e := &servoEntry{arm: "arm"}
+	test.That(t, ms.reg.claim("arm", holder{kind: holderServo, servo: e}), test.ShouldBeNil)
+	test.That(t, ms.reg.publish(e, servoEntry{arm: "arm", session: &servo.Session{}}), test.ShouldBeNil)
+	t.Cleanup(func() { ms.reg.release("arm", holderServo) })
+	ms.cell.publish("arm", servo.ArmState{Q: []float64{42, 42, 42, 42, 42, 42}, At: time.Now()})
+	_, err := ms.refreshCell(context.Background())
+	test.That(t, err, test.ShouldBeNil)
+	_, states := ms.cell.world()
+	test.That(t, states["arm"].Q[0], test.ShouldEqual, 42.0)
 }
