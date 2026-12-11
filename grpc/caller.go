@@ -15,7 +15,7 @@ type Caller struct {
     // or AppUserID (app-user-id) is set. They are not connection identities; Identity methods such
     // as Authenticated do not apply, and they must only be checked via permsForProxyCaller.
 	ProxyCallers []Identity
-	// InvalidProxyCaller is set as long as one proxy caller in the chain could not
+	// InvalidProxyCallers is set as long as one proxy caller in the chain could not
 	// provide a valid key-id pair.
 	InvalidProxyCallers bool
 }
