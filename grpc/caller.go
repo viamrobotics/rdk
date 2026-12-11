@@ -11,7 +11,9 @@ import (
 // Caller is everyone a request must be authorized as: connection and proxy-callers.
 type Caller struct {
 	Identity Identity
-	// ProxyCallers are the labeled callers keyed the way user_permissions keys users.
+    // ProxyCallers are the labeled callers, as identityPerms lookup keys: only Entity (api-key-id)
+    // or AppUserID (app-user-id) is set. They are not connection identities; Identity methods such
+    // as Authenticated do not apply, and they must only be checked via permsForProxyCaller.
 	ProxyCallers []Identity
 	// InvalidProxyCaller is set as long as one proxy caller in the chain could not
 	// provide a valid key-id pair.
