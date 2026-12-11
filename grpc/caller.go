@@ -24,7 +24,12 @@ type Caller struct {
 func CallerFromContext(ctx context.Context) (Caller, error) {
 	caller := Caller{Identity: IdentityFromContext(ctx)}
 	md, _ := metadata.FromIncomingContext(ctx)
-	for _, label := range md.Get(ProxyCallerMetadataKey) {
+	labels := md.Get(ProxyCallerMetadataKey)
+	if len(labels) > MaxProxyCallerChain {
+		return Caller{Identity: caller.Identity, InvalidProxyCallers: true},
+			fmt.Errorf("%s chain of %d is longer than %d", ProxyCallerMetadataKey, len(labels), MaxProxyCallerChain)
+	}
+	for _, label := range labels {
 		id, err := parseProxyCaller(label)
 		if err != nil {
 			return Caller{Identity: caller.Identity, InvalidProxyCallers: true}, err

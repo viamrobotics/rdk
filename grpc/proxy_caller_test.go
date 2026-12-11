@@ -2,11 +2,14 @@ package grpc
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"go.viam.com/test"
 	googlegrpc "google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 func TestProxyCallerLabel(t *testing.T) {
@@ -91,6 +94,61 @@ func TestProxyCallerClientInterceptors(t *testing.T) {
 		call.Set("remote1", caller)
 		unary, _ := outgoingProxyCallers(t, ctx, "remote1")
 		test.That(t, unary, test.ShouldResemble, []string{"api-key-id/key-id"})
+	})
+
+	t.Run("appends the caller to the received chain", func(t *testing.T) {
+		ctx, call := ContextWithDirectProxyCall(incomingWithProxyCallers("app-user-id/origin", "api-key-id/hop1"))
+		call.Set("remote1", caller)
+		unary, stream := outgoingProxyCallers(t, ctx, "remote1")
+		want := []string{"app-user-id/origin", "api-key-id/hop1", "api-key-id/key-id"}
+		test.That(t, unary, test.ShouldResemble, want)
+		test.That(t, stream, test.ShouldResemble, want)
+	})
+
+	t.Run("a forged label cannot replace the caller", func(t *testing.T) {
+		ctx, call := ContextWithDirectProxyCall(incomingWithProxyCallers("api-key-id/victim"))
+		call.Set("remote1", caller)
+		unary, _ := outgoingProxyCallers(t, ctx, "remote1")
+		test.That(t, unary, test.ShouldResemble, []string{"api-key-id/victim", "api-key-id/key-id"})
+	})
+
+	t.Run("a received chain is not forwarded on an unmarked call", func(t *testing.T) {
+		ctx, _ := ContextWithDirectProxyCall(incomingWithProxyCallers("api-key-id/hop1"))
+		unary, stream := outgoingProxyCallers(t, ctx, "remote1")
+		test.That(t, unary, test.ShouldBeEmpty)
+		test.That(t, stream, test.ShouldBeEmpty)
+	})
+
+	t.Run("chain length limit", func(t *testing.T) {
+		chainOf := func(n int) []string {
+			labels := make([]string, n)
+			for i := range labels {
+				labels[i] = fmt.Sprintf("api-key-id/hop%d", i)
+			}
+			return labels
+		}
+
+		ctx, call := ContextWithDirectProxyCall(incomingWithProxyCallers(chainOf(MaxProxyCallerChain - 1)...))
+		call.Set("remote1", caller)
+		unary, _ := outgoingProxyCallers(t, ctx, "remote1")
+		test.That(t, unary, test.ShouldHaveLength, MaxProxyCallerChain)
+
+		ctx, call = ContextWithDirectProxyCall(incomingWithProxyCallers(chainOf(MaxProxyCallerChain)...))
+		call.Set("remote1", caller)
+		noop := func(context.Context, string, interface{}, interface{}, *googlegrpc.ClientConn, ...googlegrpc.CallOption) error {
+			t.Fatal("a chain over the limit must not be sent")
+			return nil
+		}
+		err := ProxyCallerUnaryClientInterceptor("remote1")(ctx, "/svc/Method", nil, nil, nil, noop)
+		test.That(t, status.Code(err), test.ShouldEqual, codes.PermissionDenied)
+		_, err = ProxyCallerStreamClientInterceptor("remote1")(ctx, &googlegrpc.StreamDesc{}, nil, "/svc/Method",
+			func(context.Context, *googlegrpc.StreamDesc, *googlegrpc.ClientConn, string,
+				...googlegrpc.CallOption,
+			) (googlegrpc.ClientStream, error) {
+				t.Fatal("a chain over the limit must not be sent")
+				return nil, nil
+			})
+		test.That(t, status.Code(err), test.ShouldEqual, codes.PermissionDenied)
 	})
 
 	t.Run("an unauthenticated set does not block a later real set", func(t *testing.T) {
