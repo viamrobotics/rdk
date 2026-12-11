@@ -3,6 +3,7 @@ package motion
 import (
 	"math"
 
+	"github.com/golang/geo/r3"
 	"github.com/google/uuid"
 	geo "github.com/kellydunn/golang-geo"
 	"github.com/pkg/errors"
@@ -439,4 +440,123 @@ func tempStreamResponseToProto(r TempStreamResponse) *pb.TempStreamArmJointPosit
 
 func tempStreamResponseFromProto(r *pb.TempStreamArmJointPositionsResponse) TempStreamResponse {
 	return TempStreamResponse{MotionSideCurrentRunwayMs: r.MotionSideCurrentRunwayMs}
+}
+
+func streamMoveConfigToProto(c StreamMoveConfig) *pb.StreamMoveRequest_Init {
+	init := &pb.StreamMoveRequest_Init{
+		MaxAngularVelDegsPerSec: c.MaxAngularVelDegsPerSec,
+		TimeoutMs:               c.TimeoutMs,
+		MaxTargetStepMm:         c.MaxTargetStepMM,
+		MaxTargetStepDeg:        c.MaxTargetStepDeg,
+	}
+	if c.Limits != nil {
+		init.Limits = c.Limits.ToProtobuf()
+	}
+	return init
+}
+
+func streamMoveConfigFromProto(i *pb.StreamMoveRequest_Init) StreamMoveConfig {
+	return StreamMoveConfig{
+		Limits:                  arm.MoveOptionsFromProtobuf(i.GetLimits()),
+		MaxAngularVelDegsPerSec: i.MaxAngularVelDegsPerSec,
+		TimeoutMs:               i.TimeoutMs,
+		MaxTargetStepMM:         i.MaxTargetStepMm,
+		MaxTargetStepDeg:        i.MaxTargetStepDeg,
+	}
+}
+
+func vector3ToProto(v r3.Vector) *commonpb.Vector3 {
+	return &commonpb.Vector3{X: v.X, Y: v.Y, Z: v.Z}
+}
+
+func vector3FromProto(v *commonpb.Vector3) *r3.Vector {
+	if v == nil {
+		return nil
+	}
+	return &r3.Vector{X: v.GetX(), Y: v.GetY(), Z: v.GetZ()}
+}
+
+func streamMoveUpdateToProto(u StreamMoveUpdate) *pb.StreamMoveRequest_Update {
+	out := &pb.StreamMoveRequest_Update{Frame: u.Frame}
+	if u.Pose != nil {
+		out.Pose = spatialmath.PoseToProtobuf(u.Pose)
+	}
+	if u.LinearMMPerSec != nil {
+		out.LinearMmPerSec = vector3ToProto(*u.LinearMMPerSec)
+	}
+	if u.AngularDegsPerSec != nil {
+		out.AngularDegsPerSec = vector3ToProto(*u.AngularDegsPerSec)
+	}
+	return out
+}
+
+func streamMoveUpdateFromProto(u *pb.StreamMoveRequest_Update) StreamMoveUpdate {
+	out := StreamMoveUpdate{
+		LinearMMPerSec:    vector3FromProto(u.GetLinearMmPerSec()),
+		AngularDegsPerSec: vector3FromProto(u.GetAngularDegsPerSec()),
+		Frame:             u.GetFrame(),
+	}
+	if p := u.GetPose(); p != nil {
+		out.Pose = spatialmath.NewPoseFromProtobuf(p)
+	}
+	return out
+}
+
+func streamMoveResponseToProto(r StreamMoveResponse) *pb.StreamMoveResponse {
+	switch {
+	case r.Started != nil:
+		s := r.Started
+		return &pb.StreamMoveResponse{Message: &pb.StreamMoveResponse_Started_{Started: &pb.StreamMoveResponse_Started{
+			Limits:                  s.Limits.ToProtobuf(),
+			MaxAngularVelDegsPerSec: s.MaxAngularVelDegsPerSec,
+			TimeoutMs:               s.TimeoutMs,
+			RateHz:                  s.RateHz,
+		}}}
+	case r.Status != nil:
+		s := r.Status
+		st := &pb.StreamMoveResponse_Status{
+			State:    pb.StreamMoveState(s.State),
+			ErrMm:    s.ErrMM,
+			ErrDeg:   s.ErrDeg,
+			Ack:      s.Ack,
+			Rejected: s.Rejected,
+		}
+		for _, l := range s.LimitedBy {
+			st.LimitedBy = append(st.LimitedBy, pb.StreamMoveLimit(l))
+		}
+		return &pb.StreamMoveResponse{Message: &pb.StreamMoveResponse_Status_{Status: st}}
+	default:
+		return &pb.StreamMoveResponse{}
+	}
+}
+
+func streamMoveResponseFromProto(r *pb.StreamMoveResponse) StreamMoveResponse {
+	switch m := r.GetMessage().(type) {
+	case *pb.StreamMoveResponse_Started_:
+		s := m.Started
+		out := &StreamMoveStarted{
+			MaxAngularVelDegsPerSec: s.GetMaxAngularVelDegsPerSec(),
+			TimeoutMs:               s.GetTimeoutMs(),
+			RateHz:                  s.GetRateHz(),
+		}
+		if l := arm.MoveOptionsFromProtobuf(s.GetLimits()); l != nil {
+			out.Limits = *l
+		}
+		return StreamMoveResponse{Started: out}
+	case *pb.StreamMoveResponse_Status_:
+		s := m.Status
+		out := &StreamMoveStatus{
+			State:    StreamMoveState(s.GetState()),
+			ErrMM:    s.GetErrMm(),
+			ErrDeg:   s.GetErrDeg(),
+			Ack:      s.Ack,
+			Rejected: s.Rejected,
+		}
+		for _, l := range s.GetLimitedBy() {
+			out.LimitedBy = append(out.LimitedBy, StreamMoveLimit(l))
+		}
+		return StreamMoveResponse{Status: out}
+	default:
+		return StreamMoveResponse{}
+	}
 }

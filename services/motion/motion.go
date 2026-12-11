@@ -427,6 +427,39 @@ type Service interface {
 		responses chan<- TempStreamResponse,
 		extra map[string]interface{},
 	) error
+
+	// StreamMove runs one Cartesian streaming session on componentName until updates is closed (the
+	// session ramps to zero and ends STOPPED), ctx is canceled (it ramps to zero), or the session
+	// ends on its own (dead-man, fault, or Move/Stop/StopPlan taking the arm). It returns only once
+	// the arm has stopped. It writes a StreamMoveResponse with Started first, then a Status for every
+	// update and every state change, then a final Status with the terminal state; then it returns
+	// nil, except after FAULTED, when it returns the cause, and on a canceled ctx, when it returns
+	// ctx's error. An error before Started means nothing moved.
+	//
+	// It does no collision checking: obstacles, the world state, and the arm's own links are not
+	// consulted. Only an accepted update resets the dead-man; a client whose every update is rejected
+	// is timed out. A velocity, or a feed-forward, holds for twice the interval since the previous
+	// update (100 to 200 ms), then the target stops; keep sending to keep moving. A zero velocity
+	// freezes the target, it does not stop the arm at once: the arm still closes on it. The arm follows
+	// a target late (about 240 ms on a simulated UR5e), so a client tracking a moving object should
+	// aim that far ahead or send the object's velocity as feed-forward.
+	//
+	// Acknowledgements arrive in order. Once the session begins to end, updates still in flight are
+	// not acknowledged; the final Status (no ack, terminal state) ends the stream, and any update after
+	// the last ack was not applied.
+	//
+	// The framework owns both channels: it writes and closes updates, and closes responses after
+	// StreamMove returns. Implementations only read updates and only write responses. Every write to
+	// responses must also select on ctx.Done(): after ctx is canceled the framework may no longer read
+	// responses, and no final Status is sent in that case.
+	StreamMove(
+		ctx context.Context,
+		componentName string,
+		cfg StreamMoveConfig,
+		updates <-chan StreamMoveUpdate,
+		responses chan<- StreamMoveResponse,
+		extra map[string]interface{},
+	) error
 }
 
 // ObstacleDetectorName pairs a vision service name with a camera name.
