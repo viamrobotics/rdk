@@ -39,7 +39,7 @@ type limiter interface {
 
 // extendStats is implemented by limiters that report Extend timing and session behavior.
 type extendStats interface {
-	ExtendStats() (p50, p99, max time.Duration, pivots, staged, rebases, reversals, errs int)
+	ExtendStats() (p50, p99, maxD time.Duration, pivots, staged, rebases, reversals, errs int)
 }
 
 type applyLimiter struct{ l Limits }
@@ -65,9 +65,11 @@ type benchResult struct {
 	EvalsP50, EvalsP99, Failures int
 	Overruns                     int // ticks whose solve exceeded the tick period (benchDt)
 
-	VelViolations, AccViolations int     // ticks where a joint's |step|/dt or |Δstep|/dt² exceeds 1.001 × its cap
-	ReactionMs                   float64 // reversal path: ms from the reversal until the TCP's x velocity turns negative; -1 when not measured or never
-	PathReversals                int     // trajex only: waypoints that turned the path back on itself
+	VelViolations, AccViolations int // ticks where a joint's |step|/dt or |Δstep|/dt² exceeds 1.001 × its cap
+	// ReactionMs is the reversal path: ms from the reversal until the TCP's x velocity turns negative; -1 when not
+	// measured or never.
+	ReactionMs    float64
+	PathReversals int // trajex only: waypoints that turned the path back on itself
 
 	// trajex only (extendStats): Extend latency and how the session handled each Extend.
 	ExtendP50, ExtendP99, ExtendMax time.Duration

@@ -765,7 +765,7 @@ func TestServoCellRefreshReadsIdleArms(t *testing.T) {
 	test.That(t, failed, test.ShouldBeEmpty)
 	fs, states := ms.cell.world()
 	test.That(t, fs, test.ShouldNotBeNil)
-	test.That(t, states["arm"].Q, test.ShouldResemble, []float64(servoHome))
+	test.That(t, states["arm"].Q, test.ShouldResemble, servoHome)
 	test.That(t, states["arm"].SpeedMPS, test.ShouldEqual, 0.0)
 }
 
@@ -780,7 +780,7 @@ func TestServoCellConcurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for ctx.Err() == nil {
-				ms.cell.publish("arm", servo.ArmState{Q: []float64(servoHome), At: time.Now()})
+				ms.cell.publish("arm", servo.ArmState{Q: servoHome, At: time.Now()})
 			}
 		}()
 		go func() {
@@ -945,4 +945,49 @@ func TestServoHoldsAtObstacle(t *testing.T) {
 	p, err := a.EndPosition(ctx, nil)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, p.Point().X, test.ShouldBeGreaterThan, wallX+10)
+}
+
+func TestParseExtraCollisionKnobs(t *testing.T) {
+	var p servoParams
+	test.That(t, p.parseExtra(nil), test.ShouldBeNil)
+	test.That(t, p.collisionCheck, test.ShouldBeTrue)
+	test.That(t, p.bufferMM, test.ShouldEqual, 10.0)
+	test.That(t, p.slowZoneMM, test.ShouldEqual, 60.0)
+	test.That(t, p.otherSpeed, test.ShouldEqual, 0.25)
+
+	bad := []map[string]interface{}{
+		{"collision_check": "yes"},
+		{"collision_buffer_mm": -1.0},
+		{"slow_zone_mm": 0.0},
+		{"other_arm_speed_mps": -0.1},
+	}
+	for _, k := range []string{"collision_buffer_mm", "slow_zone_mm", "other_arm_speed_mps"} {
+		bad = append(bad, map[string]interface{}{k: math.NaN()}, map[string]interface{}{k: math.Inf(1)})
+	}
+	for _, extra := range bad {
+		var q servoParams
+		test.That(t, q.parseExtra(extra), test.ShouldNotBeNil)
+	}
+}
+
+func TestServoStartUnreadableFrame(t *testing.T) {
+	ctx := context.Background()
+	probe, pa := newServoService(t, nil, nil)
+	model, err := pa.Kinematics(ctx)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, probe.Close(ctx), test.ShouldBeNil)
+
+	ghost := &referenceframe.FrameSystemPart{
+		FrameConfig: referenceframe.NewLinkInFrame("world", spatialmath.NewPoseFromPoint(r3.Vector{Y: 2000}), "ghost", nil),
+		ModelFrame:  model,
+	}
+	ms, _ := newServoServiceParts(t, &fakearm.Config{ArmModel: "ur5e"}, servoHome, nil, nil, spatialmath.NewZeroPose(),
+		[]*referenceframe.FrameSystemPart{ghost})
+	req := map[string]interface{}{"component_name": "arm", "limits": map[string]interface{}{"max_tcp_speed": 0.25}}
+	err = doErr(t, ms, DoServoStart, req)
+	test.That(t, err.Error(), test.ShouldContainSubstring, "ghost")
+
+	req["extra"] = map[string]interface{}{"collision_check": false}
+	id := do(t, ms, DoServoStart, req)["session_id"].(string)
+	do(t, ms, DoServoStop, map[string]interface{}{"session_id": id})
 }
