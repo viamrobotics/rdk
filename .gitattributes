@@ -1,1 +1,2 @@
 cli/skills/** text eol=lf
+cli/python_reload/run.sh text eol=lf

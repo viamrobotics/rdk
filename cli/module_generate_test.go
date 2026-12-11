@@ -489,10 +489,37 @@ func TestRenderedTemplatePath(t *testing.T) {
 	pyModule := modulegen.ModuleInputs{Language: python, ModelSnake: "my_model"}
 	test.That(t, renderedTemplatePath(pythonResourceTemplate, pyModule), test.ShouldEqual, "src/models/my_model.py")
 	test.That(t, renderedTemplatePath("src/tmpl-main.py", pyModule), test.ShouldEqual, "src/main.py")
-	test.That(t, renderedTemplatePath("tmpl-requirements.txt", pyModule), test.ShouldEqual, "requirements.txt")
+	test.That(t, renderedTemplatePath("tmpl-pyproject.toml", pyModule), test.ShouldEqual, "pyproject.toml")
 
 	_, err := fs.Stat(templates, path.Join(templatesPath, python, pythonResourceTemplate))
 	test.That(t, err, test.ShouldBeNil)
+}
+
+// withLF undoes the CRLF line endings a Windows checkout gives the templates.
+func withLF(s string) string {
+	return strings.ReplaceAll(s, "\r\n", "\n")
+}
+
+func TestPythonPyprojectPinsTheSDK(t *testing.T) {
+	for _, tc := range []struct {
+		subtype     string
+		requirement string
+	}{
+		{subtype: "generic", requirement: `"viam-sdk==0.80.0"`},
+		{subtype: "mlmodel", requirement: `"viam-sdk[mlmodel]==0.80.0"`},
+	} {
+		t.Run(tc.subtype, func(t *testing.T) {
+			files, err := renderLanguageFiles(modulegen.ModuleInputs{
+				Language: python, ResourceSubtype: tc.subtype, ModelSnake: "my_model", SDKVersion: "0.80.0",
+			})
+			test.That(t, err, test.ShouldBeNil)
+			test.That(t, withLF(files["pyproject.toml"]), test.ShouldContainSubstring,
+				"[project]\nname = \"viam-module\"\nversion = \"0.1.0\"\nrequires-python = \">=3.10\"\n"+
+					"dependencies = [\n    "+tc.requirement+",\n    \"typing-extensions\",\n]\n")
+			_, hasRequirements := files["requirements.txt"]
+			test.That(t, hasRequirements, test.ShouldBeFalse)
+		})
+	}
 }
 
 func TestGenerateModuleAction(t *testing.T) {
@@ -614,8 +641,13 @@ func TestGenerateModuleAction(t *testing.T) {
 
 		err = renderTemplate(cCtx, testModule, globalArgs)
 		test.That(t, err, test.ShouldBeNil)
-		_, err = os.Stat(filepath.Join(modulePath, "requirements.txt"))
+		pyproject, err := os.ReadFile(filepath.Join(modulePath, "pyproject.toml"))
 		test.That(t, err, test.ShouldBeNil)
+		test.That(t, withLF(string(pyproject)), test.ShouldContainSubstring,
+			"dependencies = [\n    \"viam-sdk==0.0.0\",\n    \"typing-extensions\",\n]\n")
+		test.That(t, string(pyproject), test.ShouldContainSubstring, "[tool.ruff.lint]")
+		_, err = os.Stat(filepath.Join(modulePath, "requirements.txt"))
+		test.That(t, errors.Is(err, os.ErrNotExist), test.ShouldBeTrue)
 		_, err = os.Stat(filepath.Join(modulePath, "src", "main.py"))
 		test.That(t, err, test.ShouldBeNil)
 	})
@@ -724,6 +756,9 @@ func TestGenerateModuleAction(t *testing.T) {
 		err = json.Unmarshal(bytes, &manifest)
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, len(manifest.Models), test.ShouldEqual, 0)
+		if runtime.GOOS != osWindows {
+			test.That(t, reloadsFromSource(&manifest), test.ShouldBeTrue)
+		}
 	})
 
 	t.Run("test generate cpp stubs", func(t *testing.T) {

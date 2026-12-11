@@ -17,7 +17,7 @@ REM remove -U if viam-sdk should not be upgraded whenever possible
 REM -qq suppresses extraneous output from pip
 echo Virtualenv found/created. Installing/upgrading Python packages...
 if not exist .installed (
-    "%PYTHON%" -m pip install -r requirements.txt -Uqq
+    "%PYTHON%" -m pip install . -Uqq
     if errorlevel 1 (
         exit /b 1
     ) else (

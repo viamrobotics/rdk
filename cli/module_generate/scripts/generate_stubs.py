@@ -16,7 +16,7 @@ def sdk_requirement(extra: str = "") -> str:
     """Pip requirement for viam-sdk.
 
     VIAM_PYTHON_SDK_VERSION pins the install to the same version written into
-    requirements.txt. Unset, the laptop CLI keeps installing the unpinned SDK.
+    pyproject.toml. Unset, the laptop CLI keeps installing the unpinned SDK.
     """
     version = os.environ.get("VIAM_PYTHON_SDK_VERSION", "").strip()
     name = "viam-sdk" if extra == "" else f"viam-sdk[{extra}]"
