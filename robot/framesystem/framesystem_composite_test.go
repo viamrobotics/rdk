@@ -169,3 +169,24 @@ func TestCheckSingleKinematic(t *testing.T) {
 	test.That(t, err, test.ShouldNotBeNil)
 	test.That(t, err.Error(), test.ShouldContainSubstring, "multiple kinematic APIs")
 }
+
+// TestSortForFrameOwnership pins the order every short-name-keyed consumer iterates in: short name,
+// then API string -- the same API order FrameContribution uses, so all sites agree on the owner.
+func TestSortForFrameOwnership(t *testing.T) {
+	armAPI := resource.APINamespaceRDK.WithComponentType("arm")
+	gripperAPI := resource.APINamespaceRDK.WithComponentType("gripper")
+	camAPI := resource.APINamespaceRDK.WithComponentType("camera")
+	names := []resource.Name{
+		resource.NewName(gripperAPI, "b"),
+		resource.NewName(camAPI, "a"),
+		resource.NewName(armAPI, "b"),
+		resource.NewName(armAPI, "a"),
+	}
+	SortForFrameOwnership(names)
+	test.That(t, names, test.ShouldResemble, []resource.Name{
+		resource.NewName(armAPI, "a"),
+		resource.NewName(camAPI, "a"),
+		resource.NewName(armAPI, "b"),
+		resource.NewName(gripperAPI, "b"),
+	})
+}

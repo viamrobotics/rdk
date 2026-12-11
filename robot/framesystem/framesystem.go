@@ -4,6 +4,8 @@ package framesystem
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/jedib0t/go-pretty/v6/table"
@@ -175,6 +177,18 @@ func FrameContribution(res resource.Resource) (kinematic InputEnabled, model Mod
 		}
 	}
 	return kinematic, model, shaped
+}
+
+// SortForFrameOwnership orders names by short name, then API string. A composite surfaces as one name per
+// API; consumers that key resources by short name iterate in this order and keep the first InputEnabled
+// entry, so the owner of a composite's frame is the same sub FrameContribution picks.
+func SortForFrameOwnership(names []resource.Name) {
+	slices.SortFunc(names, func(a, b resource.Name) int {
+		if c := strings.Compare(a.ShortName(), b.ShortName()); c != 0 {
+			return c
+		}
+		return strings.Compare(a.API.String(), b.API.String())
+	})
 }
 
 // Service is an interface that wraps a RobotFrameSystem in a Resource.
