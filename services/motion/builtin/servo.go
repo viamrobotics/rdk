@@ -295,7 +295,8 @@ func parseServoParams(req map[string]interface{}) (servoParams, error) {
 	return p, p.parseExtra(extra)
 }
 
-// parseExtra reads the solver and resync_deg options from an extra map.
+// parseExtra reads the solver, resync_deg and collision options (collision_check, collision_buffer_mm,
+// slow_zone_mm, other_arm_speed_mps) from an extra map.
 func (p *servoParams) parseExtra(extra map[string]interface{}) error {
 	var err error
 	p.solver = "dls"
@@ -330,7 +331,7 @@ func (p *servoParams) parseExtra(extra map[string]interface{}) error {
 		if *k.dst, err = num(extra, k.key, k.def); err != nil {
 			return fmt.Errorf("servo_start: extra.%w", err)
 		}
-		if *k.dst < 0 || (k.pos && *k.dst == 0) {
+		if v := *k.dst; math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || (k.pos && v == 0) {
 			return fmt.Errorf("servo_start: extra.%s out of range: %v", k.key, *k.dst)
 		}
 	}
@@ -494,7 +495,7 @@ func (ms *builtIn) startServo(ctx context.Context, p servoParams) (servoStarted,
 	ms.cellJoin()
 	defer func() {
 		if !published {
-			<-ms.cellLeave()
+			ms.cellLeave()
 		}
 	}()
 	var clearance func(time.Time) (servo.Check, error)
@@ -517,7 +518,7 @@ func (ms *builtIn) startServo(ctx context.Context, p servoParams) (servoStarted,
 		}
 		clearance = c.Prepare
 		if g, err := model.Geometries(q0); err == nil && len(g.Geometries()) == 0 {
-			ms.logger.Warnf("servo_start: arm %q has no link geometry; only other arms and obstacles are checked against nothing", name)
+			ms.logger.Warnf("servo_start: arm %q has no link geometry; self-collision and obstacle checks for it are no-ops", name)
 		}
 	}
 	// The stream and loop run on a context detached from this request: only the session cancels it.

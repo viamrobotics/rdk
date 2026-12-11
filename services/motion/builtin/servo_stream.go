@@ -70,6 +70,8 @@ func servoLimitFrom(l servo.Limit) motion.StreamMoveLimit {
 		return motion.StreamMoveLimitTCPSpeed
 	case servo.LimitSingularity:
 		return motion.StreamMoveLimitSingularity
+	case servo.LimitCollision:
+		return motion.StreamMoveLimitUnspecified // the api has no collision limit enum yet
 	}
 	return motion.StreamMoveLimitUnspecified
 }
