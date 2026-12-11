@@ -808,27 +808,22 @@ func (ms *builtIn) execute(ctx context.Context, trajectory motionplan.Trajectory
 	}
 	combinedSteps = append(combinedSteps, currStep)
 
+	if streamed, err := ms.executeStreamed(ctx, trajectory); streamed || err != nil {
+		return err
+	}
+
+	// last holds the inputs each component was last sent to, starting from the trajectory's first step.
+	last := map[string][]referenceframe.Input{}
+	if len(trajectory) > 0 {
+		for name, inputs := range trajectory[0] {
+			if len(inputs) > 0 {
+				last[name] = inputs
+			}
+		}
+	}
 	for _, step := range combinedSteps {
-		for name, inputs := range step {
-			if len(inputs) == 0 {
-				continue
-			}
-			res, ok := ms.components[name]
-			if !ok {
-				return fmt.Errorf("plan had step for resource %s but it was not found in the motion", name)
-			}
-			ie, ok := res.(framesystem.InputEnabled)
-			if !ok {
-				return fmt.Errorf("plan had step for resource %s but it is not input-enabled", name)
-			}
-			if err := ie.GoToInputs(ctx, inputs...); err != nil {
-				// If there is an error on GoToInputs, stop the component if possible before returning the error
-				if actuator, ok := ie.(inputEnabledActuator); ok {
-					//nolint:errcheck
-					_ = actuator.Stop(context.WithoutCancel(ctx), nil)
-				}
-				return fmt.Errorf("error moving component %s to inputs %v: %w", name, inputs, err)
-			}
+		if err := ms.executeStep(ctx, step, last); err != nil {
+			return err
 		}
 	}
 	return nil
