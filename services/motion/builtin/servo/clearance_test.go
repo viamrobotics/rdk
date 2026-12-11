@@ -89,9 +89,12 @@ func TestClearanceFixedLinksAndIgnoredPairs(t *testing.T) {
 		"left": {Q: ur5eHome, At: now}, "right": {Q: ur5eHome, At: now},
 	}}
 	c := newClearance(t, w, "left", 10)
-	for label := range c.g.fixed {
-		test.That(t, label, test.ShouldNotStartWith, "left:wrist") // wrist links move with the arm
+	for _, l := range []string{"base_link", "shoulder_link", "forearm_link", "wrist_1_link", "wrist_2_link", "ee_link"} {
+		_, ok := c.g.movers["left:"+l]
+		test.That(t, ok, test.ShouldBeTrue)
 	}
+	test.That(t, c.g.fixed["left:wrist_1_link"], test.ShouldBeFalse) // wrist links move with the arm
+	test.That(t, c.g.fixed["left:wrist_2_link"], test.ShouldBeFalse)
 	baseFixed := false
 	for label := range c.g.fixed {
 		if label == "left:base_link" || label == "left:base" {
@@ -132,4 +135,19 @@ func TestClearanceMissingStateErrors(t *testing.T) {
 	_, err := NewClearance(ClearanceConfig{Arm: "left", BufferMM: 10, World: w.get}, ur5eHome)
 	test.That(t, err, test.ShouldNotBeNil)
 	test.That(t, err.Error(), test.ShouldContainSubstring, "right")
+}
+
+func TestClearanceFutureStateDoesNotShrinkMargin(t *testing.T) {
+	now := time.Unix(1000, 0)
+	slack := func(at time.Time) float64 {
+		w := &staticWorld{fs: twoArmFS(t, 1300, nil), states: map[string]ArmState{
+			"left": {Q: ur5eHome, At: now}, "right": {Q: ur5eHome, At: at, SpeedMPS: 0.5, TBrake: 100 * time.Millisecond},
+		}}
+		check, err := newClearance(t, w, "left", 10).Prepare(now)
+		test.That(t, err, test.ShouldBeNil)
+		s, _, err := check(ur5eHome, 0)
+		test.That(t, err, test.ShouldBeNil)
+		return s
+	}
+	test.That(t, slack(now.Add(50*time.Millisecond)), test.ShouldAlmostEqual, slack(now), 1e-6)
 }
