@@ -78,6 +78,8 @@ func approachVel(err, gain, brake float64) float64 {
 
 func (c *jointChaser) step(dt time.Duration) {
 	h := dt.Seconds()
+	errs := make([]float64, len(c.pos))
+	rate := 0.0
 	for i := range c.pos {
 		brake := chaseBrakeFraction * c.accMax[i]
 		jerk := c.accMax[i] / chaseAccelRampTime.Seconds()
@@ -88,9 +90,19 @@ func (c *jointChaser) step(dt time.Duration) {
 		}
 		swing := math.Max(0, moving*c.acc[i]+brake) / jerk
 		coast := c.vel[i]*swing + c.acc[i]*swing*swing/2
-		want := approachVel(c.target[i]-c.pos[i]-coast, c.gain, brake)
-		wantMax := chaseVelHeadroom * c.velMax[i]
-		want = math.Max(-wantMax, math.Min(wantMax, want))
+		errs[i] = c.target[i] - c.pos[i] - coast
+		if errs[i] == 0 {
+			continue
+		}
+		speed := math.Min(math.Abs(approachVel(errs[i], c.gain, brake)), chaseVelHeadroom*c.velMax[i])
+		if r := speed / math.Abs(errs[i]); rate == 0 || r < rate {
+			rate = r
+		}
+	}
+
+	for i := range c.pos {
+		jerk := c.accMax[i] / chaseAccelRampTime.Seconds()
+		want := rate * errs[i]
 
 		dir := 1.0
 		if want < c.vel[i] {
