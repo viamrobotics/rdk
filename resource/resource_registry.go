@@ -210,8 +210,7 @@ var (
 	// sub by the requested interface's own API, not the first sub that happens to satisfy it. Each API needs
 	// a distinct interface type or the map is last-writer-wins. Guarded by registryMu.
 	apiByInterfaceType = map[reflect.Type]API{}
-	// kinematicAPIs is the set of APIs whose resources implement the frame system's InputEnabled
-	// Guarded by registryMu.
+	// kinematicAPIs records APIs marked by RegisterKinematicAPI. rdk no longer reads it; kept because RegisterKinematicAPI is public. Guarded by registryMu.
 	kinematicAPIs = map[API]bool{}
 )
 
@@ -331,7 +330,7 @@ func Register[ResourceT Resource, ConfigT ConfigValidator](
 }
 
 // RegisterKinematicAPI marks api as kinematic, meaning its resources implement the frame system's
-// InputEnabled interface.
+// InputEnabled interface. The mark is no longer consulted by rdk.
 func RegisterKinematicAPI(api API) {
 	registryMu.Lock()
 	defer registryMu.Unlock()

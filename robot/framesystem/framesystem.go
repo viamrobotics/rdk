@@ -136,7 +136,7 @@ func GeometriesFromKinematics(ctx context.Context, res InputEnabled) ([]spatialm
 // FrameContribution reports the frame-system capabilities a resource offers: its kinematic (InputEnabled),
 // model (ModelFramer), and geometry (Shaped) handles, any of which may be nil. For an ordinary resource each is
 // the resource itself when it implements that interface; for a composite each is resolved across the
-// several APIs it serves. A composite may have several kinematic subs; the first in API order owns the frame.
+// several APIs it serves. A composite may have several kinematic subs; the first in sorted API order owns the frame.
 func FrameContribution(res resource.Resource) (kinematic InputEnabled, model ModelFramer, shaped resource.Shaped) {
 	// A composite is one physical device, so each handle takes the first sub that provides it.
 	for _, api := range resource.APIsOf(res) {
