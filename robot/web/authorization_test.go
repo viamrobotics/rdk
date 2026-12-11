@@ -13,6 +13,7 @@ import (
 	"go.viam.com/utils/rpc"
 	googlegrpc "google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"go.viam.com/rdk/config"
@@ -326,7 +327,7 @@ func TestUpdateUserPermissionsRevocation(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		ss := &authzServerStream{
 			svc: svc, ctx: ctx, cancel: cancel, fullMethod: method,
-			id: id, checked: true, resourceName: resourceName,
+			caller: rdkgrpc.Caller{Identity: id}, checked: true, resourceName: resourceName,
 		}
 		svc.registerAuthzStream(ss)
 		return ss
@@ -462,4 +463,135 @@ func TestUserPermsStreamInterceptorGate(t *testing.T) {
 	ran, err = call(context.Background(), authenticate)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, ran, test.ShouldBeTrue)
+}
+
+// ctxWithProxyCallers simulates a request from a machine authenticated as machineKeyID that
+// labels the callers it acts for with viam-proxy-caller metadata.
+func ctxWithProxyCallers(machineKeyID string, labels ...string) context.Context {
+	md := metadata.MD{}
+	for _, label := range labels {
+		md.Append(rdkgrpc.ProxyCallerMetadataKey, label)
+	}
+	return metadata.NewIncomingContext(ctxWithUser(machineKeyID), md)
+}
+
+func TestUserPermsAuthorizerProxyCallers(t *testing.T) {
+	const (
+		machineKeyID  = "machine-key-id"
+		memberKeyID   = "member-key-id"
+		outsiderKeyID = "outsider-key-id"
+	)
+	ra := newUserPermsAuthorizer([]config.UserPermission{
+		{
+			User: apiKeyUser(machineKeyID),
+			Permissions: []config.Permission{
+				{Resources: []string{"cam1", "cam2"}, AllowedMethods: []string{getImages}},
+				{Resources: []string{"_machine"}, AllowedMethods: []string{resourceNames}},
+			},
+		},
+		{
+			User: apiKeyUser(memberKeyID),
+			Permissions: []config.Permission{
+				{Resources: []string{"cam1", "cam3"}, AllowedMethods: []string{getImages}},
+				{Resources: []string{"_machine"}, AllowedMethods: []string{resourceNames}},
+			},
+		},
+		{
+			User:        appUserIDUser(testAppUserID),
+			Permissions: []config.Permission{{Resources: []string{"cam1"}, AllowedMethods: []string{getImages}}},
+		},
+		{
+			User:        config.User{Type: config.UserTypeDefault},
+			Permissions: []config.Permission{{Resources: []string{"cam1", "cam2"}, AllowedMethods: []string{getImages}}},
+		},
+	}, logging.NewTestLogger(t))
+	cam := func(name string) *camerapb.GetImagesRequest { return &camerapb.GetImagesRequest{Name: name} }
+
+	t.Run("allowed only where the machine and the labeled caller both are", func(t *testing.T) {
+		ctx := ctxWithProxyCallers(machineKeyID, "api-key-id/"+memberKeyID)
+		test.That(t, ra.authorize(ctx, getImages, cam("cam1")), test.ShouldBeNil)
+		test.That(t, ra.authorize(ctx, resourceNames, &robotpb.ResourceNamesRequest{}), test.ShouldBeNil)
+		assertDenied(t, ra.authorize(ctx, getImages, cam("cam2"))) // machine only
+		assertDenied(t, ra.authorize(ctx, getImages, cam("cam3"))) // caller only
+	})
+
+	t.Run("app-user-id label matches the app user's entry", func(t *testing.T) {
+		ctx := ctxWithProxyCallers(machineKeyID, "app-user-id/"+testAppUserID)
+		test.That(t, ra.authorize(ctx, getImages, cam("cam1")), test.ShouldBeNil)
+		assertDenied(t, ra.authorize(ctx, getImages, cam("cam2")))
+	})
+
+	t.Run("labeled caller without an entry is denied, even with a default user", func(t *testing.T) {
+		ctx := ctxWithProxyCallers(machineKeyID, "api-key-id/"+outsiderKeyID)
+		assertDenied(t, ra.authorize(ctx, getImages, cam("cam1")))
+		assertDenied(t, ra.authorize(ctx, resourceNames, &robotpb.ResourceNamesRequest{}))
+	})
+
+	t.Run("every labeled caller must be allowed", func(t *testing.T) {
+		ctx := ctxWithProxyCallers(machineKeyID, "api-key-id/"+memberKeyID, "app-user-id/"+testAppUserID)
+		test.That(t, ra.authorize(ctx, getImages, cam("cam1")), test.ShouldBeNil)
+		ctx = ctxWithProxyCallers(machineKeyID, "api-key-id/"+memberKeyID, "api-key-id/"+outsiderKeyID)
+		assertDenied(t, ra.authorize(ctx, getImages, cam("cam1")))
+	})
+
+	t.Run("an invalid label denies the call", func(t *testing.T) {
+		ctx := ctxWithProxyCallers(machineKeyID, "api-key-id/"+memberKeyID, "default/x")
+		assertDenied(t, ra.authorize(ctx, getImages, cam("cam1")))
+	})
+
+	t.Run("without labels only the machine is checked", func(t *testing.T) {
+		ctx := ctxWithProxyCallers(machineKeyID)
+		test.That(t, ra.authorize(ctx, getImages, cam("cam2")), test.ShouldBeNil)
+	})
+
+	t.Run("stream gate needs one resource allowed for everyone", func(t *testing.T) {
+		machine := rdkgrpc.Identity{Entity: machineKeyID}
+		caller := rdkgrpc.Caller{Identity: machine, ProxyCallers: []rdkgrpc.Identity{{Entity: memberKeyID}}}
+		test.That(t, ra.allowedOnAnyResource(caller, getImages), test.ShouldBeTrue)
+
+		disjoint := newUserPermsAuthorizer([]config.UserPermission{
+			{User: apiKeyUser(machineKeyID), Permissions: []config.Permission{
+				{Resources: []string{"cam2"}, AllowedMethods: []string{getImages}},
+			}},
+			{User: apiKeyUser(memberKeyID), Permissions: []config.Permission{
+				{Resources: []string{"cam3"}, AllowedMethods: []string{getImages}},
+			}},
+		}, logging.NewTestLogger(t))
+		test.That(t, disjoint.allowedOnAnyResource(caller, getImages), test.ShouldBeFalse)
+
+		outsider := rdkgrpc.Caller{Identity: machine, ProxyCallers: []rdkgrpc.Identity{{Entity: outsiderKeyID}}}
+		test.That(t, ra.allowedOnAnyResource(outsider, getImages), test.ShouldBeFalse)
+		test.That(t, ra.allowedOnAnyResource(rdkgrpc.Caller{Identity: machine, InvalidProxyCallers: true}, getImages),
+			test.ShouldBeFalse)
+	})
+}
+
+func TestUpdateUserPermissionsRevokesProxyCallerStreams(t *testing.T) {
+	const machineKeyID, memberKeyID = "machine-key-id", "member-key-id"
+	svc := &webService{logger: logging.NewTestLogger(t)}
+	perms := func(memberResources ...string) []config.UserPermission {
+		return []config.UserPermission{
+			{User: apiKeyUser(machineKeyID), Permissions: []config.Permission{
+				{Resources: []string{"cam1"}, AllowedMethods: []string{getImages}},
+			}},
+			{User: apiKeyUser(memberKeyID), Permissions: []config.Permission{
+				{Resources: memberResources, AllowedMethods: []string{getImages}},
+			}},
+		}
+	}
+	svc.UpdateUserPermissions(perms("cam1"))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	ss := &authzServerStream{
+		svc: svc, ctx: ctx, cancel: cancel, fullMethod: getImages, checked: true, resourceName: "cam1",
+		caller: rdkgrpc.Caller{
+			Identity:     rdkgrpc.Identity{Entity: machineKeyID},
+			ProxyCallers: []rdkgrpc.Identity{{Entity: memberKeyID}},
+		},
+	}
+	svc.registerAuthzStream(ss)
+
+	// The machine keeps cam1 but the labeled caller loses it, so the stream is revoked.
+	svc.UpdateUserPermissions(perms("cam2"))
+	test.That(t, ss.revoked.Load(), test.ShouldBeTrue)
 }

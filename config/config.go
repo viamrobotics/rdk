@@ -21,6 +21,7 @@ import (
 	"go.viam.com/utils/pexec"
 	"go.viam.com/utils/rpc"
 
+	rdkgrpc "go.viam.com/rdk/grpc"
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/resource"
@@ -932,10 +933,10 @@ type AuthConfig struct {
 // The set of valid User types.
 const (
 	// UserTypeAPIKeyID identifies a user by the ID of the API key they authenticate with.
-	UserTypeAPIKeyID = "api-key-id"
+	UserTypeAPIKeyID = rdkgrpc.AuthTypeAPIKeyID
 	// UserTypeAppUserID identifies a user by their Viam app user ID (a stable, non-PII
 	// identifier carried in the "app_user_id" auth metadata claim).
-	UserTypeAppUserID = "app-user-id"
+	UserTypeAppUserID = rdkgrpc.AuthTypeAppUserID
 	// UserTypeDefault matches any authenticated user without a UserPermission of
 	// their own.
 	UserTypeDefault = "default"
