@@ -22,6 +22,13 @@ func TestGeometrySerialization(t *testing.T) {
 	test.That(t, err, test.ShouldBeNil)
 	sphere, err := spatialmath.NewSphere(spatialmath.NewZeroPose(), 3.3, "")
 	test.That(t, err, test.ShouldBeNil)
+	cylinder, err := spatialmath.NewCylinder(
+		spatialmath.NewPose(r3.Vector{X: -4, Y: 7, Z: 1}, &spatialmath.OrientationVectorDegrees{OX: 1, OZ: 1, Theta: 15}),
+		12.5,
+		40,
+		"",
+	)
+	test.That(t, err, test.ShouldBeNil)
 
 	testCases := []struct {
 		name string
@@ -29,6 +36,7 @@ func TestGeometrySerialization(t *testing.T) {
 	}{
 		{"box", box},
 		{"sphere", sphere},
+		{"cylinder", cylinder},
 	}
 
 	for _, tc := range testCases {
@@ -44,6 +52,14 @@ func TestGeometrySerialization(t *testing.T) {
 			test.That(t, spatialmath.GeometriesAlmostEqual(tc.g, g2), test.ShouldBeTrue)
 		})
 	}
+}
+
+func TestOpenCylinderSerializationFails(t *testing.T) {
+	open, err := spatialmath.NewCylinderWithCapped(spatialmath.NewZeroPose(), 10, 20, false, "")
+	test.That(t, err, test.ShouldBeNil)
+	_, err = newCollision(open)
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldContainSubstring, "open (uncapped) cylinders")
 }
 
 func TestCapsuleSerialization(t *testing.T) {
@@ -99,6 +115,53 @@ func TestCapsuleSerialization(t *testing.T) {
 		capsule2, err := tryParseCapsuleFromCollisions(collisions)
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, spatialmath.GeometriesAlmostEqual(capsule, capsule2), test.ShouldBeTrue)
+	})
+
+	t.Run("rotated capsule round-trip", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			o      spatialmath.Orientation
+			length float64
+		}{
+			{"axis +X", &spatialmath.OrientationVectorDegrees{OX: 1}, 200},
+			{"axis -Y", &spatialmath.OrientationVectorDegrees{OY: -1, Theta: 90}, 200},
+			{"axis -Z", &spatialmath.OrientationVectorDegrees{OZ: -1}, 200},
+			{"oblique axis", &spatialmath.OrientationVectorDegrees{OX: 1, OY: 2, OZ: 3, Theta: 37}, 200},
+			{"large capsule", &spatialmath.OrientationVectorDegrees{OX: -2, OY: 1, OZ: 0.5, Theta: 120}, 2000},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				capsule, err := spatialmath.NewCapsule(spatialmath.NewPose(r3.Vector{X: 10, Y: -20, Z: 30}, tc.o), 20, tc.length, "")
+				test.That(t, err, test.ShouldBeNil)
+
+				collisions, err := newCollisions(capsule)
+				test.That(t, err, test.ShouldBeNil)
+
+				capsule2, err := tryParseCapsuleFromCollisions(collisions)
+				test.That(t, err, test.ShouldBeNil)
+				test.That(t, capsule2, test.ShouldNotBeNil)
+				test.That(t, spatialmath.GeometriesAlmostEqual(capsule, capsule2), test.ShouldBeTrue)
+			})
+		}
+	})
+
+	t.Run("spheres off the cylinder axis return nil", func(t *testing.T) {
+		capsule, err := spatialmath.NewCapsule(
+			spatialmath.NewPose(r3.Vector{}, &spatialmath.OrientationVectorDegrees{OX: 1}), 20, 200, "",
+		)
+		test.That(t, err, test.ShouldBeNil)
+		collisions, err := newCollisions(capsule)
+		test.That(t, err, test.ShouldBeNil)
+
+		// move one sphere 1 mm sideways from the axis
+		for i := range collisions {
+			if c := &collisions[i]; c.Geometry.Sphere != nil {
+				c.Origin = newPose(spatialmath.Compose(c.Origin.Parse(), spatialmath.NewPoseFromPoint(r3.Vector{Y: 1})))
+				break
+			}
+		}
+		result, err := tryParseCapsuleFromCollisions(collisions)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, result, test.ShouldBeNil)
 	})
 
 	t.Run("non-capsule pattern returns nil", func(t *testing.T) {

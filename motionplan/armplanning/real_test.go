@@ -726,12 +726,6 @@ func registerSingleNodeRoadmap(t *testing.T, logger logging.Logger, request *Pla
 // joint 2 is nearly at its lower limit. Without it, "035" takes a family that works. This test
 // asserts that we can backtrack from the failure of "036" and find that other answer.
 func TestPlanMotionSequenceSucceedsDespitePoisonedCache(t *testing.T) {
-	// The arm's joint 3 tells the two families apart. These are the values 035 ends at in each.
-	const (
-		poisonedJoint3 = 4.6324
-		workingJoint3  = 1.3445
-	)
-
 	ClearRoadmapCache()
 
 	logger := logging.NewTestLogger(t)
@@ -741,6 +735,9 @@ func TestPlanMotionSequenceSucceedsDespitePoisonedCache(t *testing.T) {
 		request, err := ReadRequestFromFile(file)
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, PrepSmartSeed(request.FrameSystem, logger), test.ShouldBeNil)
+		// The recorded 15s runs out on the emulated 32-bit runner. Stay at or below defaultTimeout:
+		// above it, IK drops its sub-second budget and zero-solution early stop, slowing every run.
+		request.PlannerOptions.Timeout = 60
 
 		requests = append(requests, request)
 	}
@@ -753,22 +750,6 @@ func TestPlanMotionSequenceSucceedsDespitePoisonedCache(t *testing.T) {
 	})
 
 	plans, metas, err := PlanMotionSequence(context.Background(), logger, requests, nil)
-
-	// The key decision is where 035 ends, which is where 036 was started from: PlanMotionSequence
-	// sets each later request's StartState in place. This is logged before asserting so it shows up
-	// when 036 fails.
-	if len(plans) > 0 {
-		fridgeMoveJoint3 := requests[1].StartState.Configuration()["arm"][3]
-		family := "some other family"
-		if math.Abs(fridgeMoveJoint3-poisonedJoint3) < 0.1 {
-			family = "the poisoned family"
-		} else if math.Abs(fridgeMoveJoint3-workingJoint3) < 0.1 {
-			family = "a known working family"
-		}
-
-		t.Logf("036 starts in %s: arm joint 3 = %.4f (poisoned value %.4f)", family, fridgeMoveJoint3, poisonedJoint3)
-	}
-
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, len(plans), test.ShouldEqual, len(requests))
 	test.That(t, len(metas), test.ShouldEqual, len(requests))

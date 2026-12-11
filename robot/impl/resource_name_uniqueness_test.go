@@ -9,12 +9,14 @@ import (
 
 	"go.viam.com/test"
 	goutils "go.viam.com/utils"
+	"go.viam.com/utils/rpc"
 	"go.viam.com/utils/testutils"
 
 	"go.viam.com/rdk/components/arm"
 	"go.viam.com/rdk/components/movementsensor"
 	"go.viam.com/rdk/components/sensor"
 	"go.viam.com/rdk/config"
+	rgrpc "go.viam.com/rdk/grpc"
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/resource"
 	rdktestutils "go.viam.com/rdk/testutils"
@@ -598,8 +600,8 @@ func TestReservedBuiltinPreservesDefaultService(t *testing.T) {
 
 func TestCrossAPIRemoteNameCollision(t *testing.T) {
 	// A remote resource whose name collides with a local resource of a different API is hidden
-	// from the machine's resource list (local wins) and logged, but is still directly resolvable
-	// by its exact name+API.
+	// from the machine's resource list (local wins), logged, and not resolvable, even over gRPC by
+	// its exact name+API.
 	ctx := context.Background()
 
 	armModel := resource.DefaultModelFamily.WithModel(goutils.RandomAlphaString(8))
@@ -646,9 +648,19 @@ func TestCrossAPIRemoteNameCollision(t *testing.T) {
 	_, err := main.ResourceByName(arm.Named("shared"))
 	test.That(t, err, test.ShouldBeNil)
 
-	// The hidden remote sensor "shared" is still directly resolvable by exact name+API.
-	res, err := main.ResourceByName(sensor.Named("shared"))
+	// The hidden remote sensor "shared" is not resolvable by exact name+API.
+	_, err = main.ResourceByName(sensor.Named("shared"))
+	test.That(t, resource.IsNodeNotFoundError(err), test.ShouldBeTrue)
+
+	// Nor is it reachable through main's gRPC server.
+	mainOpts, _, mainAddr := robottestutils.CreateBaseOptionsAndListener(t)
+	test.That(t, main.StartWeb(ctx, mainOpts), test.ShouldBeNil)
+	conn, err := rgrpc.Dial(ctx, mainAddr, logger.Sublogger("client"), rpc.WithInsecure(), rpc.WithForceDirectGRPC())
 	test.That(t, err, test.ShouldBeNil)
-	_, ok := res.(sensor.Sensor)
-	test.That(t, ok, test.ShouldBeTrue)
+	defer conn.Close()
+	sensorClient, err := sensor.NewClientFromConn(ctx, conn, "", sensor.Named("shared"), logger)
+	test.That(t, err, test.ShouldBeNil)
+	_, err = sensorClient.Readings(ctx, nil)
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldContainSubstring, "no node found")
 }

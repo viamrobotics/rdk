@@ -27,6 +27,7 @@ type kinematicsConvertArgs struct {
 	InputFile   string
 	OutputFile  string
 	PackageRoot string
+	OutputFrame string
 	Decimate    float64
 }
 
@@ -42,7 +43,7 @@ func KinematicsConvertAction(ctx context.Context, cmd *cli.Command, args kinemat
 		return fmt.Errorf("--%s must be in (0, 1], got %v", kinematicsFlagDecimate, args.Decimate)
 	}
 
-	model, err := readKinematicsInput(args.InputFile, args.PackageRoot, w)
+	model, err := readKinematicsInput(args.InputFile, args.PackageRoot, args.OutputFrame, w)
 	if err != nil {
 		return err
 	}
@@ -70,20 +71,27 @@ func KinematicsConvertAction(ctx context.Context, cmd *cli.Command, args kinemat
 	return nil
 }
 
-func readKinematicsInput(inputFile, packageRoot string, w io.Writer) (referenceframe.Model, error) {
+func readKinematicsInput(inputFile, packageRoot, outputFrame string, w io.Writer) (referenceframe.Model, error) {
 	switch strings.ToLower(filepath.Ext(inputFile)) {
 	case ".urdf":
-		model, skipped, err := referenceframe.ReadURDFModel(inputFile, packageRoot)
+		model, skipped, err := referenceframe.ReadURDFModel(inputFile, packageRoot, outputFrame)
 		if err != nil {
 			return nil, err
 		}
 		for _, reason := range skipped {
 			warningf(w, "skipped %s", reason)
 		}
+		if sm, ok := model.(*referenceframe.SimpleModel); ok && outputFrame == "" && len(sm.ModelConfig().OutputFrames) > 0 {
+			warningf(w, "%s branches, so the model's pose is taken at %s, the link its branches share; "+
+				"pass --%s to take it elsewhere", inputFile, sm.ModelConfig().OutputFrames[0], kinematicsFlagOutputFrame)
+		}
 		return model, nil
 	case ".json":
 		if packageRoot != "" {
 			return nil, fmt.Errorf("--%s applies to a URDF, %s is not one", kinematicsFlagPackageRoot, inputFile)
+		}
+		if outputFrame != "" {
+			return nil, fmt.Errorf("--%s applies to a URDF, %s is not one", kinematicsFlagOutputFrame, inputFile)
 		}
 		return referenceframe.ParseModelJSONFile(inputFile, "")
 	default:

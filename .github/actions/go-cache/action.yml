@@ -1,0 +1,79 @@
+name: Go module and build caches
+description: >-
+  Restore and save the Go module cache and the Go build cache as separate entries.
+  Run after checkout and after actions/setup-go with its built-in cache disabled.
+runs:
+  using: composite
+  steps:
+    - id: info
+      shell: bash
+      run: |
+        {
+          echo "month=$(date -u +%Y-%m)"
+          echo "gomodcache=$(go env GOMODCACHE)"
+          echo "gocache=$(go env GOCACHE)"
+          echo "goversion=$(go env GOVERSION)"
+        } >> "$GITHUB_OUTPUT"
+
+    # How GitHub matches cache keys:
+    #   1. `key` is tried as an exact match. On an exact hit the entry is
+    #      restored and nothing is saved afterwards; entries are immutable.
+    #   2. Otherwise each `restore-keys` line is tried in order as a prefix, and
+    #      the most recently created entry with that prefix is restored. If the
+    #      job succeeds, a new entry is then saved under `key`.
+    #   3. Both lookups search the run's own branch first, then the default
+    #      branch. Pull request runs get a read-only cache here, so they restore
+    #      what main saved and never save their own.
+    #
+    # The keys below run from least to most specific, so each fallback prefix is
+    # the key minus its last segment:
+    #   - OS and arch come first because the cached paths and compiled objects
+    #     are platform-specific.
+    #   - The go.sum hash comes last because it is the only part a fallback may
+    #     ignore: after a dependency bump the previous entry is restored and
+    #     only the difference is downloaded or rebuilt.
+    #   - The month (module cache) and Go version (build cache) sit before the
+    #     hash so they are part of the prefix and a fallback never crosses them.
+
+    # Go never evicts from the module cache, and the prefix fallback carries old
+    # versions forward into each new entry. The month in the key forces a clean
+    # start once a month so entries cannot grow without bound.
+    #
+    # Tag runs restore only: an entry saved from a tag cannot be restored by
+    # other refs but still counts against the repository cache quota.
+    - name: Go module cache
+      if: github.ref_type != 'tag'
+      uses: actions/cache@v6
+      with:
+        path: ${{ steps.info.outputs.gomodcache }}
+        key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.month }}-${{ hashFiles('go.sum') }}
+        restore-keys: |
+          gomod-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.month }}-
+    - name: Go module cache (restore only)
+      if: github.ref_type == 'tag'
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ steps.info.outputs.gomodcache }}
+        key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.month }}-${{ hashFiles('go.sum') }}
+        restore-keys: |
+          gomod-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.month }}-
+
+    # No rotation here: Go trims build cache entries it has not used recently,
+    # so carrying an older entry forward does not accumulate. The Go version is
+    # in the key because entries built by another compiler version are never reused.
+    - name: Go build cache
+      if: github.ref_type != 'tag'
+      uses: actions/cache@v6
+      with:
+        path: ${{ steps.info.outputs.gocache }}
+        key: gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.goversion }}-${{ hashFiles('go.sum') }}
+        restore-keys: |
+          gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.goversion }}-
+    - name: Go build cache (restore only)
+      if: github.ref_type == 'tag'
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ steps.info.outputs.gocache }}
+        key: gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.goversion }}-${{ hashFiles('go.sum') }}
+        restore-keys: |
+          gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.goversion }}-
