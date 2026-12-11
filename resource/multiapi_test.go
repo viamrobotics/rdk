@@ -356,7 +356,7 @@ func TestRegisterMultiAPIRecordsSet(t *testing.T) {
 	})
 }
 
-func TestRegisterMultiAPIRejectsMultipleKinematic(t *testing.T) {
+func TestRegisterMultiAPIAllowsMultipleKinematic(t *testing.T) {
 	kin1 := APINamespaceRDK.WithComponentType("testkin1")
 	kin2 := APINamespaceRDK.WithComponentType("testkin2")
 	RegisterKinematicAPI(kin1)
@@ -368,10 +368,14 @@ func TestRegisterMultiAPIRejectsMultipleKinematic(t *testing.T) {
 		registryMu.Unlock()
 	})
 
-	// Two kinematic APIs: rejected at registration.
+	// Two kinematic APIs: allowed. The frame's owner is the first kinematic sub in sorted API order
+	// (see framesystem.FrameContribution).
+	model := NewModel("acme", "test", "twokin")
 	test.That(t, func() {
-		RegisterMultiAPI([]API{kin1, kin2}, NewModel("acme", "test", "twokin"), newComboConstructor())
-	}, test.ShouldPanic)
+		RegisterMultiAPI([]API{kin1, kin2}, model, newComboConstructor())
+	}, test.ShouldNotPanic)
+	Deregister(kin1, model)
+	Deregister(kin2, model)
 
 	// One kinematic API alongside a non-kinematic one: allowed.
 	okModel := NewModel("acme", "test", "onekin")
