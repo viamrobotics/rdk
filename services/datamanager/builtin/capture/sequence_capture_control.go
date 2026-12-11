@@ -53,7 +53,8 @@ func (c *Capture) SetActiveSequences(active []datamanager.SequenceReading) {
 		if !open {
 			continue
 		}
-		c.logger.Infow("sequence cancelled", "id", seq.ID,
+		c.logger.Infow("sequence cancelled",
+			"id", seq.ID,
 			"start_at", seq.StartAt,
 			"cancelled_at", now,
 			"resources", seq.Resources,
