@@ -374,3 +374,121 @@ func TestUR20URDFWithMeshes(t *testing.T) {
 		}
 	})
 }
+
+// TestBranchingURDF loads a parallel gripper whose fingers and tool center point all branch off
+// one base, so each branch needs its own origin and the model needs a frame to output at.
+func TestBranchingURDF(t *testing.T) {
+	urdfPath := utils.ResolveFile("referenceframe/testfiles/test_branching_gripper.urdf")
+	m, _, err := ReadURDFModel(urdfPath, "", "")
+	test.That(t, err, test.ShouldBeNil)
+	model, ok := m.(*SimpleModel)
+	test.That(t, ok, test.ShouldBeTrue)
+	test.That(t, len(model.DoF()), test.ShouldEqual, 1)
+	label := func(link string) string { return model.Name() + ":" + link }
+
+	centers := func(opening float64) map[string]r3.Vector {
+		t.Helper()
+		gifs, err := model.Geometries([]Input{opening})
+		test.That(t, err, test.ShouldBeNil)
+		out := map[string]r3.Vector{}
+		for _, g := range gifs.Geometries() {
+			out[g.Label()] = g.Pose().Point()
+		}
+		return out
+	}
+
+	t.Run("each finger keeps its own origin", func(t *testing.T) {
+		for _, tc := range []struct {
+			opening     float64
+			left, right r3.Vector
+		}{
+			{0, r3.Vector{Y: 10, Z: 70}, r3.Vector{Y: -10, Z: 70}},
+			{20, r3.Vector{Y: 30, Z: 70}, r3.Vector{Y: -30, Z: 70}},
+		} {
+			got := centers(tc.opening)
+			test.That(t, got, test.ShouldHaveLength, 3)
+			test.That(t, spatialmath.R3VectorAlmostEqual(got[label("base")], r3.Vector{Z: 25}, 1e-6), test.ShouldBeTrue)
+			test.That(t, spatialmath.R3VectorAlmostEqual(got[label("left_finger")], tc.left, 1e-6), test.ShouldBeTrue)
+			test.That(t, spatialmath.R3VectorAlmostEqual(got[label("right_finger")], tc.right, 1e-6), test.ShouldBeTrue)
+		}
+	})
+
+	t.Run("it outputs at the base its branches share", func(t *testing.T) {
+		test.That(t, model.ModelConfig().OutputFrames, test.ShouldResemble, []string{"base"})
+		pose, err := model.Transform([]Input{20})
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, spatialmath.PoseAlmostEqual(pose, spatialmath.NewZeroPose()), test.ShouldBeTrue)
+	})
+
+	t.Run("a named output frame replaces the branch point", func(t *testing.T) {
+		named, _, err := ReadURDFModel(urdfPath, "", "tcp")
+		test.That(t, err, test.ShouldBeNil)
+		pose, err := named.Transform([]Input{20})
+		test.That(t, err, test.ShouldBeNil)
+		// the fixed tcp sits where its own origin puts it, not shifted by a finger's origin
+		test.That(t, spatialmath.PoseAlmostEqual(pose, spatialmath.NewPoseFromPoint(r3.Vector{Z: 90})), test.ShouldBeTrue)
+
+		_, _, err = ReadURDFModel(urdfPath, "", "not_a_frame")
+		test.That(t, err, test.ShouldNotBeNil)
+		test.That(t, err.Error(), test.ShouldContainSubstring, "not_a_frame")
+	})
+
+	// Without a frame to take the pose at, the branch point is a guess, and for an arm whose URDF
+	// adds a fixed frame off its base, as Universal Robots' does, it is the base, which never moves.
+	// Only a caller that can report the guess and take another frame makes it.
+	t.Run("viam-server's loaders refuse a branching URDF as before", func(t *testing.T) {
+		_, err := ParseModelXMLFile(urdfPath, "g", nil)
+		test.That(t, err, test.ShouldNotBeNil)
+		test.That(t, err.Error(), test.ShouldContainSubstring, "need exactly one end effector")
+
+		xmlData, err := os.ReadFile(utils.ResolveFile("referenceframe/testfiles/ur5e.urdf"))
+		test.That(t, err, test.ShouldBeNil)
+		withBase := strings.Replace(string(xmlData), "</robot>", `<link name="base"/>
+<joint name="base_link-base_fixed_joint" type="fixed">
+  <parent link="base_link"/>
+  <child link="base"/>
+  <origin xyz="0 0 0" rpy="0 0 3.141592653589793"/>
+</joint>
+</robot>`, 1)
+		armPath := filepath.Join(t.TempDir(), "ur5e_with_base.urdf")
+		test.That(t, os.WriteFile(armPath, []byte(withBase), 0o600), test.ShouldBeNil)
+		_, err = KinematicModelFromFile(armPath, "arm")
+		test.That(t, err, test.ShouldNotBeNil)
+		test.That(t, err.Error(), test.ShouldContainSubstring, "need exactly one end effector")
+	})
+
+	t.Run("a serial chain imports as before", func(t *testing.T) {
+		xmlData, err := os.ReadFile(utils.ResolveFile("referenceframe/testfiles/ur5e.urdf"))
+		test.That(t, err, test.ShouldBeNil)
+		cfg, err := UnmarshalModelXML(xmlData, "ur5e", nil, nil)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, cfg.OutputFrames, test.ShouldBeEmpty)
+		for _, link := range cfg.Links {
+			test.That(t, link.ID, test.ShouldNotEndWith, "_origin")
+		}
+	})
+}
+
+// A serial chain's link holds the origin of the joint after it, so taking the pose at that link
+// would land on the next joint.
+func TestURDFOutputFrameAtAMidChainLink(t *testing.T) {
+	urdfPath := utils.ResolveFile("referenceframe/testfiles/ur5e.urdf")
+	atLink, _, err := ReadURDFModel(urdfPath, "", "wrist_2_link")
+	test.That(t, err, test.ShouldBeNil)
+	atJoint, _, err := ReadURDFModel(urdfPath, "", "wrist_2_joint")
+	test.That(t, err, test.ShouldBeNil)
+	for _, inputs := range [][]Input{make([]Input, 6), {0.3, -0.7, 1.1, -0.4, 0.6, 0.9}} {
+		linkPose, err := atLink.Transform(inputs[:len(atLink.DoF())])
+		test.That(t, err, test.ShouldBeNil)
+		jointPose, err := atJoint.Transform(inputs[:len(atJoint.DoF())])
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, spatialmath.PoseAlmostEqual(linkPose, jointPose), test.ShouldBeTrue)
+	}
+}
+
+func TestUniqueFrameName(t *testing.T) {
+	taken := map[string]bool{"j_origin": true, "j_origin_2": true}
+	test.That(t, uniqueFrameName("j_origin", taken), test.ShouldEqual, "j_origin_3")
+	test.That(t, uniqueFrameName("k_origin", taken), test.ShouldEqual, "k_origin")
+	test.That(t, taken["j_origin_3"] && taken["k_origin"], test.ShouldBeTrue)
+}
