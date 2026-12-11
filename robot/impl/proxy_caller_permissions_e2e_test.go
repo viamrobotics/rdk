@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	audioinpb "go.viam.com/api/component/audioin/v1"
+	motorpb "go.viam.com/api/component/motor/v1"
 	robotpb "go.viam.com/api/robot/v1"
 	streampb "go.viam.com/api/stream/v1"
 	"go.viam.com/test"
@@ -18,6 +19,8 @@ import (
 	"google.golang.org/grpc/status"
 
 	"go.viam.com/rdk/components/audioin"
+	"go.viam.com/rdk/components/motor"
+	fakemotor "go.viam.com/rdk/components/motor/fake"
 	"go.viam.com/rdk/config"
 	rgrpc "go.viam.com/rdk/grpc"
 	"go.viam.com/rdk/logging"
@@ -106,6 +109,7 @@ func TestProxyCallerPermissionIntersection(t *testing.T) {
 	outsiderKeyID, outsiderKey := uuid.NewString(), utils.RandomAlphaString(32)
 
 	recPerm := config.Permission{Resources: []string{"rec"}, AllowedMethods: serviceMethods(audioinpb.AudioInService_ServiceDesc)}
+	motPerm := config.Permission{Resources: []string{"mot"}, AllowedMethods: serviceMethods(motorpb.MotorService_ServiceDesc)}
 	remoteOpts, _, remoteAddr := robottestutils.CreateBaseOptionsAndListener(t)
 	remoteOpts.FQDN = "proxy-perms-remote"
 	remoteOpts.Auth.Handlers = []config.AuthHandlerConfig{apiKey(machineKeyID, machineKey)}
@@ -114,6 +118,7 @@ func TestProxyCallerPermissionIntersection(t *testing.T) {
 			User: config.User{Type: config.UserTypeAPIKeyID, ID: machineKeyID},
 			Permissions: []config.Permission{
 				recPerm,
+				motPerm,
 				{
 					Resources: []string{"_machine"},
 					AllowedMethods: append(serviceMethods(robotpb.RobotService_ServiceDesc),
@@ -121,9 +126,12 @@ func TestProxyCallerPermissionIntersection(t *testing.T) {
 				},
 			},
 		},
-		{User: config.User{Type: config.UserTypeAPIKeyID, ID: memberKeyID}, Permissions: []config.Permission{recPerm}},
+		{User: config.User{Type: config.UserTypeAPIKeyID, ID: memberKeyID}, Permissions: []config.Permission{recPerm, motPerm}},
 	}
-	remoteCfg := &config.Config{Components: []resource.Config{{Name: "rec", API: audioin.API, Model: recModel}}}
+	remoteCfg := &config.Config{Components: []resource.Config{
+		{Name: "rec", API: audioin.API, Model: recModel},
+		{Name: "mot", API: motor.API, Model: resource.DefaultModelFamily.WithModel("fake"), ConvertedAttributes: &fakemotor.Config{}},
+	}}
 	remote := setupLocalRobot(t, ctx, remoteCfg, logger.Sublogger("remote"))
 	test.That(t, remote.StartWeb(ctx, remoteOpts), test.ShouldBeNil)
 
@@ -188,6 +196,21 @@ func TestProxyCallerPermissionIntersection(t *testing.T) {
 
 	t.Run("member with rights on the remote is allowed", func(t *testing.T) {
 		expectAllowed(t, member, "rec")
+	})
+
+	t.Run("member is allowed a call that needs a session without rights to start one", func(t *testing.T) {
+		// SetPower is safety-heartbeat monitored, so the first such call through the main machine
+		// starts a session on the remote. That session is the main machine's own, so the member
+		// needs no _machine rights on the remote for it.
+		testutils.WaitForAssertion(t, func(tb testing.TB) {
+			tb.Helper()
+			client, err := motor.NewClientFromConn(ctx, member, "", motor.Named("mot"), logger)
+			test.That(tb, err, test.ShouldBeNil)
+			defer func() {
+				utils.UncheckedError(client.Close(ctx))
+			}()
+			test.That(tb, client.SetPower(ctx, 0.5, nil), test.ShouldBeNil)
+		})
 	})
 
 	t.Run("user with no rights in the remote's org is denied", func(t *testing.T) {
