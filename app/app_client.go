@@ -328,9 +328,10 @@ type RegistryItem struct {
 	TotalExternalRobotUsage        int
 	TotalOrganizationUsage         int
 	TotalExternalOrganizationUsage int
-	Metadata                       isRegistryItemMetadata
-	CreatedAt                      *time.Time
-	UpdatedAt                      *time.Time
+	// Metadata is nil for a kind of registry item this SDK version does not know, so newer item kinds can be listed.
+	Metadata  isRegistryItemMetadata
+	CreatedAt *time.Time
+	UpdatedAt *time.Time
 }
 
 // RegistryItemStatus specifies if a registry item is published or in development.
@@ -2508,11 +2509,7 @@ func (c *AppClient) GetRegistryItem(ctx context.Context, itemID string) (*Regist
 	if err != nil {
 		return nil, err
 	}
-	item, err := registryItemFromProto(resp.Item)
-	if err != nil {
-		return nil, err
-	}
-	return item, nil
+	return registryItemFromProto(resp.Item), nil
 }
 
 // CreateRegistryItem creates a registry item.
@@ -2639,11 +2636,7 @@ func (c *AppClient) ListRegistryItems(
 	}
 	var items []*RegistryItem
 	for _, item := range resp.Items {
-		i, err := registryItemFromProto(item)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, i)
+		items = append(items, registryItemFromProto(item))
 	}
 	return items, nil
 }
@@ -3649,9 +3642,9 @@ func authorizationDetailsFromProto(details *pb.AuthorizationDetails) *Authorizat
 	}
 }
 
-func registryItemFromProto(item *pb.RegistryItem) (*RegistryItem, error) {
+func registryItemFromProto(item *pb.RegistryItem) *RegistryItem {
 	if item == nil {
-		return nil, nil
+		return nil
 	}
 	var metadata isRegistryItemMetadata
 	switch pbMetadata := item.Metadata.(type) {
@@ -3661,8 +3654,6 @@ func registryItemFromProto(item *pb.RegistryItem) (*RegistryItem, error) {
 		metadata = &registryItemMLModelMetadata{MlModelMetadata: mlModelMetadataFromProto(pbMetadata.MlModelMetadata)}
 	case *pb.RegistryItem_MlTrainingMetadata:
 		metadata = &registryItemMLTrainingMetadata{MlTrainingMetadata: mlTrainingMetadataFromProto(pbMetadata.MlTrainingMetadata)}
-	default:
-		return nil, fmt.Errorf("unknown registry item metadata type: %T", item.Metadata)
 	}
 	var createdAt, updatedAt *time.Time
 	if item.CreatedAt != nil {
@@ -3689,7 +3680,7 @@ func registryItemFromProto(item *pb.RegistryItem) (*RegistryItem, error) {
 		Metadata:                       metadata,
 		CreatedAt:                      createdAt,
 		UpdatedAt:                      updatedAt,
-	}, nil
+	}
 }
 
 func registryItemStatusToProto(status RegistryItemStatus) pb.RegistryItemStatus {
