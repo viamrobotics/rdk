@@ -2,8 +2,12 @@
 package framesystem
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/jedib0t/go-pretty/v6/table"
@@ -53,9 +57,10 @@ type InputEnabled interface {
 	GoToInputs(context.Context, ...[]referenceframe.Input) error
 }
 
-// CheckSingleKinematic errors when more than one of a composite's subs is kinematic (InputEnabled). The
-// frame system handles one kinematic sub per resource; combining several accurately isn't built yet
-// (RSDK-14905).
+// CheckSingleKinematic errors when more than one of a composite's subs is kinematic (InputEnabled).
+//
+// Deprecated: composites may serve several kinematic APIs; the first InputEnabled sub in
+// SortForFrameOwnership order owns the frame. rdk no longer calls this.
 func CheckSingleKinematic(name resource.Name, byAPI map[resource.API]resource.Resource) error {
 	var kinematic []resource.API
 	for api, sub := range byAPI {
@@ -66,11 +71,7 @@ func CheckSingleKinematic(name resource.Name, byAPI map[resource.API]resource.Re
 	if len(kinematic) <= 1 {
 		return nil
 	}
-	return errors.Errorf(
-		"composite %q serves multiple kinematic APIs %v, which the frame system does not support; "+
-			"a composite may serve at most one of arm/gantry/gripper",
-		name.ShortName(), kinematic,
-	)
+	return errors.Errorf("composite %q serves multiple kinematic APIs %v", name.ShortName(), kinematic)
 }
 
 // ShapedInputEnabled is a resource that reports its geometries and has a model, which every arm,
@@ -175,6 +176,15 @@ func FrameContribution(res resource.Resource) (kinematic InputEnabled, model Mod
 		}
 	}
 	return kinematic, model, shaped
+}
+
+// SortForFrameOwnership orders names by short name, then API string. A composite surfaces as one name per
+// API; consumers that key resources by short name iterate in this order and keep the first InputEnabled
+// entry, so the owner of a composite's frame is the same sub FrameContribution picks.
+func SortForFrameOwnership(names []resource.Name) {
+	slices.SortFunc(names, func(a, b resource.Name) int {
+		return cmp.Or(strings.Compare(a.ShortName(), b.ShortName()), strings.Compare(a.API.String(), b.API.String()))
+	})
 }
 
 // Service is an interface that wraps a RobotFrameSystem in a Resource.
@@ -341,11 +351,17 @@ func (svc *frameSystemService) BuiltInReconfigure(ctx context.Context, deps reso
 	_, span := trace.StartSpan(ctx, "services::framesystem::Reconfigure")
 	defer span.End()
 
-	// svc.components maps a short resource name to its kinematic handle for CurrentInputs.
+	// svc.components maps a short resource name to its kinematic handle for CurrentInputs. A composite
+	// arrives once per API; the first InputEnabled sub in ownership order owns the frame.
 	svc.components = make(map[string]InputEnabled)
-	for name, dep := range deps {
-		kinematic, ok := dep.(InputEnabled)
+	names := slices.Collect(maps.Keys(deps))
+	SortForFrameOwnership(names)
+	for _, name := range names {
+		kinematic, ok := deps[name].(InputEnabled)
 		if !ok {
+			continue
+		}
+		if _, taken := svc.components[name.Name]; taken {
 			continue
 		}
 		svc.components[name.Name] = kinematic

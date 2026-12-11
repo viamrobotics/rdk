@@ -987,9 +987,6 @@ func (rc *RobotClient) newCompositeLocked(name resource.Name, apis []resource.AP
 		}
 		byAPI[api] = sub
 	}
-	if err := framesystem.CheckSingleKinematic(name, byAPI); err != nil {
-		return nil, err
-	}
 	return resource.NewMultiAPIResource(name.AsAPI(apis[0]), byAPI), nil
 }
 
@@ -1365,7 +1362,13 @@ func (rc *RobotClient) TransformPointCloud(ctx context.Context, srcpc pointcloud
 // See https://viam.atlassian.net/browse/RSDK-14393.
 func (rc *RobotClient) CurrentInputs(ctx context.Context) (referenceframe.FrameSystemInputs, error) {
 	input := make(referenceframe.FrameSystemInputs)
-	for _, name := range rc.ResourceNames() {
+	names := rc.ResourceNames()
+	// A composite surfaces once per API under one short name; ask only its frame owner.
+	framesystem.SortForFrameOwnership(names)
+	for _, name := range names {
+		if _, owned := input[name.ShortName()]; owned {
+			continue
+		}
 		res, err := rc.ResourceByName(name)
 		if err != nil {
 			return nil, err

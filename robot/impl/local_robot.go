@@ -386,12 +386,12 @@ func (r *localRobot) StopAll(ctx context.Context, extra map[resource.Name]map[st
 	for _, name := range r.ResourceNames() {
 		node, err := r.manager.resources.NodeBySimpleNameAndAPI(name.Name, name.API)
 		if err != nil {
-			resourceErrs[name.Name] = err
+			resourceErrs[name.String()] = err
 			continue
 		}
 		raw, err := node.Resource()
 		if err != nil {
-			resourceErrs[name.Name] = err
+			resourceErrs[name.String()] = err
 			continue
 		}
 		sub := resource.SubresourceForAPI(raw, name.API)
@@ -404,7 +404,7 @@ func (r *localRobot) StopAll(ctx context.Context, extra map[resource.Name]map[st
 		}
 		stopped[sub] = true
 		if err := actuator.Stop(stopCtx, extra[name]); err != nil {
-			resourceErrs[name.Name] = err
+			resourceErrs[name.String()] = err
 		}
 	}
 

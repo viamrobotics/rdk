@@ -4,6 +4,7 @@ package builtin
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -300,7 +301,10 @@ func (ms *builtIn) BuiltInReconfigure(
 	slamServices := make(map[string]slam.Service)
 	visionServices := make(map[string]vision.Service)
 	components := make(map[string]resource.Resource)
-	for name, dep := range deps {
+	names := slices.Collect(maps.Keys(deps))
+	framesystem.SortForFrameOwnership(names)
+	for _, name := range names {
+		dep := deps[name]
 		switch sub := dep.(type) {
 		case framesystem.Service:
 			ms.fsService = sub
@@ -311,6 +315,11 @@ func (ms *builtIn) BuiltInReconfigure(
 		case vision.Service:
 			visionServices[name.Name] = sub
 		default:
+			// A composite arrives once per API under one short name: keep its kinematic owner, the
+			// first InputEnabled sub in ownership order, over any other sub.
+			if _, owned := components[name.Name].(framesystem.InputEnabled); owned {
+				continue
+			}
 			components[name.Name] = dep
 		}
 	}

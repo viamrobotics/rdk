@@ -2377,6 +2377,57 @@ func TestCurrentInputs(t *testing.T) {
 	test.That(t, inputs, test.ShouldResemble, expectedInputs)
 }
 
+func TestCurrentInputsComposite(t *testing.T) {
+	logger := logging.NewTestLogger(t)
+	//nolint: noctx
+	listener, err := net.Listen("tcp", "localhost:0")
+	test.That(t, err, test.ShouldBeNil)
+	gServer := grpc.NewServer()
+
+	armName, gripperName := arm.Named("duo"), gripper.Named("duo")
+	want := []referenceframe.Input{0, math.Pi, -math.Pi, 0, math.Pi, -math.Pi} // ur5e is 6-DoF; values survive the deg<->rad round trip
+	injectArm := &inject.Arm{
+		JointPositionsFunc: func(context.Context, map[string]any) ([]referenceframe.Input, error) { return want, nil },
+		KinematicsFunc: func(context.Context) (referenceframe.Model, error) {
+			return referenceframe.ParseModelJSONFile(rutils.ResolveFile("components/arm/kinematics/ur5e.json"), "")
+		},
+	}
+	injectGripper := inject.NewGripper("duo")
+	injectGripper.CurrentInputsFunc = func(context.Context) ([]referenceframe.Input, error) {
+		return nil, errors.New("gripper sub must not be asked: the arm owns the frame")
+	}
+	injectRobot := &inject.Robot{
+		ResourceNamesFunc: func() []resource.Name { return []resource.Name{gripperName, armName} },
+		ResourceByNameFunc: func(n resource.Name) (resource.Resource, error) {
+			if n == armName {
+				return injectArm, nil
+			}
+			return injectGripper, nil
+		},
+		MachineStatusFunc: func(context.Context) (robot.MachineStatus, error) {
+			return robot.MachineStatus{State: robot.StateRunning}, nil
+		},
+		ResourceRPCAPIsFunc: func() []resource.RPCAPI { return nil },
+	}
+	armSvc, err := resource.NewAPIResourceCollection(arm.API, map[resource.Name]arm.Arm{armName: injectArm})
+	test.That(t, err, test.ShouldBeNil)
+	gripperSvc, err := resource.NewAPIResourceCollection(gripper.API, map[resource.Name]gripper.Gripper{gripperName: injectGripper})
+	test.That(t, err, test.ShouldBeNil)
+	gServer.RegisterService(&armpb.ArmService_ServiceDesc, arm.NewRPCServiceServer(armSvc, logger))
+	gServer.RegisterService(&gripperpb.GripperService_ServiceDesc, gripper.NewRPCServiceServer(gripperSvc, logger))
+	pb.RegisterRobotServiceServer(gServer, server.New(injectRobot))
+	go gServer.Serve(listener)
+	defer gServer.Stop()
+
+	client, err := New(context.Background(), listener.Addr().String(), logger)
+	test.That(t, err, test.ShouldBeNil)
+	defer func() { test.That(t, client.Close(context.Background()), test.ShouldBeNil) }()
+
+	inputs, err := client.CurrentInputs(context.Background())
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, inputs["duo"], test.ShouldResemble, want)
+}
+
 func TestUnregisteredResourceByName(t *testing.T) {
 	logger := logging.NewTestLogger(t)
 	//nolint: noctx
