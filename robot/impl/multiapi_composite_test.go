@@ -2,6 +2,7 @@ package robotimpl
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -581,6 +582,55 @@ func TestCompositeStopAllInProcess(t *testing.T) {
 	// Every actuator API is stopped (safety). The gripper and servo facades are distinct objects, so
 	// each is stopped; a repeat Stop on a shared core is safe because Stop must be idempotent.
 	test.That(t, stopCount.Load(), test.ShouldEqual, 2)
+}
+
+// TestCompositeStopAllReportsEverySubError checks that StopAll keeps stopping after a sub fails and reports
+// every sub's error.
+func TestCompositeStopAllReportsEverySubError(t *testing.T) {
+	logger := logging.NewTestLogger(t)
+	ctx := context.Background()
+	model := resource.NewModel("acme", "test", "stopall-fail")
+	apis := []resource.API{gripper.API, servo.API}
+	resource.RegisterMultiAPI(
+		apis, model,
+		resource.Registration[resource.Resource, resource.NoNativeConfig]{
+			Constructor: func(
+				_ context.Context, _ resource.Dependencies, conf resource.Config, _ logging.Logger,
+			) (resource.Resource, error) {
+				d := &comboFacadeDevice{Named: conf.ResourceName().AsNamed()}
+				return resource.Compose(
+					gripper.AsSub(failStopGripper{gripperFacade{d}}),
+					servo.AsSub(failStopServo{servoFacade{d}}),
+				)
+			},
+		},
+	)
+	t.Cleanup(func() {
+		for _, api := range apis {
+			resource.Deregister(api, model)
+		}
+	})
+
+	r := setupLocalRobot(t, ctx, &config.Config{
+		Components: []resource.Config{{Name: "combo", API: gripper.API, Model: model}},
+	}, logger)
+
+	err := r.StopAll(ctx, nil)
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldContainSubstring, "gripper stop failed")
+	test.That(t, err.Error(), test.ShouldContainSubstring, "servo stop failed")
+}
+
+type failStopGripper struct{ gripperFacade }
+
+func (failStopGripper) Stop(context.Context, map[string]interface{}) error {
+	return errors.New("gripper stop failed")
+}
+
+type failStopServo struct{ servoFacade }
+
+func (failStopServo) Stop(context.Context, map[string]interface{}) error {
+	return errors.New("servo stop failed")
 }
 
 // TestCompositeStopAllRemote is the remote variant of TestCompositeStopAllInProcess. StopAll on main must
