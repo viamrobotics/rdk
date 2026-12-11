@@ -986,6 +986,7 @@ func TestServoStartUnreadableFrame(t *testing.T) {
 	req := map[string]interface{}{"component_name": "arm", "limits": map[string]interface{}{"max_tcp_speed": 0.25}}
 	err = doErr(t, ms, DoServoStart, req)
 	test.That(t, err.Error(), test.ShouldContainSubstring, "ghost")
+	test.That(t, err.Error(), test.ShouldContainSubstring, "collision_check false") // the start check, with its hint
 
 	req["extra"] = map[string]interface{}{"collision_check": false}
 	id := do(t, ms, DoServoStart, req)["session_id"].(string)
