@@ -49,6 +49,14 @@ func writeClosedSequence(captureDir string, closed ClosedSequence) error {
 	return nil
 }
 
+// removeOpenSequence deletes <id>.progseq for a cancelled sequence.
+func removeOpenSequence(captureDir, id string) error {
+	if err := os.Remove(progSeqFilePath(captureDir, id)); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to remove cancelled .progseq: %w", err)
+	}
+	return nil
+}
+
 // writeSequenceFile marshals sf to JSON and writes it to finalPath atomically (via .tmp +
 // rename) so the sync walker never sees a partial file. Creates the parent dir if needed.
 func writeSequenceFile(finalPath string, sf data.SequenceFile) error {
