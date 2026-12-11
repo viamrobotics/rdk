@@ -236,14 +236,16 @@ func (ms *builtIn) servoSetup(ctx context.Context, name string) (servoSetup, err
 
 // servoParams is everything a servo start needs, after parsing and defaults.
 type servoParams struct {
-	arm                   string
-	opts                  arm.MoveOptions
-	maxAngDegs, timeoutMS float64
-	rampMS                float64
-	stepMM, stepDeg       float64
-	solver                string // "dls" or "solveonce"
-	resyncDeg             float64
-	streamed              bool // owned by a StreamMove call: the DoCommand target/velocity verbs refuse it
+	arm                              string
+	opts                             arm.MoveOptions
+	maxAngDegs, timeoutMS            float64
+	rampMS                           float64
+	stepMM, stepDeg                  float64
+	solver                           string // "dls" or "solveonce"
+	resyncDeg                        float64
+	collisionCheck                   bool
+	bufferMM, slowZoneMM, otherSpeed float64 // collision_buffer_mm, slow_zone_mm, other_arm_speed_mps
+	streamed                         bool    // owned by a StreamMove call: the DoCommand target/velocity verbs refuse it
 }
 
 // servoStarted is what a start reports back.
@@ -308,6 +310,29 @@ func (p *servoParams) parseExtra(extra map[string]interface{}) error {
 	}
 	if v := extra["resync_deg"]; v != nil && p.resyncDeg == 0 {
 		return fmt.Errorf("servo_start: extra.resync_deg must be > 0, got %v", p.resyncDeg)
+	}
+	p.collisionCheck = true
+	if v, ok := extra["collision_check"]; ok && v != nil {
+		if p.collisionCheck, ok = v.(bool); !ok {
+			return errors.New("servo_start: extra.collision_check must be a bool")
+		}
+	}
+	for _, k := range []struct {
+		key string
+		dst *float64
+		def float64
+		pos bool // must be > 0, else >= 0
+	}{
+		{"collision_buffer_mm", &p.bufferMM, 10, false},
+		{"slow_zone_mm", &p.slowZoneMM, 60, true},
+		{"other_arm_speed_mps", &p.otherSpeed, 0.25, false},
+	} {
+		if *k.dst, err = num(extra, k.key, k.def); err != nil {
+			return fmt.Errorf("servo_start: extra.%w", err)
+		}
+		if *k.dst < 0 || (k.pos && *k.dst == 0) {
+			return fmt.Errorf("servo_start: extra.%s out of range: %v", k.key, *k.dst)
+		}
 	}
 	return nil
 }
@@ -466,6 +491,35 @@ func (ms *builtIn) startServo(ctx context.Context, p servoParams) (servoStarted,
 	if err != nil {
 		return servoStarted{}, fmt.Errorf("servo_start: reading joints of %q: %w", name, err)
 	}
+	ms.cellJoin()
+	defer func() {
+		if !published {
+			<-ms.cellLeave()
+		}
+	}()
+	var clearance func(time.Time) (servo.Check, error)
+	if p.collisionCheck {
+		failed, err := ms.refreshCell(ctx)
+		if err != nil {
+			return servoStarted{}, fmt.Errorf("servo_start: collision check: %w", err)
+		}
+		if len(failed) > 0 {
+			return servoStarted{}, fmt.Errorf("servo_start: collision check cannot read %v (set extra.collision_check false to skip)", failed)
+		}
+	}
+	ms.cell.publish(name, servo.ArmState{Q: q0, At: time.Now(), SpeedMPS: limits.MaxLinear})
+	if p.collisionCheck {
+		c, err := servo.NewClearance(servo.ClearanceConfig{
+			Arm: name, BufferMM: p.bufferMM, OtherSpeedMPS: p.otherSpeed, World: ms.cell.world,
+		}, q0)
+		if err != nil {
+			return servoStarted{}, fmt.Errorf("servo_start: collision check: %w", err)
+		}
+		clearance = c.Prepare
+		if g, err := model.Geometries(q0); err == nil && len(g.Geometries()) == 0 {
+			ms.logger.Warnf("servo_start: arm %q has no link geometry; only other arms and obstacles are checked against nothing", name)
+		}
+	}
 	// The stream and loop run on a context detached from this request: only the session cancels it.
 	sctx, cancel := context.WithCancel(context.Background())
 	st := streaming.NewArmStreamer(sctx, su.a, diagnostics.New(0))
@@ -504,6 +558,10 @@ func (ms *builtIn) startServo(ctx context.Context, p servoParams) (servoStarted,
 	loop, err := servo.NewLoop(model, q0, func(c context.Context) ([]float64, error) { return su.a.JointPositions(c, nil) },
 		solver, limits, st, time.Now, servo.LoopConfig{
 			RateHz: rate, ResyncDeg: resyncDeg, Timeout: timeout, Ramp: ramp, Task: task, T0: t0, CloseTimeout: servoCloseWait,
+			Clearance: clearance, SlowZoneMM: p.slowZoneMM,
+			Publish: func(q []float64, t time.Duration) {
+				ms.cell.publish(name, servo.ArmState{Q: q, At: time.Now(), TBrake: t, SpeedMPS: limits.MaxLinear})
+			},
 		})
 	if err != nil {
 		return abort(err)
@@ -579,6 +637,7 @@ func moveOptions(req map[string]interface{}) (arm.MoveOptions, error) {
 // (Run may linger up to CloseTimeout closing a hung stream), then wait for Run (which closes the streamer),
 // release the registry, and close done last.
 func (ms *builtIn) runServo(e *servoEntry, loop *servo.Loop, a arm.Arm, cancel context.CancelFunc) {
+	defer func() { <-ms.cellLeave() }()
 	defer close(e.done)
 	defer ms.reg.release(e.arm, holderServo)
 	defer cancel()
@@ -810,11 +869,16 @@ func (ms *builtIn) servoStatus(_ context.Context, req map[string]interface{}) (m
 		limitedBy[i] = string(l)
 	}
 	ms64 := func(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
-	return map[string]interface{}{
+	reply := map[string]interface{}{
 		"state": string(s.State), "last_seq": s.LastSeq, "err_mm": s.ErrMM, "err_deg": s.ErrDeg,
 		"q_cmd_deg": toDeg(s.QCmd), "q_meas_deg": toDeg(s.QMeas), "ticks": s.Ticks, "overruns": s.Overruns,
 		"solver_failures": s.SolverFailures, "resyncs": s.Resyncs, "limited": s.Limited, "damping": s.Damping,
 		"last_tick_ms": ms64(s.LastTick), "tick_p99_ms": ms64(s.TickP99), "limits": limitsReply(s.Limits),
 		"limited_by": limitedBy,
-	}, nil
+	}
+	if !math.IsNaN(s.ClearanceMM) && !math.IsInf(s.ClearanceMM, 0) {
+		reply["clearance_mm"] = s.ClearanceMM
+		reply["closest_pair"] = []interface{}{s.ClosestPair[0], s.ClosestPair[1]}
+	}
+	return reply, nil
 }

@@ -56,6 +56,15 @@ func newServoServiceMounted(
 	t *testing.T, fc *fakearm.Config, home []referenceframe.Input, wrap func(*fakearm.Arm) arm.Arm, conf *Config, mount spatialmath.Pose,
 ) (*builtIn, *fakearm.Arm) {
 	t.Helper()
+	return newServoServiceParts(t, fc, home, wrap, conf, mount, nil)
+}
+
+// newServoServiceParts is newServoServiceMounted with extra frame system parts (static obstacles).
+func newServoServiceParts(
+	t *testing.T, fc *fakearm.Config, home []referenceframe.Input, wrap func(*fakearm.Arm) arm.Arm, conf *Config, mount spatialmath.Pose,
+	extra []*referenceframe.FrameSystemPart,
+) (*builtIn, *fakearm.Arm) {
+	t.Helper()
 	ctx := context.Background()
 	logger := logging.NewTestLogger(t)
 	fa, err := fakearm.NewArm(ctx, nil, resource.Config{
@@ -81,12 +90,13 @@ func newServoServiceMounted(
 	test.That(t, err, test.ShouldBeNil)
 	fs := inject.NewFrameSystemService("fs")
 	fs.FrameSystemConfigFunc = func(context.Context) (*framesystem.Config, error) {
-		return &framesystem.Config{Parts: []*referenceframe.FrameSystemPart{{
+		parts := []*referenceframe.FrameSystemPart{{
 			FrameConfig: referenceframe.NewLinkInFrame("world", mount, "arm", nil),
 			ModelFrame:  model,
 		}, {
 			FrameConfig: referenceframe.NewLinkInFrame("arm", spatialmath.NewPoseFromPoint(r3.Vector{Z: 100}), "gripper", nil),
-		}}}, nil
+		}}
+		return &framesystem.Config{Parts: append(parts, extra...)}, nil
 	}
 	fs.CurrentInputsFunc = func(ctx context.Context) (referenceframe.FrameSystemInputs, error) {
 		q, err := a.JointPositions(ctx, nil)
@@ -904,4 +914,35 @@ func TestServoCellPollerSkipsArmsWithSession(t *testing.T) {
 	test.That(t, err, test.ShouldBeNil)
 	_, states := ms.cell.world()
 	test.That(t, states["arm"].Q[0], test.ShouldEqual, 42.0)
+}
+
+func TestServoHoldsAtObstacle(t *testing.T) {
+	ctx := context.Background()
+	probe, pa := newServoService(t, nil, nil)
+	tcp, err := pa.EndPosition(ctx, nil)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, probe.Close(ctx), test.ShouldBeNil)
+
+	wallX := tcp.Point().X - 120 // at servoHome the UR5e reaches toward −X
+	box, err := spatialmath.NewBox(spatialmath.NewZeroPose(), r3.Vector{X: 20, Y: 2000, Z: 2000}, "wall")
+	test.That(t, err, test.ShouldBeNil)
+	wall := &referenceframe.FrameSystemPart{
+		FrameConfig: referenceframe.NewLinkInFrame("world", spatialmath.NewPoseFromPoint(r3.Vector{X: wallX}), "wall", box),
+	}
+	ms, a := newServoServiceParts(t, &fakearm.Config{ArmModel: "ur5e"}, servoHome, nil, nil, spatialmath.NewZeroPose(),
+		[]*referenceframe.FrameSystemPart{wall})
+	id := startServo(t, ms, nil)
+	deadline := time.Now().Add(3 * time.Second)
+	var st map[string]interface{}
+	for time.Now().Before(deadline) {
+		do(t, ms, "servo_target", map[string]interface{}{"session_id": id, "target": map[string]interface{}{"pose": poseOf(t, a, -250)}})
+		st = do(t, ms, "servo_status", map[string]interface{}{"session_id": id})
+		time.Sleep(20 * time.Millisecond)
+	}
+	test.That(t, st["limited_by"], test.ShouldContain, "collision")
+	test.That(t, st["state"], test.ShouldNotEqual, "stalled")
+	test.That(t, st["clearance_mm"], test.ShouldBeGreaterThan, -1.0)
+	p, err := a.EndPosition(ctx, nil)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, p.Point().X, test.ShouldBeGreaterThan, wallX+10)
 }
