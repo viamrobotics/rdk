@@ -27,22 +27,22 @@ import (
 // Robot is an injected robot.
 type Robot struct {
 	robot.LocalRobot
-	Mu                           sync.RWMutex // Ugly, has to be manually locked if a test means to swap funcs on an in-use robot.
-	GetModelsFromModulesFunc     func(ctx context.Context) ([]resource.ModuleModel, error)
-	RemoteByNameFunc             func(name string) (robot.Robot, bool)
-	ResourceByNameFunc           func(name resource.Name) (resource.Resource, error)
-	RemoteNamesFunc              func() []string
-	ResourceNamesFunc            func() []resource.Name
-	ResourceRPCAPIsFunc          func() []resource.RPCAPI
-	FindBySimpleNameAndAPIFunc   func(string, resource.API) (resource.Resource, error)
-	RemoteBySimpleNameAndAPIFunc func(string, resource.API) (string, error)
-	ProcessManagerFunc           func() pexec.ProcessManager
-	ConfigFunc                   func() *config.Config
-	LoggerFunc                   func() logging.Logger
-	CloseFunc                    func(ctx context.Context) error
-	StopAllFunc                  func(ctx context.Context, extra map[resource.Name]map[string]interface{}) error
-	FrameSystemConfigFunc        func(ctx context.Context) (*framesystem.Config, error)
-	GetPoseFunc                  func(
+	Mu                         sync.RWMutex // Ugly, has to be manually locked if a test means to swap funcs on an in-use robot.
+	GetModelsFromModulesFunc   func(ctx context.Context) ([]resource.ModuleModel, error)
+	RemoteByNameFunc           func(name string) (robot.Robot, bool)
+	ResourceByNameFunc         func(name resource.Name) (resource.Resource, error)
+	RemoteNamesFunc            func() []string
+	ResourceNamesFunc          func() []resource.Name
+	ResourceRPCAPIsFunc        func() []resource.RPCAPI
+	FindBySimpleNameAndAPIFunc func(string, resource.API) (resource.Resource, error)
+	RemoteBySimpleNameFunc     func(string) (string, error)
+	ProcessManagerFunc         func() pexec.ProcessManager
+	ConfigFunc                 func() *config.Config
+	LoggerFunc                 func() logging.Logger
+	CloseFunc                  func(ctx context.Context) error
+	StopAllFunc                func(ctx context.Context, extra map[resource.Name]map[string]interface{}) error
+	FrameSystemConfigFunc      func(ctx context.Context) (*framesystem.Config, error)
+	GetPoseFunc                func(
 		ctx context.Context,
 		componentName, destinationFrame string,
 		supplementalTransforms []*referenceframe.LinkInFrame,
@@ -183,14 +183,14 @@ func (r *Robot) FindBySimpleNameAndAPI(name string, api resource.API) (resource.
 	return r.FindBySimpleNameAndAPIFunc(name, api)
 }
 
-// RemoteBySimpleNameAndAPI calls the injected RemoteBySimpleNameAndAPI or the real version.
-func (r *Robot) RemoteBySimpleNameAndAPI(name string, api resource.API) (string, error) {
+// RemoteBySimpleName calls the injected RemoteBySimpleName or the real version.
+func (r *Robot) RemoteBySimpleName(name string) (string, error) {
 	r.Mu.RLock()
 	defer r.Mu.RUnlock()
-	if r.RemoteBySimpleNameAndAPIFunc == nil {
-		return r.LocalRobot.RemoteBySimpleNameAndAPI(name, api)
+	if r.RemoteBySimpleNameFunc == nil {
+		return r.LocalRobot.RemoteBySimpleName(name)
 	}
-	return r.RemoteBySimpleNameAndAPIFunc(name, api)
+	return r.RemoteBySimpleNameFunc(name)
 }
 
 // OperationManager calls the injected OperationManager or the real version.

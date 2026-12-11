@@ -1002,7 +1002,7 @@ func (svc *webService) foreignServiceHandler(srv interface{}, stream googlegrpc.
 	}
 
 	if call := grpc.DirectProxyCallFromContext(stream.Context()); call != nil {
-		if remote, err := svc.r.RemoteBySimpleNameAndAPI(fqName.Name, subType.API); err == nil {
+		if remote, err := svc.r.RemoteBySimpleName(fqName.Name); err == nil {
 			call.Set(remote, grpc.IdentityFromContext(stream.Context()))
 		}
 	}
