@@ -1,7 +1,10 @@
 min_version = '2026.8.16'
 
+[settings]
+# Pull go version from go.mod
+idiomatic_version_file_enable_tools = ["go"]
+
 [tools]
-go = "1.26.10"
 golangci-lint = "2.15.0"
 gotestsum = "1.12.2"
 buf = "v1.71.0"
