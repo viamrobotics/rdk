@@ -12,6 +12,7 @@ import (
 	rprotoutils "go.viam.com/rdk/protoutils"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/resource"
+	"go.viam.com/rdk/robot/framesystem"
 )
 
 // serviceServer implements the resource.Generic service.
@@ -70,4 +71,18 @@ func (s *serviceServer) GetGeometries(
 		return nil, err
 	}
 	return &commonpb.GetGeometriesResponse{Geometries: referenceframe.NewGeometriesToProto(geometries)}, nil
+}
+
+// Get3DModels returns the 3D models of the generic component. Generic component implementations may opt in
+// to providing models by implementing [resource.Modeled3D]; otherwise, an empty map is returned.
+func (s *serviceServer) Get3DModels(ctx context.Context, req *commonpb.Get3DModelsRequest) (*commonpb.Get3DModelsResponse, error) {
+	res, err := s.coll.Resource(req.GetName())
+	if err != nil {
+		return nil, err
+	}
+	models, err := framesystem.Get3DModelsWithFallback(ctx, res, req.Extra.AsMap())
+	if err != nil {
+		return nil, err
+	}
+	return &commonpb.Get3DModelsResponse{Models: models}, nil
 }

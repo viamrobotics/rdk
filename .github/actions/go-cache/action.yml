@@ -13,6 +13,7 @@ runs:
           echo "gomodcache=$(go env GOMODCACHE)"
           echo "gocache=$(go env GOCACHE)"
           echo "goversion=$(go env GOVERSION)"
+          echo "restore_only=${{ github.ref_type == 'tag' || github.event_name == 'pull_request_target' }}"
         } >> "$GITHUB_OUTPUT"
 
     # How GitHub matches cache keys:
@@ -22,8 +23,8 @@ runs:
     #      the most recently created entry with that prefix is restored. If the
     #      job succeeds, a new entry is then saved under `key`.
     #   3. Both lookups search the run's own branch first, then the default
-    #      branch. Pull request runs get a read-only cache here, so they restore
-    #      what main saved and never save their own.
+    #      branch, so pull request CI (pull_request_target) restores what main
+    #      saved.
     #
     # The keys below run from least to most specific, so each fallback prefix is
     # the key minus its last segment:
@@ -39,10 +40,14 @@ runs:
     # versions forward into each new entry. The month in the key forces a clean
     # start once a month so entries cannot grow without bound.
     #
-    # Tag runs restore only: an entry saved from a tag cannot be restored by
-    # other refs but still counts against the repository cache quota.
+    # Tag and pull_request_target runs restore only. An entry saved from a tag
+    # cannot be restored by other refs but still counts against the repository
+    # cache quota. pull_request_target runs in the default branch's cache scope
+    # while executing PR code, so GitHub gives it a read-only cache token
+    # (cache-mode: read) to prevent cache poisoning; a save would compress the
+    # whole cache and then be denied.
     - name: Go module cache
-      if: github.ref_type != 'tag'
+      if: steps.info.outputs.restore_only != 'true'
       uses: actions/cache@v6
       with:
         path: ${{ steps.info.outputs.gomodcache }}
@@ -50,7 +55,7 @@ runs:
         restore-keys: |
           gomod-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.month }}-
     - name: Go module cache (restore only)
-      if: github.ref_type == 'tag'
+      if: steps.info.outputs.restore_only == 'true'
       uses: actions/cache/restore@v6
       with:
         path: ${{ steps.info.outputs.gomodcache }}
@@ -62,7 +67,7 @@ runs:
     # so carrying an older entry forward does not accumulate. The Go version is
     # in the key because entries built by another compiler version are never reused.
     - name: Go build cache
-      if: github.ref_type != 'tag'
+      if: steps.info.outputs.restore_only != 'true'
       uses: actions/cache@v6
       with:
         path: ${{ steps.info.outputs.gocache }}
@@ -70,7 +75,7 @@ runs:
         restore-keys: |
           gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.goversion }}-
     - name: Go build cache (restore only)
-      if: github.ref_type == 'tag'
+      if: steps.info.outputs.restore_only == 'true'
       uses: actions/cache/restore@v6
       with:
         path: ${{ steps.info.outputs.gocache }}

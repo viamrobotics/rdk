@@ -11,6 +11,7 @@ import (
 	"go.viam.com/utils/protoutils"
 
 	"go.viam.com/rdk/components/gantry"
+	rdkgrpc "go.viam.com/rdk/grpc"
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/resource"
@@ -278,6 +279,57 @@ func TestServer(t *testing.T) {
 			),
 			test.ShouldBeTrue,
 		)
+	})
+
+	t.Run("Get3DModels", func(t *testing.T) {
+		t.Cleanup(func() {
+			injectGantry.Get3DModelsFunc = nil
+			injectGantry2.Get3DModelsFunc = nil
+		})
+		var gotExtra map[string]interface{}
+		injectGantry.Get3DModelsFunc = func(ctx context.Context, extra map[string]interface{}) (map[string]*commonpb.Mesh, error) {
+			gotExtra = extra
+			return map[string]*commonpb.Mesh{"carriage": {ContentType: "glb", Mesh: []byte("carriage glb")}}, nil
+		}
+		ext, err := protoutils.StructToStructPb(map[string]interface{}{"foo": "bar"})
+		test.That(t, err, test.ShouldBeNil)
+		resp, err := gantryServer.Get3DModels(context.Background(), &commonpb.Get3DModelsRequest{Name: testGantryName, Extra: ext})
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, resp.GetModels(), test.ShouldHaveLength, 1)
+		test.That(t, string(resp.GetModels()["carriage"].GetMesh()), test.ShouldEqual, "carriage glb")
+		test.That(t, gotExtra, test.ShouldResemble, map[string]interface{}{"foo": "bar"})
+
+		errModelsFailed := errors.New("can't get 3d models")
+		injectGantry2.Get3DModelsFunc = func(ctx context.Context, extra map[string]interface{}) (map[string]*commonpb.Mesh, error) {
+			return nil, errModelsFailed
+		}
+		_, err = gantryServer.Get3DModels(context.Background(), &commonpb.Get3DModelsRequest{Name: failGantryName})
+		test.That(t, err, test.ShouldBeError, errModelsFailed)
+
+		_, err = gantryServer.Get3DModels(context.Background(), &commonpb.Get3DModelsRequest{Name: missingGantryName})
+		test.That(t, err.Error(), test.ShouldContainSubstring, errGantryNotFound.Error())
+
+		// with no models of its own the gantry answers Unimplemented, unless its model carries visual meshes
+		t.Cleanup(func() { injectGantry.KinematicsFunc = goodKinematicsJSON })
+		injectGantry.Get3DModelsFunc = nil
+		_, err = gantryServer.Get3DModels(context.Background(), &commonpb.Get3DModelsRequest{Name: testGantryName})
+		test.That(t, rdkgrpc.IsUnimplementedError(err), test.ShouldBeTrue)
+
+		injectGantry.KinematicsFunc = func(ctx context.Context) (referenceframe.Model, error) {
+			model, err := goodKinematicsJSON(ctx)
+			if err != nil {
+				return nil, err
+			}
+			sm, ok := model.(*referenceframe.SimpleModel)
+			test.That(t, ok, test.ShouldBeTrue)
+			return sm, sm.SetVisualGeometries("base", []spatialmath.GeometryConfig{
+				{Type: spatialmath.MeshType, MeshData: []byte("visual glb"), MeshContentType: "glb"},
+			})
+		}
+		resp, err = gantryServer.Get3DModels(context.Background(), &commonpb.Get3DModelsRequest{Name: testGantryName})
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, resp.GetModels(), test.ShouldHaveLength, 1)
+		test.That(t, string(resp.GetModels()["base"].GetMesh()), test.ShouldEqual, "visual glb")
 	})
 
 	t.Run("GetStatus", func(t *testing.T) {
