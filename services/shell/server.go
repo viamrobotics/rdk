@@ -175,7 +175,11 @@ func (server *serviceServer) Shell(srv pb.ShellService_ShellServer) (retErr erro
 					DataErr: out.Error,
 					Eof:     out.EOF,
 				}); err != nil {
-					server.logger.CErrorw(srv.Context(), "error sending shell output to client", "error", err)
+					if isClientGone(srv.Context(), err) {
+						server.logger.CDebugw(srv.Context(), "client closed shell stream", "error", err)
+					} else {
+						server.logger.CErrorw(srv.Context(), "error sending shell output to client", "error", err)
+					}
 					return err
 				}
 				if out.EOF {
@@ -190,6 +194,15 @@ func (server *serviceServer) Shell(srv pb.ShellService_ShellServer) (retErr erro
 			return srv.Context().Err()
 		}
 	}
+}
+
+// isClientGone reports whether a send failed only because the client already disconnected.
+func isClientGone(ctx context.Context, err error) bool {
+	if ctx.Err() != nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	code := status.Code(err)
+	return code == codes.Canceled || code == codes.Unavailable
 }
 
 // CopyFilesToMachine is the server side RPC implementation of copying files to a machine.
