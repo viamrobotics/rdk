@@ -1554,4 +1554,79 @@ func TestTempStreamOptions(t *testing.T) {
 	})
 }
 
+func TestServoConversions(t *testing.T) {
+	t.Run("config round trip", func(t *testing.T) {
+		in := StreamMoveConfig{
+			Limits:                  &arm.MoveOptions{MaxVelRads: 1.5, MaxAccRads: 2.5, MaxTCPSpeedMPerSec: ptr(0.25)},
+			MaxAngularVelDegsPerSec: ptr(45.0),
+			TimeoutMs:               ptr(uint32(300)),
+			MaxTargetStepMM:         ptr(50.0),
+			MaxTargetStepDeg:        ptr(10.0),
+		}
+		out := streamMoveConfigFromProto(streamMoveConfigToProto(in))
+		test.That(t, out.Limits.MaxVelRads, test.ShouldAlmostEqual, 1.5)
+		test.That(t, out.Limits.MaxAccRads, test.ShouldAlmostEqual, 2.5)
+		test.That(t, *out.Limits.MaxTCPSpeedMPerSec, test.ShouldEqual, 0.25)
+		test.That(t, out.MaxAngularVelDegsPerSec, test.ShouldResemble, in.MaxAngularVelDegsPerSec)
+		test.That(t, out.TimeoutMs, test.ShouldResemble, in.TimeoutMs)
+		test.That(t, out.MaxTargetStepMM, test.ShouldResemble, in.MaxTargetStepMM)
+		test.That(t, out.MaxTargetStepDeg, test.ShouldResemble, in.MaxTargetStepDeg)
+
+		empty := streamMoveConfigFromProto(streamMoveConfigToProto(StreamMoveConfig{}))
+		test.That(t, empty, test.ShouldResemble, StreamMoveConfig{})
+	})
+
+	t.Run("update round trip", func(t *testing.T) {
+		p := spatialmath.NewPose(r3.Vector{X: 1, Y: 2, Z: 3}, &spatialmath.OrientationVectorDegrees{OZ: 1, Theta: 30})
+		lin, ang := r3.Vector{X: 4}, r3.Vector{Z: 5}
+		for name, u := range map[string]StreamMoveUpdate{
+			"pose":                  {Pose: p, Frame: "cam"},
+			"pose with feedforward": {Pose: p, LinearMMPerSec: &lin, Frame: "cam"},
+			"velocity":              {LinearMMPerSec: &lin, AngularDegsPerSec: &ang},
+			"empty":                 {},
+		} {
+			t.Run(name, func(t *testing.T) {
+				got := streamMoveUpdateFromProto(streamMoveUpdateToProto(u))
+				test.That(t, got.Frame, test.ShouldEqual, u.Frame)
+				test.That(t, got.LinearMMPerSec, test.ShouldResemble, u.LinearMMPerSec)
+				test.That(t, got.AngularDegsPerSec, test.ShouldResemble, u.AngularDegsPerSec)
+				test.That(t, got.Pose == nil, test.ShouldEqual, u.Pose == nil)
+				if u.Pose != nil {
+					test.That(t, spatialmath.PoseAlmostEqual(got.Pose, u.Pose), test.ShouldBeTrue)
+				}
+			})
+		}
+	})
+
+	t.Run("response round trip", func(t *testing.T) {
+		ack, rej := uint64(7), "step too large"
+		started := StreamMoveResponse{Started: &StreamMoveStarted{
+			Limits:                  arm.MoveOptions{MaxVelRads: 1.5, MaxAccRads: 2.5},
+			MaxAngularVelDegsPerSec: 90, TimeoutMs: 500, RateHz: 50,
+		}}
+		out := streamMoveResponseFromProto(streamMoveResponseToProto(started))
+		test.That(t, out.Status, test.ShouldBeNil)
+		test.That(t, out.Started.Limits.MaxVelRads, test.ShouldAlmostEqual, 1.5)
+		test.That(t, out.Started.Limits.MaxAccRads, test.ShouldAlmostEqual, 2.5)
+		test.That(t, out.Started.MaxAngularVelDegsPerSec, test.ShouldEqual, 90)
+		test.That(t, out.Started.TimeoutMs, test.ShouldEqual, 500)
+		test.That(t, out.Started.RateHz, test.ShouldEqual, 50)
+
+		for name, st := range map[string]StreamMoveStatus{
+			"ack": {
+				State: StreamMoveStateRunning, ErrMM: 1.5, ErrDeg: 2.5, Ack: &ack,
+				LimitedBy: []StreamMoveLimit{StreamMoveLimitJointSpeed, StreamMoveLimitTCPSpeed},
+			},
+			"rejected":     {State: StreamMoveStateStalled, Ack: &ack, Rejected: &rej},
+			"state change": {State: StreamMoveStateStoppedTimeout},
+		} {
+			t.Run(name, func(t *testing.T) {
+				out := streamMoveResponseFromProto(streamMoveResponseToProto(StreamMoveResponse{Status: &st}))
+				test.That(t, out.Started, test.ShouldBeNil)
+				test.That(t, *out.Status, test.ShouldResemble, st)
+			})
+		}
+	})
+}
+
 func ptr[T any](v T) *T { return &v }
