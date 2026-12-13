@@ -9,6 +9,7 @@ package chatmodel
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 
@@ -312,6 +313,9 @@ func (s *ChatStream) Collect() (*ChatResult, error) {
 			return nil, err
 		}
 		acc.Add(chunk)
+		if err := acc.Err(); err != nil {
+			return nil, err
+		}
 	}
 }
 
@@ -324,6 +328,10 @@ func ChatAndCollect(ctx context.Context, svc Service, req ChatRequest, extra map
 	return stream.Collect()
 }
 
+// MaxToolCalls bounds the tool calls one reply may hold. ToolCallDelta.Index comes off the wire,
+// so the Accumulator rejects larger indexes rather than growing its slice to fit them.
+const MaxToolCalls = 1024
+
 // Accumulator merges streamed chunks into a complete reply.
 type Accumulator struct {
 	model     string
@@ -332,6 +340,7 @@ type Accumulator struct {
 	calls     []ToolCall
 	finish    FinishReason
 	usage     Usage
+	err       error
 }
 
 // Add merges a chunk into the reply.
@@ -342,6 +351,12 @@ func (a *Accumulator) Add(c ChatChunk) {
 	a.content.WriteString(c.ContentDelta)
 	a.reasoning.WriteString(c.ReasoningDelta)
 	for _, d := range c.ToolCallDeltas {
+		if d.Index < 0 || d.Index >= MaxToolCalls {
+			if a.err == nil {
+				a.err = fmt.Errorf("tool call index %d out of range [0, %d)", d.Index, MaxToolCalls)
+			}
+			continue
+		}
 		for len(a.calls) <= d.Index {
 			a.calls = append(a.calls, ToolCall{})
 		}
@@ -361,6 +376,10 @@ func (a *Accumulator) Add(c ChatChunk) {
 		a.usage = *c.Usage
 	}
 }
+
+// Err reports the first malformed chunk Add skipped, such as a tool call index of MaxToolCalls or
+// more.
+func (a *Accumulator) Err() error { return a.err }
 
 // Result returns the reply merged so far.
 func (a *Accumulator) Result() *ChatResult {

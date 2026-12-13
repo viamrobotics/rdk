@@ -1,6 +1,7 @@
 package chatmodel_test
 
 import (
+	"io"
 	"testing"
 
 	"go.viam.com/test"
@@ -34,4 +35,24 @@ func TestAccumulator(t *testing.T) {
 		{ID: "a", Name: "search", Arguments: `{"q":"x"}`},
 		{ID: "b", Name: "read", Arguments: `{}`},
 	})
+}
+
+func TestAccumulatorRejectsHugeToolCallIndex(t *testing.T) {
+	var acc chatmodel.Accumulator
+	acc.Add(chatmodel.ChatChunk{ToolCallDeltas: []chatmodel.ToolCallDelta{{Index: 1 << 30, Name: "x"}, {Index: -1, Name: "y"}}})
+	test.That(t, acc.Err(), test.ShouldNotBeNil)
+	test.That(t, acc.Result().Message.ToolCalls, test.ShouldBeEmpty)
+
+	stream := chatmodel.NewChatStream(func() func() (chatmodel.ChatChunk, error) {
+		sent := false
+		return func() (chatmodel.ChatChunk, error) {
+			if sent {
+				return chatmodel.ChatChunk{}, io.EOF
+			}
+			sent = true
+			return chatmodel.ChatChunk{ToolCallDeltas: []chatmodel.ToolCallDelta{{Index: chatmodel.MaxToolCalls}}}, nil
+		}
+	}(), nil)
+	_, err := stream.Collect()
+	test.That(t, err, test.ShouldNotBeNil)
 }
