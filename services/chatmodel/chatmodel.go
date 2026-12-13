@@ -196,6 +196,27 @@ type SamplingParams struct {
 	FrequencyPenalty *float64
 }
 
+// ReasoningEffort is a coarse level of how much a reasoning model should think before replying.
+type ReasoningEffort string
+
+// The reasoning effort levels. The empty string means the model's default.
+const (
+	ReasoningEffortMinimal ReasoningEffort = "minimal"
+	ReasoningEffortLow     ReasoningEffort = "low"
+	ReasoningEffortMedium  ReasoningEffort = "medium"
+	ReasoningEffortHigh    ReasoningEffort = "high"
+)
+
+// ReasoningParams control a reasoning ("thinking") model. Nil or empty fields use the model's
+// defaults. Implementations ignore fields their backend cannot honor.
+type ReasoningParams struct {
+	// Enabled turns thinking on or off for models that support both modes.
+	Enabled *bool
+	Effort  ReasoningEffort
+	// BudgetTokens caps tokens spent thinking, for backends that support a budget.
+	BudgetTokens *uint32
+}
+
 // ResponseFormat constrains the shape of the model's reply. If JSONSchema is set the reply
 // must match it; otherwise JSONObject asks for any valid JSON object.
 type ResponseFormat struct {
@@ -212,6 +233,7 @@ type ChatRequest struct {
 	ToolChoice     *ToolChoice
 	Sampling       *SamplingParams
 	ResponseFormat *ResponseFormat
+	Reasoning      *ReasoningParams
 }
 
 // Usage reports tokens consumed by a request.
@@ -220,6 +242,8 @@ type Usage struct {
 	CompletionTokens   int
 	TotalTokens        int
 	CachedPromptTokens int
+	// ReasoningTokens are completion tokens spent thinking. They are included in CompletionTokens.
+	ReasoningTokens int
 }
 
 // ToolCallDelta is a fragment of a tool call. Fragments with the same Index belong to the
@@ -401,6 +425,8 @@ type ModelInfo struct {
 	SupportsEmbeddings bool
 	SupportsReasoning  bool
 	IsDefault          bool
+	// MaxOutputTokens caps one reply's length. Zero means unknown or bounded only by ContextLength.
+	MaxOutputTokens int
 }
 
 // TokenCount is the result of CountTokens.

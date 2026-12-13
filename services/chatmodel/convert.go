@@ -35,6 +35,21 @@ var finishFromProto = map[pb.FinishReason]FinishReason{
 	pb.FinishReason_FINISH_REASON_CONTENT_FILTER: FinishReasonContentFilter,
 }
 
+var effortToProto = map[ReasoningEffort]pb.ReasoningEffort{
+	"":                     pb.ReasoningEffort_REASONING_EFFORT_UNSPECIFIED,
+	ReasoningEffortMinimal: pb.ReasoningEffort_REASONING_EFFORT_MINIMAL,
+	ReasoningEffortLow:     pb.ReasoningEffort_REASONING_EFFORT_LOW,
+	ReasoningEffortMedium:  pb.ReasoningEffort_REASONING_EFFORT_MEDIUM,
+	ReasoningEffortHigh:    pb.ReasoningEffort_REASONING_EFFORT_HIGH,
+}
+
+var effortFromProto = map[pb.ReasoningEffort]ReasoningEffort{
+	pb.ReasoningEffort_REASONING_EFFORT_MINIMAL: ReasoningEffortMinimal,
+	pb.ReasoningEffort_REASONING_EFFORT_LOW:     ReasoningEffortLow,
+	pb.ReasoningEffort_REASONING_EFFORT_MEDIUM:  ReasoningEffortMedium,
+	pb.ReasoningEffort_REASONING_EFFORT_HIGH:    ReasoningEffortHigh,
+}
+
 func messagesToProto(msgs []Message) ([]*pb.Message, error) {
 	out := make([]*pb.Message, 0, len(msgs))
 	for i, m := range msgs {
@@ -147,6 +162,13 @@ func chatRequestToProto(name string, req ChatRequest) (*pb.ChatRequest, error) {
 			out.ResponseFormat = &pb.ResponseFormat{Format: &pb.ResponseFormat_JsonObject{JsonObject: true}}
 		}
 	}
+	if r := req.Reasoning; r != nil {
+		effort, ok := effortToProto[r.Effort]
+		if !ok {
+			return nil, fmt.Errorf("unknown reasoning effort %q", r.Effort)
+		}
+		out.Reasoning = &pb.ReasoningParams{Enabled: r.Enabled, Effort: effort, BudgetTokens: r.BudgetTokens}
+	}
 	return out, nil
 }
 
@@ -190,6 +212,9 @@ func chatRequestFromProto(req *pb.ChatRequest) (ChatRequest, error) {
 			out.ResponseFormat = &ResponseFormat{JSONObject: f.JsonObject}
 		}
 	}
+	if r := req.GetReasoning(); r != nil {
+		out.Reasoning = &ReasoningParams{Enabled: r.Enabled, Effort: effortFromProto[r.GetEffort()], BudgetTokens: r.BudgetTokens}
+	}
 	return out, nil
 }
 
@@ -199,6 +224,7 @@ func usageToProto(u Usage) *pb.Usage {
 		CompletionTokens:   uint32(u.CompletionTokens),
 		TotalTokens:        uint32(u.TotalTokens),
 		CachedPromptTokens: uint32(u.CachedPromptTokens),
+		ReasoningTokens:    uint32(u.ReasoningTokens),
 	}
 }
 
@@ -208,6 +234,7 @@ func usageFromProto(u *pb.Usage) Usage {
 		CompletionTokens:   int(u.GetCompletionTokens()),
 		TotalTokens:        int(u.GetTotalTokens()),
 		CachedPromptTokens: int(u.GetCachedPromptTokens()),
+		ReasoningTokens:    int(u.GetReasoningTokens()),
 	}
 }
 
@@ -264,6 +291,7 @@ func modelInfoToProto(m ModelInfo) *pb.ModelInfo {
 		SupportsEmbeddings: m.SupportsEmbeddings,
 		SupportsReasoning:  m.SupportsReasoning,
 		IsDefault:          m.IsDefault,
+		MaxOutputTokens:    uint32(m.MaxOutputTokens),
 	}
 }
 
@@ -277,5 +305,6 @@ func modelInfoFromProto(m *pb.ModelInfo) ModelInfo {
 		SupportsEmbeddings: m.GetSupportsEmbeddings(),
 		SupportsReasoning:  m.GetSupportsReasoning(),
 		IsDefault:          m.GetIsDefault(),
+		MaxOutputTokens:    int(m.GetMaxOutputTokens()),
 	}
 }
