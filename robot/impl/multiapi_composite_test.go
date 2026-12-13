@@ -372,10 +372,9 @@ func TestCompositeRemoteResourceCollisions(t *testing.T) {
 	localGizmo, err := main.ResourceByName(sensor.Named("gizmo"))
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, localGizmo, test.ShouldNotBeNil)
-	// ...and the remote resource is still reachable under its own remote-qualified name+API.
-	remoteGizmo, err := main.ResourceByName(resource.NewName(generic.API, "r1:gizmo"))
-	test.That(t, err, test.ShouldBeNil)
-	test.That(t, remoteGizmo, test.ShouldNotBeNil)
+	// ...and the shadowed remote resource is not resolvable, even qualified by its remote and API.
+	_, err = main.ResourceByName(resource.NewName(generic.API, "r1:gizmo"))
+	test.That(t, resource.IsNodeNotFoundError(err), test.ShouldBeTrue)
 	// But an api-less lookup of the colliding simple name has no single owner (a local and a remote of a
 	// different API claim it), so it is an error, preserving name uniqueness.
 	_, err = main.ResourceByName(resource.SimpleName("gizmo"))
@@ -422,6 +421,18 @@ func (f gripperFacade) IsHoldingSomething(
 	context.Context, map[string]interface{},
 ) (gripper.HoldingStatus, error) {
 	return gripper.HoldingStatus{}, nil
+}
+
+func (f gripperFacade) SetPercentOpen(context.Context, float64, map[string]interface{}) error {
+	return nil
+}
+
+func (f gripperFacade) PercentOpen(context.Context, map[string]interface{}) (float64, error) {
+	return 0, nil
+}
+
+func (f gripperFacade) Properties(context.Context, map[string]interface{}) (gripper.Properties, error) {
+	return gripper.Properties{}, nil
 }
 
 func (f gripperFacade) Geometries(

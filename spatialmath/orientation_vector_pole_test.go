@@ -245,3 +245,42 @@ func TestOrientationVectorNearPolesInputForms(t *testing.T) {
 		test.That(t, angleBetweenDeg(unit, scaled), test.ShouldBeLessThan, 1e-9)
 	}
 }
+
+// QuatToOV outside the pole radius must round-trip without theta snapping (<1e-4 rad) or sign flips near +-pi.
+func TestQuatToOVGeneralBranchRoundTrip(t *testing.T) {
+	r := rand.New(rand.NewSource(1))
+	worst := 0.0
+	for i := 0; i < 200000; i++ {
+		q := Normalize(quat.Number{Real: r.NormFloat64(), Imag: r.NormFloat64(), Jmag: r.NormFloat64(), Kmag: r.NormFloat64()})
+		o := Quaternion(q)
+		b := Quaternion(QuatToOV(q).Quaternion())
+		errDeg := angleBetweenDeg(&o, &b)
+		if errDeg > worst {
+			worst = errDeg
+		}
+	}
+	test.That(t, worst, test.ShouldBeLessThan, 1e-10)
+
+	// Explicit edge cases at 25 deg tilt: small theta (< 1e-4 rad) and theta near +-pi.
+	lat := utils.DegToRad(25)
+	lon := utils.DegToRad(37)
+	thetas := []float64{
+		0, 1e-8, -1e-8, 1e-5, -5e-5, 9e-5,
+		math.Pi - 1e-5, -math.Pi + 1e-5,
+		math.Pi - 1e-12, -math.Pi + 1e-12,
+	}
+	for _, th := range thetas {
+		want := &OrientationVector{
+			Theta: th,
+			OX:    math.Sin(lat) * math.Cos(lon),
+			OY:    math.Sin(lat) * math.Sin(lon),
+			OZ:    math.Cos(lat),
+		}
+		ov := QuatToOV(want.Quaternion())
+		test.That(t, angleBetweenDeg(want, ov), test.ShouldBeLessThan, 1e-10)
+		test.That(t, math.Remainder(ov.Theta-th, 2*math.Pi), test.ShouldAlmostEqual, 0, 1e-12)
+	}
+
+	noisy := &OrientationVectorDegrees{OX: 1, OY: 1, OZ: 1}
+	test.That(t, QuatToOV(noisy.Quaternion()).Theta, test.ShouldEqual, 0.)
+}

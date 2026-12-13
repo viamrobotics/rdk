@@ -60,6 +60,7 @@ func NewEmptyConstraintChecker(logger logging.Logger) *ConstraintChecker {
 }
 
 // NewConstraintChecker - creates a ConstraintChecker with all the params.
+// startPoses and goalPoses must be in the world frame; it returns an error otherwise.
 // When cache is non-nil, the resulting constraint closures use it for
 // temporal-coherence short-circuits (pair hints + per-triangle witnesses).
 // Typically supplied by the planner from planContext.cache; nil disables caching.
@@ -75,6 +76,12 @@ func NewConstraintChecker(
 	logger logging.Logger,
 	cache *CollisionCache,
 ) (*ConstraintChecker, error) {
+	if err := requireWorldPoses("start", startPoses); err != nil {
+		return nil, err
+	}
+	if err := requireWorldPoses("goal", goalPoses); err != nil {
+		return nil, err
+	}
 	if constraints == nil {
 		// Constraints may be nil, but if a motion profile is set in planningOpts
 		// we need it to be a valid pointer to an empty struct.
@@ -129,12 +136,18 @@ func NewConstraintChecker(
 		return nil, err
 	}
 
-	err = handler.addTopoConstraints(fs, seedMap, startPoses, goalPoses, constraints)
-	if err != nil {
-		return nil, err
-	}
+	handler.addTopoConstraints(startPoses, goalPoses, constraints)
 
 	return handler, nil
+}
+
+func requireWorldPoses(role string, poses referenceframe.FrameSystemPoses) error {
+	for frame, pif := range poses {
+		if pif.Parent() != referenceframe.World {
+			return fmt.Errorf("%s pose of %q is in frame %q, must be in %q", role, frame, pif.Parent(), referenceframe.World)
+		}
+	}
+	return nil
 }
 
 // SetCollisionConstraints set the collision constraints explicitly
@@ -142,32 +155,13 @@ func (c *ConstraintChecker) SetCollisionConstraints(cs CollisionConstraints) {
 	c.collisionConstraints = cs
 }
 
-// addPbConstraints will add all constraints from the passed Constraint struct. This will deal with only the topological
-// constraints. It will return a bool indicating whether there are any to add.
-func (c *ConstraintChecker) addTopoConstraints(
-	fs *referenceframe.FrameSystem,
-	startCfg *referenceframe.LinearInputs,
-	fromPosesBad, toPoses referenceframe.FrameSystemPoses,
-	constraints *Constraints,
-) error {
+// addTopoConstraints adds the linear, pseudolinear and orientation constraints, measured in world
+// between fromPoses and toPoses.
+func (c *ConstraintChecker) addTopoConstraints(fromPoses, toPoses referenceframe.FrameSystemPoses, constraints *Constraints) {
 	if len(constraints.LinearConstraint) == 0 &&
 		len(constraints.PseudolinearConstraint) == 0 &&
 		len(constraints.OrientationConstraint) == 0 {
-		return nil
-	}
-
-	fromPoses := referenceframe.FrameSystemPoses{}
-	for f, b := range fromPosesBad {
-		g := toPoses[f]
-		if g == nil || b.Parent() == g.Parent() {
-			fromPoses[f] = b
-			continue
-		}
-		x, err := fs.Transform(startCfg, referenceframe.NewZeroPoseInFrame(f), g.Parent())
-		if err != nil {
-			return err
-		}
-		fromPoses[f] = x.(*referenceframe.PoseInFrame)
+		return
 	}
 
 	// Precompute per-frame orientation-constraint evaluators: the endpoint
@@ -176,9 +170,6 @@ func (c *ConstraintChecker) addTopoConstraints(
 	orientationEvals := map[string][]*OrientationConstraintEval{}
 	for frame, toPIF := range toPoses {
 		fromPIF := fromPoses[frame]
-		if fromPIF.Parent() != toPIF.Parent() {
-			return fmt.Errorf("in topo constraint, from and to are in different frames %s != %s", fromPIF.Parent(), toPIF.Parent())
-		}
 		for _, oc := range constraints.OrientationConstraint {
 			orientationEvals[frame] = append(orientationEvals[frame],
 				NewOrientationConstraintEval(oc, fromPIF.Pose().Orientation(), toPIF.Pose().Orientation()))
@@ -189,7 +180,7 @@ func (c *ConstraintChecker) addTopoConstraints(
 		for frame, toPIF := range toPoses {
 			fromPIF := fromPoses[frame]
 
-			currPosePIF, err := state.FS.Transform(state.Configuration, referenceframe.NewZeroPoseInFrame(frame), toPIF.Parent())
+			currPosePIF, err := state.FS.Transform(state.Configuration, referenceframe.NewZeroPoseInFrame(frame), referenceframe.World)
 			if err != nil {
 				return err
 			}
@@ -222,8 +213,6 @@ func (c *ConstraintChecker) addTopoConstraints(
 
 		return nil
 	}
-
-	return nil
 }
 
 func orientationError(prefix string, from, to, curr spatialmath.Orientation, dist, max float64) error { //nolint: revive

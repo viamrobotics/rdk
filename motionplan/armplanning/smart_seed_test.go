@@ -339,7 +339,7 @@ func TestSmartSeedPallette2(t *testing.T) {
 	// lives in that frame's mounting parent — same logic findSeeds uses internally.
 	var goalFrame string
 	var goalPIF *referenceframe.PoseInFrame
-	for k, v := range psc.goal {
+	for k, v := range psc.goalInWorld {
 		goalFrame = k
 		goalPIF = v
 	}
@@ -358,7 +358,7 @@ func TestSmartSeedPallette2(t *testing.T) {
 	logger.Infof("start FK distance to goal: %0.2f (start joints: %v)",
 		startFKDist, logging.FloatArrayFormat{"%0.2f", startInputs})
 
-	seeds, divisors, err := ssc.findSeeds(ctx, psc.goal, psc.start, 10, logger)
+	seeds, divisors, err := ssc.findSeeds(ctx, psc.goalInWorld, psc.start, 10, logger)
 	test.That(t, err, test.ShouldBeNil)
 	logger.Infof("got %d seeds, divisors=%v", len(seeds), divisors)
 

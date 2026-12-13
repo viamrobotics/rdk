@@ -4,8 +4,10 @@ import (
 	"context"
 
 	"github.com/golang/geo/r3"
+	commonpb "go.viam.com/api/common/v1"
 
 	"go.viam.com/rdk/components/base"
+	rdkgrpc "go.viam.com/rdk/grpc"
 	"go.viam.com/rdk/resource"
 	"go.viam.com/rdk/spatialmath"
 )
@@ -25,6 +27,7 @@ type Base struct {
 	SetVelocityFunc  func(ctx context.Context, linear, angular r3.Vector, extra map[string]interface{}) error
 	PropertiesFunc   func(ctx context.Context, extra map[string]interface{}) (base.Properties, error)
 	GeometriesFunc   func(ctx context.Context) ([]spatialmath.Geometry, error)
+	Get3DModelsFunc  func(ctx context.Context, extra map[string]interface{}) (map[string]*commonpb.Mesh, error)
 }
 
 // NewBase returns a new injected base.
@@ -129,4 +132,16 @@ func (b *Base) Status(ctx context.Context) (map[string]interface{}, error) {
 		return b.Base.Status(ctx)
 	}
 	return map[string]interface{}{}, nil
+}
+
+// Get3DModels calls the injected Get3DModels or the real version, which answers Unimplemented when
+// the embedded base has no models of its own.
+func (b *Base) Get3DModels(ctx context.Context, extra map[string]interface{}) (map[string]*commonpb.Mesh, error) {
+	if b.Get3DModelsFunc != nil {
+		return b.Get3DModelsFunc(ctx, extra)
+	}
+	if modeled, ok := b.Base.(resource.Modeled3D); ok {
+		return modeled.Get3DModels(ctx, extra)
+	}
+	return nil, rdkgrpc.UnimplementedError
 }

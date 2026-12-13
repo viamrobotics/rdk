@@ -1377,13 +1377,22 @@ func generateGolangStubs(module modulegen.ModuleInputs) error {
 
 	// run go mod tidy
 	if module.Language == golang {
-		if out, err := runGoWithRetry(module.ModuleName, "mod", "tidy"); err != nil {
+		tidyArgs := []string{"mod", "tidy"}
+		if goCmdTestTimeout > 0 {
+			tidyArgs = append(tidyArgs, "-x")
+		}
+		if out, err := runGoWithRetry(module.ModuleName, tidyArgs...); err != nil {
 			return fmt.Errorf("failed to run go mod tidy: %w\n%s", err, out)
 		}
 	}
 
 	return nil
 }
+
+// goCmdTestTimeout, when nonzero, bounds each `go` invocation in runGoWithRetry and adds
+// -x to the `go mod tidy` in generateGolangStubs. Used to diagnose CI failures caused by
+// hung go commands during CLI tests.
+var goCmdTestTimeout time.Duration
 
 // goFetchAttempts bounds how many times runGoWithRetry re-runs a `go` subcommand that
 // failed while talking to the module proxy or checksum database.
@@ -1429,8 +1438,19 @@ func runGoWithRetry(dir string, args ...string) ([]byte, error) {
 	for attempt := 1; ; attempt++ {
 		//nolint: gosec,noctx
 		cmd := exec.Command(golang, args...)
+		// Easier to make this a noop func here than perform a nil check later.
+		cancel := context.CancelFunc(func() {})
+		if goCmdTestTimeout > 0 {
+			var ctx context.Context
+			ctx, cancel = context.WithTimeout(context.Background(), goCmdTestTimeout)
+			//nolint:gosec
+			cmd = exec.CommandContext(ctx, golang, args...)
+			// Children `go` spawned can keep the output pipe open after it is killed.
+			cmd.WaitDelay = 5 * time.Second
+		}
 		cmd.Dir = dir
 		out, err = cmd.CombinedOutput()
+		cancel()
 		if err == nil || attempt == goFetchAttempts || !transientGoFetchFailure(out) {
 			return out, err
 		}

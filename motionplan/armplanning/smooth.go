@@ -345,14 +345,14 @@ func tryOnlyMovingComponentsThatNeedToMove(ctx context.Context, psc *PlanSegment
 ) []*referenceframe.LinearInputs {
 	moving, _ := psc.motionChains.framesFilteredByMovingAndNonmoving()
 
+	retCopy := slices.Clone(steps)
 	for idx := 1; idx < len(steps); idx++ {
-		curr := steps[idx]
-		prev := steps[idx-1]
+		currStep := steps[idx]
+		prevStep := steps[idx-1]
 
-		updated := curr.Copy()
+		updatedStep := currStep.Copy()
 
-		changed := false
-		for component, currInputs := range curr.Items() {
+		for component, currInputs := range currStep.Items() {
 			if slices.Contains(moving, component) {
 				continue
 			}
@@ -361,24 +361,30 @@ func tryOnlyMovingComponentsThatNeedToMove(ctx context.Context, psc *PlanSegment
 				continue
 			}
 
-			prevInputs := prev.Get(component)
+			prevInputs := prevStep.Get(component)
 			if referenceframe.InputsL2Distance(prevInputs, currInputs) == 0 {
 				continue
 			}
 
-			updated.Put(component, prevInputs)
-			changed = true
+			updatedStep.Put(component, prevInputs)
 		}
-		// Nothing to pin down (the non-moving components already hold still):
-		// skip the full path check entirely.
-		if !changed {
+
+		checkFinalPosition := idx == len(steps)-1
+		if backErr := psc.CheckPath(ctx, prevStep, updatedStep, checkFinalPosition, nil); backErr != nil {
+			// The final position on the forward check was already validated.
+			if forwardErr := psc.CheckPath(ctx, prevStep, currStep, false, nil); forwardErr != nil {
+				// We could try to more selectively unwind, but for simplicity just return with the
+				// original, already checked values.
+				return retCopy
+			}
+
+			// If holding "non-moving" arm still has worked up until now, keep the prior changes to
+			// `steps`, but don't update the most recent waypoint. Continue to iterate through steps
+			// and see if we can remove more unnecessary movements.
 			continue
 		}
 
-		err := psc.CheckPath(ctx, prev, updated, false, nil)
-		if err == nil {
-			steps[idx] = updated
-		}
+		steps[idx] = updatedStep
 	}
 
 	return steps

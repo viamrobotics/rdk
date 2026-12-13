@@ -199,6 +199,7 @@ const (
 	kinematicsFlagInputFile   = "input-file"
 	kinematicsFlagOutputFile  = "output-file"
 	kinematicsFlagPackageRoot = "package-root"
+	kinematicsFlagOutputFrame = "output-frame"
 	kinematicsFlagDecimate    = "decimate"
 
 	// Printing every revision of a frequently-edited part takes minutes and scrolls past anything
@@ -501,6 +502,7 @@ func formatAcceptedValues(description string, values ...string) string {
 var app = &cli.Command{
 	Name:                  "viam",
 	Usage:                 "interact with your Viam machines",
+	Before:                refreshSkillsBefore,
 	UsageText:             "viam [global options] <command> [command options]",
 	EnableShellCompletion: true,
 	HideHelpCommand:       true,
@@ -3556,6 +3558,33 @@ and --` + loginFlagKey + `.`,
 							Action: createActionCommandWithT[robotsPartTunnelArgs](RobotsPartTunnelAction),
 						},
 						{
+							Name:    "visualize",
+							Aliases: []string{"viz"},
+							Usage:   "open the Viam Visualizer desktop app connected to a machine part",
+							Description: `
+Resolves the part, writes a launch file with your CLI credentials, and starts the installed
+Viam Visualizer. The app is found through --app-path, then VIAM_VISUALIZER_PATH, then the CLI's own
+cache in ~/.viam/visualizer, which is filled from the latest GitHub release on first use. Ctrl+C
+closes it.
+`,
+							UsageText: createUsageText("machines part visualize", []string{generalFlagPart}, true, false),
+							Flags: append(commonPartFlags, []cli.Flag{
+								&cli.StringFlag{
+									Name:  visualizeFlagAppPath,
+									Usage: "path to the Viam Visualizer app bundle or binary (overrides VIAM_VISUALIZER_PATH)",
+								},
+								&cli.StringFlag{
+									Name:  visualizeFlagAppVersion,
+									Usage: "Viam Visualizer release to install and launch (e.g. 2.8.2); default is the latest",
+								},
+								&cli.BoolFlag{
+									Name:  visualizeFlagUpdate,
+									Usage: "check for a newer Viam Visualizer release and install it before launching",
+								},
+							}...),
+							Action: createActionCommandWithT[visualizeArgs](machinesPartVisualizeAction),
+						},
+						{
 							Name: "motion",
 							Commands: []*cli.Command{
 								{
@@ -3934,6 +3963,12 @@ Examples:
 						&cli.StringFlag{
 							Name:  kinematicsFlagPackageRoot,
 							Usage: "directory that package:// mesh paths resolve under, for a URDF that is not at its package root",
+						},
+						&cli.StringFlag{
+							Name: kinematicsFlagOutputFrame,
+							Usage: "link or joint of a URDF that the model's pose is taken at, such as a tool center point, " +
+								"in place of its end effector or, for a URDF that branches, the link its branches share. " +
+								"A joint's frame is its child link's",
 						},
 						&cli.FloatFlag{
 							Name:        kinematicsFlagDecimate,
@@ -4996,6 +5031,37 @@ NOTES:
 				},
 			},
 			Action: createActionCommandWithT[updateArgs](UpdateCLIAction),
+		},
+		{
+			Name:            "skills",
+			Usage:           "install the Viam skill for AI coding agents",
+			UsageText:       createUsageText("skills", nil, false, true),
+			HideHelpCommand: true,
+			Commands: []*cli.Command{
+				{
+					Name:  "install",
+					Usage: "install the Viam skill, which teaches AI coding agents how to use Viam and the viam CLI",
+					Description: `Writes the skill to the skills folder of each agent found in your home directory:
+~/.claude/skills/using-viam (Claude Code) and ~/.agents/skills/using-viam (agents that read the shared folder:
+Codex, Gemini CLI, Copilot CLI and Cursor). ~/.agents/skills is used when ~/.agents or any of ~/.codex, ~/.gemini,
+~/.copilot or ~/.cursor exists, and is created if missing.
+An earlier copy in those folders is replaced. Later CLI versions refresh the installed copies.
+
+Examples:
+  viam skills install
+  # install into another agent's skills folder, or a project's
+  viam skills install --dir=./.claude/skills`,
+					UsageText: createUsageText("skills install", nil, true, false),
+					Flags: []cli.Flag{
+						&cli.StringFlag{
+							Name:      skillsFlagDir,
+							Usage:     "skills folder to install into instead of the detected agents' folders; the skill goes in <dir>/using-viam",
+							TakesFile: true,
+						},
+					},
+					Action: createActionCommandWithT[skillsInstallArgs](SkillsInstallAction),
+				},
+			},
 		},
 		{
 			Name:  "parse-ftdc",

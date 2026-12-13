@@ -324,6 +324,22 @@ func (c *client) Geometries(ctx context.Context, extra map[string]interface{}) (
 	return referenceframe.NewGeometriesFromProto(resp.GetGeometries())
 }
 
+// Get3DModels returns the 3D models of the camera.
+func (c *client) Get3DModels(ctx context.Context, extra map[string]interface{}) (map[string]*commonpb.Mesh, error) {
+	ext, err := goprotoutils.StructToStructPb(extra)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.client.Get3DModels(ctx, &commonpb.Get3DModelsRequest{
+		Name:  c.name,
+		Extra: ext,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp.GetModels(), nil
+}
+
 // TODO(RSDK-6433): This method can be called more than once during a client's lifecycle.
 // For example, consider a case where a remote camera goes offline and then back online.
 // We will call `Close` on the camera client when we detect the disconnection to remove

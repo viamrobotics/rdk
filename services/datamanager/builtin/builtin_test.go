@@ -96,6 +96,7 @@ func TestCollectorRegistry(t *testing.T) {
 		{API: resource.API{Type: rdkComponent, SubtypeName: "generic"}, MethodName: "DoCommand"},
 		{API: resource.API{Type: rdkComponent, SubtypeName: "generic"}, MethodName: "GetWorldPose"},
 		{API: resource.API{Type: rdkComponent, SubtypeName: "gripper"}, MethodName: "DoCommand"},
+		{API: resource.API{Type: rdkComponent, SubtypeName: "gripper"}, MethodName: "GetPercentOpen"},
 		{API: resource.API{Type: rdkComponent, SubtypeName: "gripper"}, MethodName: "GetWorldPose"},
 		{API: resource.API{Type: rdkComponent, SubtypeName: "gripper"}, MethodName: "IsHoldingSomething"},
 		{API: resource.API{Type: rdkComponent, SubtypeName: "input_controller"}, MethodName: "DoCommand"},
@@ -365,6 +366,12 @@ func TestFileDeletion(t *testing.T) {
 	defer b.Close(context.Background())
 	// advance the clock so that the collectors can start
 	mockClock.Add(data.GetDurationFromHz(100))
+
+	// Wait for every collector to capture before closing capture. A collector opens its in
+	// progress file in the same call that writes its first reading into it, so one in progress
+	// file per collector means they have all captured. Closing any earlier discards the readings
+	// still in flight, leaving fewer than 4 capture files no matter how long we wait for them.
+	test.That(t, waitForInProgressCaptureFilesToEqualNFiles(timeoutCtx, tempDir, 4, logger), test.ShouldBeNil)
 
 	// flush and close collectors to ensure we have exactly 4 files
 	// close capture to stop it from writing more files
@@ -956,12 +963,34 @@ func getAllFiles(dir string) ([]os.FileInfo, []string) {
 	return fileInfos, filePaths
 }
 
-// waitForCaptureFilesToEqualNFiles returns once `captureDir` has exactly `n` files of at least
-// `emptyFileBytesSize` bytes.
+// waitForCaptureFilesToEqualNFiles returns once `captureDir` has exactly `n` completed capture
+// files of at least `emptyFileBytesSize` bytes.
 func waitForCaptureFilesToEqualNFiles(ctx context.Context, captureDir string, n int, logger logging.Logger) error {
+	return waitForMatchingFilesToEqualNFiles(ctx, captureDir, n, logger, func(f fs.FileInfo) bool {
+		// Every datamanager file has at least 90 bytes of metadata. Wait for that to be
+		// observed before considering the file as "existing".
+		return f.Size() > int64(emptyFileBytesSize) && filepath.Ext(f.Name()) == data.CompletedCaptureFileExt
+	})
+}
+
+// waitForInProgressCaptureFilesToEqualNFiles returns once `captureDir` has exactly `n` in
+// progress capture files.
+func waitForInProgressCaptureFilesToEqualNFiles(ctx context.Context, captureDir string, n int, logger logging.Logger) error {
+	return waitForMatchingFilesToEqualNFiles(ctx, captureDir, n, logger, func(f fs.FileInfo) bool {
+		return filepath.Ext(f.Name()) == data.InProgressCaptureFileExt
+	})
+}
+
+func waitForMatchingFilesToEqualNFiles(
+	ctx context.Context,
+	captureDir string,
+	n int,
+	logger logging.Logger,
+	matches func(fs.FileInfo) bool,
+) error {
 	var diagnostics sync.Once
 	start := time.Now()
-	captureFiles := 0
+	matchingFiles := 0
 	files := []fs.FileInfo{}
 	i := 0
 	for {
@@ -970,20 +999,18 @@ func waitForCaptureFilesToEqualNFiles(ctx context.Context, captureDir string, n 
 			for _, f := range files {
 				fNames = append(fNames, f.Name())
 			}
-			logger.Errorf("target: %d, iterations: %d, captureFiles: %d, files: %v", n, i, captureFiles, fNames)
+			logger.Errorf("target: %d, iterations: %d, matchingFiles: %d, files: %v", n, i, matchingFiles, fNames)
 			return err
 		}
 		files = getAllFileInfos(captureDir)
-		captureFiles = 0
+		matchingFiles = 0
 		for idx := range files {
-			if files[idx].Size() > int64(emptyFileBytesSize) && filepath.Ext(files[idx].Name()) == data.CompletedCaptureFileExt {
-				// Every datamanager file has at least 90 bytes of metadata. Wait for that to be
-				// observed before considering the file as "existing".
-				captureFiles++
+			if matches(files[idx]) {
+				matchingFiles++
 			}
 		}
 
-		if captureFiles == n {
+		if matchingFiles == n {
 			return nil
 		}
 
@@ -991,7 +1018,7 @@ func waitForCaptureFilesToEqualNFiles(ctx context.Context, captureDir string, n 
 		i++
 		if time.Since(start) > 10*time.Second {
 			diagnostics.Do(func() {
-				logger.Infow("waitForCaptureFilesToEqualNFiles diagnostics after 10 seconds of waiting", "numFiles", len(files), "expectedFiles", n)
+				logger.Infow("waitForMatchingFilesToEqualNFiles diagnostics after 10 seconds of waiting", "numFiles", len(files), "expectedFiles", n)
 				for idx, file := range files {
 					logger.Infow("File information", "idx", idx, "dir", captureDir, "name", file.Name(), "size", file.Size())
 				}
