@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	goutils "go.viam.com/utils"
@@ -53,11 +54,14 @@ type Module struct {
 	// TCPMode indicates that the module should be started with a TCP connection. Regardless of the value
 	// set here, a TCP connection will be used if the `VIAM_TCP_SOCKETS` env var is set to true.
 	TCPMode bool `json:"tcp_mode,omitempty"`
-	// RunAsUser is the system user the module process runs as. Empty means the same user as viam-server.
-	// Setting it forces TCP mode, since the module cannot otherwise reach viam-server's unix sockets.
+	// RunAsUser is the system user the module process and its first run script run as. Empty means the same
+	// user as viam-server. The module then runs from its own copy of its package, with its own data
+	// directory, both owned by that user and outside viam-server's home.
 	RunAsUser string `json:"run_as_user,omitempty"`
 	// CloudAccess selects the cloud API key viam-server puts in the module's environment (VIAM_API_KEY and
 	// VIAM_API_KEY_ID). Unset means the machine's own key. Values set explicitly in Environment still win.
+	// "none" only keeps the key from a module that also has RunAsUser set: a module running as
+	// viam-server's user can read viam-server's cached credentials from disk.
 	CloudAccess *ModuleCloudAccess `json:"cloud_access,omitempty"`
 
 	// FirstRunTimeout is the timeout duration for the first run script.
@@ -316,6 +320,28 @@ func (m Module) EvaluateExePath(packagesDir string) (string, error) {
 // could break or uncoordinate package sync.
 const FirstRunSuccessSuffix = ".first_run_succeeded"
 
+// FirstRunRelocation makes FirstRun execute the script from a copy of the module's package, typically as
+// another user. The script is still located through the original package, which viam-server controls.
+type FirstRunRelocation struct {
+	// SourceRoot is the module's original package directory and TargetRoot is the copy the script runs from.
+	SourceRoot, TargetRoot string
+	// MarkerPath replaces the success marker next to the original package. It must not be writable by
+	// the user the script runs as.
+	MarkerPath string
+	// ScriptEnv is the script's Viam environment, with paths already pointing at the copy.
+	ScriptEnv map[string]string
+	// SysProcAttr sets the credentials the script runs with.
+	SysProcAttr *syscall.SysProcAttr
+}
+
+func (r *FirstRunRelocation) translate(path string) (string, error) {
+	rel, err := filepath.Rel(r.SourceRoot, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path %q is outside the module package %q", path, r.SourceRoot)
+	}
+	return filepath.Join(r.TargetRoot, rel), nil
+}
+
 // FirstRun executes a module-specific setup script.
 func (m *Module) FirstRun(
 	ctx context.Context,
@@ -323,6 +349,27 @@ func (m *Module) FirstRun(
 	dataDir string,
 	env map[string]string,
 	logger logging.Logger,
+) error {
+	return m.firstRun(ctx, localPackagesDir, env, logger, nil)
+}
+
+// FirstRunRelocated is FirstRun for a module whose package was copied elsewhere; see FirstRunRelocation.
+func (m *Module) FirstRunRelocated(
+	ctx context.Context,
+	localPackagesDir string,
+	env map[string]string,
+	logger logging.Logger,
+	relocation FirstRunRelocation,
+) error {
+	return m.firstRun(ctx, localPackagesDir, env, logger, &relocation)
+}
+
+func (m *Module) firstRun(
+	ctx context.Context,
+	localPackagesDir string,
+	env map[string]string,
+	logger logging.Logger,
+	relocation *FirstRunRelocation,
 ) error {
 	logger = logger.Sublogger(m.Name).Sublogger("first_run").WithFields("module", m.Name)
 
@@ -339,6 +386,9 @@ func (m *Module) FirstRun(
 	// .viam/packages/data/module/e76d1b3b-0468-4efd-bb7f-fb1d2b352fcb-viamrtsp-0_1_0-linux-amd64/bin.first_run_succeeded
 	// .viam/packages/data/module/e76d1b3b-0468-4efd-bb7f-fb1d2b352fcb-viamrtsp-0_1_0-linux-amd64/bin/viamrtsp
 	firstRunSuccessPath := unpackedModDir + FirstRunSuccessSuffix
+	if relocation != nil {
+		firstRunSuccessPath = relocation.MarkerPath
+	}
 	if _, err := os.Stat(firstRunSuccessPath); !errors.Is(err, os.ErrNotExist) {
 		logger.Info("first run already ran")
 		return nil
@@ -386,6 +436,17 @@ func (m *Module) FirstRun(
 		return nil
 	}
 
+	scriptEnv := env
+	if relocation != nil {
+		if firstRunPath, err = relocation.translate(firstRunPath); err != nil {
+			return err
+		}
+		if moduleWorkingDirectory, err = relocation.translate(moduleWorkingDirectory); err != nil {
+			return err
+		}
+		scriptEnv = relocation.ScriptEnv
+	}
+
 	logger = logger.WithFields("module", m.Name, "path", firstRunPath)
 	logger.Infow("executing first run script")
 
@@ -400,10 +461,14 @@ func (m *Module) FirstRun(
 	cmd := exec.CommandContext(cmdCtx, firstRunPath)
 
 	cmd.Env = os.Environ()
-	for key, val := range env {
+	for key, val := range scriptEnv {
 		cmd.Env = append(cmd.Env, key+"="+val)
 	}
-	utils.LogViamEnvVariables("Running first run script with following Viam environment variables", env, logger)
+	if relocation != nil {
+		cmd.Dir = moduleWorkingDirectory
+		cmd.SysProcAttr = relocation.SysProcAttr
+	}
+	utils.LogViamEnvVariables("Running first run script with following Viam environment variables", scriptEnv, logger)
 
 	stdOut, err := cmd.StdoutPipe()
 	if err != nil {

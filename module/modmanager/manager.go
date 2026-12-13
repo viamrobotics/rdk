@@ -327,9 +327,18 @@ func (mgr *Manager) add(ctx context.Context, conf config.Module, moduleLogger lo
 		}
 	}
 
+	runAs, err := mgr.runAsLayout(conf)
+	if err != nil {
+		return err
+	}
+	if runAs != nil {
+		moduleDataDir = runAs.dataDir()
+	}
+
 	mod := &module{
 		cfg:       conf,
 		dataDir:   moduleDataDir,
+		runAs:     runAs,
 		resources: map[resource.Name]*addedResource{},
 		logger:    moduleLogger,
 		ftdc:      mgr.ftdc,
@@ -351,13 +360,25 @@ func (mgr *Manager) parentAddr(mod *module) string {
 
 func (mgr *Manager) startModuleProcess(mod *module, oue pexec.UnexpectedExitHandler) error {
 	mgr.setModuleStatusStarting(mod.cfg.Name)
-	return mod.startProcess(
+	if mod.runAs != nil {
+		runAs, err := mgr.prepareRunAs(mod.cfg)
+		if err != nil {
+			return err
+		}
+		mod.runAs = runAs
+	}
+	err := mod.startProcess(
 		mgr.restartCtx,
 		mgr.parentAddr(mod),
 		oue,
 		mgr.viamHomeDir,
 		mgr.packagesDir,
 	)
+	if err != nil && mod.runAs != nil {
+		return errors.WithMessagef(err, "module runs as user %s; check that this user can access what the module needs",
+			mod.runAs.user.describe())
+	}
+	return err
 }
 
 func (mgr *Manager) startModule(ctx context.Context, mod *module) error {
@@ -368,8 +389,8 @@ func (mgr *Manager) startModule(ctx context.Context, mod *module) error {
 		}
 	}()
 
-	// create the module's data directory
-	if mod.dataDir != "" {
+	// create the module's data directory. A module that runs as another user gets its own in prepareRunAs.
+	if mod.dataDir != "" && mod.runAs == nil {
 		mod.logger.Debugf("Creating data directory %q for module %q", mod.dataDir, mod.cfg.Name)
 		if err := os.MkdirAll(mod.dataDir, 0o750); err != nil {
 			return errors.WithMessage(err, "error while creating data directory for module "+mod.cfg.Name)
@@ -885,6 +906,9 @@ func (mgr *Manager) execPathAlreadyExists(conf *config.Module) (bool, string) {
 // CleanModuleDataDirectory removes unexpected folders and files from the robot's module data directory.
 // Directories are kept for modules in confs or still running; modules removed from config (even temporarily) are pruned.
 func (mgr *Manager) CleanModuleDataDirectory(confs []config.Module) error {
+	if err := mgr.cleanRunAsUserDirs(confs); err != nil {
+		return err
+	}
 	if mgr.moduleDataParentDir == "" {
 		return errors.New("cannot clean a root level module data directory")
 	}
@@ -1144,6 +1168,14 @@ func (mgr *Manager) FirstRun(ctx context.Context, conf config.Module) error {
 		}
 	}
 	env := getFullEnvironment(conf, pkgsDir, dataDir, mgr.viamHomeDir)
+
+	runAs, err := mgr.prepareRunAs(conf)
+	if err != nil {
+		return err
+	}
+	if runAs != nil {
+		return mgr.firstRunAs(ctx, conf, runAs, env)
+	}
 
 	return conf.FirstRun(ctx, pkgsDir, dataDir, env, mgr.logger)
 }

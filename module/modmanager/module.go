@@ -44,6 +44,8 @@ import (
 type module struct {
 	cfg     config.Module
 	dataDir string
+	// runAs is set for a module that runs as a user other than viam-server's.
+	runAs   *runAsModule
 	process pexec.ManagedProcess
 	// prevProcess, if not nil, will contain the previously running process. If the current process came from a restart by an
 	// OnUnexpectedExitHandler, prevProcess will be the process that launched the OUE. If the process was started through
@@ -215,10 +217,9 @@ func (m *module) checkReady(ctx context.Context, parentAddr string) error {
 
 // returns true if this module should be run in TCP mode.
 // (based on either global setting or per-module setting).
-// Modules run as another user always use TCP since viam-server's socket directory is not accessible to them.
 func (m *module) tcpMode() bool {
 	use, _ := rutils.OnlyUseViamTCPSockets()
-	return use || m.cfg.TCPMode || m.cfg.RunAsUser != ""
+	return use || m.cfg.TCPMode
 }
 
 // returns true if this module is running in TCP mode.
@@ -260,22 +261,17 @@ func (m *module) startProcess(
 		return err
 	}
 	moduleEnvironment := m.getFullEnvironment(viamHomeDir, packagesDir)
-	if m.cfg.RunAsUser != "" {
-		runAs, err := lookupModuleUser(m.cfg.RunAsUser)
-		if err != nil {
-			return err
-		}
-		for key, value := range map[string]string{"HOME": runAs.homeDir, "USER": runAs.name, "LOGNAME": runAs.name} {
-			if _, ok := m.cfg.Environment[key]; !ok {
-				moduleEnvironment[key] = value
-			}
-		}
-		packagesDirs := []string{packagesDir, packages.LocalPackagesDir(packagesDir)}
-		if err := runAs.grantModuleAccess(
-			absoluteExePath, moduleEnvironment["VIAM_MODULE_ROOT"], packagesDirs, m.dataDir,
-		); err != nil {
-			return errors.WithMessagef(err, "cannot give user %q access to module %s", m.cfg.RunAsUser, m.cfg.Name)
-		}
+	var username string
+	if m.runAs != nil {
+		absoluteExePath = m.runAs.translate(absoluteExePath)
+		moduleEnvironment = m.runAs.environment(moduleEnvironment, m.cfg.Environment)
+		username = m.runAs.user.name
+		m.logger.CInfow(ctx, "Module runs as another user and only has that user's access to devices and files",
+			"module", m.cfg.Name, "user", m.runAs.user.describe())
+	} else if !m.cfg.ReceivesMachineAPIKey() {
+		m.logger.CWarnw(ctx, "Module has no cloud API key in its environment but runs as viam-server's user, "+
+			"so it can still read viam-server's credentials from disk. Set run_as_user to prevent that",
+			"module", m.cfg.Name)
 	}
 	// Prefer VIAM_MODULE_ROOT as the current working directory if present but fallback to the directory of the exepath
 	moduleWorkingDirectory, ok := moduleEnvironment["VIAM_MODULE_ROOT"]
@@ -314,7 +310,7 @@ func (m *module) startProcess(
 		Name:             absoluteExePath,
 		Args:             []string{windowsAddr},
 		CWD:              moduleWorkingDirectory,
-		Username:         m.cfg.RunAsUser,
+		Username:         username,
 		Environment:      moduleEnvironment,
 		Log:              true,
 		OnUnexpectedExit: oue,
@@ -347,7 +343,7 @@ func (m *module) startProcess(
 	checkTicker := time.NewTicker(100 * time.Millisecond)
 	defer checkTicker.Stop()
 
-	m.logger.CInfow(ctx, "Starting up module", "module", m.cfg.Name, "tcp_mode", tcpMode, "run_as_user", m.cfg.RunAsUser)
+	m.logger.CInfow(ctx, "Starting up module", "module", m.cfg.Name, "tcp_mode", tcpMode)
 	rutils.LogViamEnvVariables("Starting module with following Viam environment variables", moduleEnvironment, m.logger)
 
 	ctxTimeout, cancel := context.WithTimeout(ctx, rutils.GetModuleStartupTimeout(m.logger))
