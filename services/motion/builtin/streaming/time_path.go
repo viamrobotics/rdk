@@ -14,9 +14,11 @@ import (
 )
 
 // TimePath turns waypoints (all of the same length, in radians) into a smooth trajectory that starts
-// and ends at rest, at the default arm-streaming velocity and acceleration limits. The waypoints can
-// be several arms' joints side by side, in which case the arms share one timeline.
-func TimePath(ctx context.Context, waypoints [][]referenceframe.Input) ([]arm.TrajectoryPoint, error) {
+// and ends at rest, with every joint within limits' MaxVelRads and MaxAccRads. The waypoints can be
+// several arms' joints side by side, in which case the arms share one timeline.
+func TimePath(
+	ctx context.Context, waypoints [][]referenceframe.Input, limits arm.MoveOptions,
+) ([]arm.TrajectoryPoint, error) {
 	if len(waypoints) == 0 {
 		return nil, errors.New("no waypoints")
 	}
@@ -26,8 +28,8 @@ func TimePath(ctx context.Context, waypoints [][]referenceframe.Input) ([]arm.Tr
 		flat = append(flat, wp...)
 	}
 	for range dof {
-		vel = append(vel, defaultVelLimitRadPerSec)
-		acc = append(acc, defaultAccelLimitRadPerSec2)
+		vel = append(vel, limits.MaxVelRads)
+		acc = append(acc, limits.MaxAccRads)
 	}
 
 	in, err := trajex.NewTensorMap()
