@@ -939,23 +939,23 @@ func evaluateNudges(graph *WeightedBipartiteGraph, edges []*Edge) UnitOfWork {
 	return nil
 }
 
-func PlanMotionSBE(ctx context.Context, req *BatchRequest, logger logging.Logger) (motionplan.Plan, *PlanMeta, error) {
+func PlanMotionSBE(ctx context.Context, reqs []*PlanRequest, logger logging.Logger) (motionplan.Plan, *PlanMeta, error) {
 	logger.SetLevel(logging.INFO)
 	graph := &WeightedBipartiteGraph{
 		// +1 for the start state.
-		Layers: make([]*Layer, 1, len(req.Requests)+1),
+		Layers: make([]*Layer, 1, len(reqs)+1),
 		IK: GraphIK{
 			rng: rand.New(rand.NewSource(0)),
 		},
 	}
 	defer graph.Close()
 
-	initPc, err := NewPlanContext(ctx, logger, req.Requests[0], &PlanMeta{})
+	initPc, err := NewPlanContext(ctx, logger, reqs[0], &PlanMeta{})
 	if err != nil {
 		panic(err)
 	}
 
-	li, err := initPc.lis.GetLinearInputs(req.StartState)
+	li, err := initPc.lis.GetLinearInputs(reqs[0].StartState.Configuration())
 	if err != nil {
 		panic(err)
 	}
@@ -973,8 +973,8 @@ func PlanMotionSBE(ctx context.Context, req *BatchRequest, logger logging.Logger
 				BestCameFrom: nil,
 				// Unnecessary for start state?
 				stateFS: motionplan.StateFS{
-					Configuration: req.StartState.ToLinearInputs(),
-					FS:            req.Requests[0].FrameSystem,
+					Configuration: li,
+					FS:            reqs[0].FrameSystem,
 				},
 			},
 		},
@@ -983,7 +983,7 @@ func PlanMotionSBE(ctx context.Context, req *BatchRequest, logger logging.Logger
 	graph.Layers[0].Solutions[0].Layer = graph.Layers[0]
 
 	layerIdx := 1
-	for _, req := range req.Requests {
+	for _, req := range reqs {
 		pc, err := NewPlanContext(ctx, logger, req, &PlanMeta{})
 		if err != nil {
 			panic(err)

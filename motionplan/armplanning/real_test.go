@@ -850,7 +850,7 @@ func TestOptimizedSequencePlanning(t *testing.T) {
 		},
 	}, logger)
 
-	batchReq := BatchRequest{}
+	var reqs []*PlanRequest
 	//  	for idx, file := range []string{
 	//  		"../../mplans/capp/unwind-at-124-should-be-121/040-20261112_182529.982-brewing-carry-success.json",
 	//  		"../../mplans/capp/unwind-at-124-should-be-121/041-20261112_182530.015-brewing-move-success.json",
@@ -861,8 +861,7 @@ func TestOptimizedSequencePlanning(t *testing.T) {
 	//  		"../../mplans/capp/unwind-at-124-should-be-121/046-20261112_182635.273-serving-carry-success.json",
 	//  	} {
 
-	var firstRequest *PlanRequest
-	for idx, file := range []string{
+	for _, file := range []string{
 		"../../mplans/capp/unwind-at-124-should-be-121/121-20261114_094350.149-adding_milk-move-success-chunk_collect_and_pour_espresso_1of6_move.json",
 		"../../mplans/capp/unwind-at-124-should-be-121/122-20261114_094350.149-adding_milk-move-success-chunk_collect_and_pour_espresso_2of6_move.json",
 		"../../mplans/capp/unwind-at-124-should-be-121/123-20261114_094350.149-adding_milk-move-success-chunk_collect_and_pour_espresso_3of6_move.json",
@@ -872,26 +871,21 @@ func TestOptimizedSequencePlanning(t *testing.T) {
 	} {
 		request, err := ReadRequestFromFile(file)
 		test.That(t, err, test.ShouldBeNil)
-		if idx == 0 {
-			batchReq.StartState = request.StartState.LinearConfiguration().ToFrameSystemInputs()
-			firstRequest = request
-		}
 
 		logger.SetLevel(logging.ERROR)
 		PrepSmartSeed(request.FrameSystem, logger)
 		logger.SetLevel(logging.INFO)
-		batchReq.Requests = append(batchReq.Requests, request)
+		reqs = append(reqs, request)
 	}
 
 	//plan, _, err := PlanMotionOptimized(ctx, &batchReq, logger)
 	// plan, _, err := PlanMotionGraph(ctx, &batchReq, logger)
 	startTime := time.Now()
-	plan, _, err := PlanMotionSBE(ctx, &batchReq, logger)
+	plan, _, err := PlanMotionSBE(ctx, reqs, logger)
 	test.That(t, err, test.ShouldBeNil)
 	fmt.Println("Planning time:", time.Since(startTime))
 
-	_, _ = firstRequest, plan
-	if err = visualize(firstRequest, plan, log.Default(), false); err != nil {
+	if err = visualize(reqs[0], plan, log.Default(), false); err != nil {
 		panic(err)
 	}
 }
