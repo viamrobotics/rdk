@@ -25,6 +25,9 @@ func (r MoveReq) ToProto(name string) (*pb.MoveRequest, error) {
 	if r.Constraints != nil && len(r.Constraints.FrozenFrameConstraint) > 0 {
 		return nil, errors.New("frozen_frame_constraints are only supported by armplanning and cannot be sent over the motion service API")
 	}
+	if r.Constraints != nil && len(r.Constraints.RelativePoseConstraint) > 0 {
+		return nil, errors.New("relative_pose_constraints are only supported by armplanning and cannot be sent over the motion service API")
+	}
 	ext, err := vprotoutils.StructToStructPb(r.Extra)
 	if err != nil {
 		return nil, err

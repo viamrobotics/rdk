@@ -138,6 +138,21 @@ func NewConstraintChecker(
 
 	handler.addTopoConstraints(startPoses, goalPoses, constraints)
 
+	// addTopoConstraints overwrites topoConstraint, so these have to be added after it.
+	for _, rp := range constraints.RelativePoseConstraint {
+		if err := rp.Validate(); err != nil {
+			return nil, err
+		}
+		// PlanMotion already set every offset from the start of the move. Only a checker built on its own
+		// gets here without one, and then seedMap is the best start we have.
+		if rp.Offset == nil {
+			if rp, err = rp.AnchorAt(fs, seedMap); err != nil {
+				return nil, err
+			}
+		}
+		handler.addRelativePoseConstraint(rp)
+	}
+
 	return handler, nil
 }
 

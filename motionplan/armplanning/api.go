@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/pkg/errors"
@@ -111,6 +112,14 @@ func (req *PlanRequest) validatePlanRequest() error {
 
 	if len(req.Goals) == 0 {
 		return errors.New("PlanRequest must have at least one goal")
+	}
+
+	if req.Constraints != nil {
+		for _, rp := range req.Constraints.RelativePoseConstraint {
+			if err := rp.Validate(); err != nil {
+				return err
+			}
+		}
 	}
 
 	if req.PlannerOptions.MeshesAsOctrees {
@@ -383,9 +392,15 @@ func PlanMotion(ctx context.Context, parentLogger logging.Logger, request *PlanR
 		return nil, meta, errors.New("must populate start state configuration")
 	}
 
+	// Take each offset from the start of the whole move, not of each segment, so the link can't drift a little more every segment.
+	anchoredRequest, err := request.withAnchoredRelativePoses()
+	if err != nil {
+		return nil, meta, err
+	}
+
 	// Replace the frames with degrees of freedom with a static frame/geometry calculated at its current inputs.
 	// This removes the DoF from the frame system/linear inputs.
-	planRequest, frozen, err := frozenRequest(request)
+	planRequest, frozen, err := frozenRequest(anchoredRequest)
 	if err != nil {
 		return nil, meta, err
 	}
@@ -787,4 +802,24 @@ func (req *PlanRequest) WriteRequestAndResponseToFile(filename string, resp moti
 	}
 
 	return nil
+}
+
+// withAnchoredRelativePoses fills in relative-pose offsets on a copy: PlanMotionSequence re-plans one request from new starts.
+func (req *PlanRequest) withAnchoredRelativePoses() (*PlanRequest, error) {
+	if req.Constraints == nil || len(req.Constraints.RelativePoseConstraint) == 0 {
+		return req, nil
+	}
+	startConf := req.StartState.LinearConfiguration()
+	anchored := slices.Clone(req.Constraints.RelativePoseConstraint)
+	for i, rp := range anchored {
+		var err error
+		if anchored[i], err = rp.AnchorAt(req.FrameSystem, startConf); err != nil {
+			return nil, err
+		}
+	}
+	constraints := *req.Constraints
+	constraints.RelativePoseConstraint = anchored
+	out := *req
+	out.Constraints = &constraints
+	return &out, nil
 }
