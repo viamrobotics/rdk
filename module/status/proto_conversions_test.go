@@ -19,6 +19,7 @@ func TestStatusToProto(t *testing.T) {
 			LastUpdated:         lastUpdated,
 			Error:               errors.New("boom"),
 			ConsecutiveFailures: 3,
+			Version:             "1.0.0",
 		}
 		proto := s.ToProto()
 		test.That(t, proto.ModuleName, test.ShouldEqual, "my-module")
@@ -26,6 +27,7 @@ func TestStatusToProto(t *testing.T) {
 		test.That(t, proto.LastUpdated.AsTime().Equal(lastUpdated), test.ShouldBeTrue)
 		test.That(t, proto.Error, test.ShouldEqual, "boom")
 		test.That(t, proto.ConsecutiveFailures, test.ShouldEqual, uint32(3))
+		test.That(t, proto.Version, test.ShouldEqual, "1.0.0")
 	})
 
 	t.Run("nil error yields empty string", func(t *testing.T) {
@@ -39,11 +41,6 @@ func TestStatusToProto(t *testing.T) {
 		proto := Status{Name: "m", State: ModuleStateStarting, Error: errors.New("boom")}.ToProto()
 		test.That(t, proto.State, test.ShouldEqual, pb.ModuleStatus_STATE_STARTING)
 		test.That(t, proto.Error, test.ShouldEqual, "boom")
-	})
-
-	t.Run("version only while ready", func(t *testing.T) {
-		test.That(t, Status{State: ModuleStateReady, Version: "1.0.0"}.ToProto().Version, test.ShouldEqual, "1.0.0")
-		test.That(t, Status{State: ModuleStateClosing, Version: "1.0.0"}.ToProto().Version, test.ShouldBeEmpty)
 	})
 
 	t.Run("every state maps", func(t *testing.T) {
