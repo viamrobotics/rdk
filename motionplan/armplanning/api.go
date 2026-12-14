@@ -314,12 +314,12 @@ func PlanMotion(ctx context.Context, parentLogger logging.Logger, request *PlanR
 
 	// A default offset is the one at the move's start, so it is fixed here once; resolving it per
 	// planning segment would let the offset drift by the tolerance at every segment.
-	request, err := request.withResolvedRelativePoses()
+	resolved, err := request.withResolvedRelativePoses()
 	if err != nil {
 		return nil, meta, err
 	}
 
-	sfPlanner, err := newPlanManager(ctx, logger, request, meta)
+	sfPlanner, err := newPlanManager(ctx, logger, resolved, meta)
 	if err != nil {
 		return nil, meta, err
 	}

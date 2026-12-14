@@ -3,6 +3,7 @@ package armplanning
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -290,4 +291,20 @@ func TestDualarmRelativePoseHoldsAnOffset(t *testing.T) {
 	test.That(t, turnedDeg, test.ShouldBeGreaterThan, 10)
 	test.That(t, maxMM, test.ShouldBeLessThanOrEqualTo, rp.PositionToleranceMM)
 	test.That(t, maxDeg, test.ShouldBeLessThanOrEqualTo, rp.OrientationToleranceDegs)
+}
+
+// A given offset the start doesn't satisfy fails before any planning, with an error and not a panic.
+func TestDualarmRelativePoseGivenOffsetMustHoldAtTheStart(t *testing.T) {
+	fs, startInputs := loadDualarmFixture(t)
+	start := barPose(t, fs, startInputs.ToLinearInputs(), "compliance_origin")
+	constraints := dualarmRelativePose()
+	constraints.RelativePoses[0].Offset = spatialmath.NewPoseFromPoint(r3.Vector{X: 100})
+	_, _, err := PlanMotion(context.Background(), logging.NewTestLogger(t), &PlanRequest{
+		FrameSystem:    fs,
+		Goals:          []*PlanState{dualarmBarGoal(start)},
+		StartState:     &PlanState{structuredConfiguration: startInputs},
+		Constraints:    constraints,
+		PlannerOptions: NewBasicPlannerOptions(),
+	})
+	test.That(t, errors.Is(err, motionplan.ErrRelativePoseConstraintViolated), test.ShouldBeTrue)
 }
