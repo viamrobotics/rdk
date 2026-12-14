@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/golang/geo/r3"
+	"github.com/google/uuid"
 	"go.viam.com/test"
 	"go.viam.com/utils/rpc"
 	"google.golang.org/grpc/codes"
@@ -19,6 +20,7 @@ import (
 	viamgrpc "go.viam.com/rdk/grpc"
 	"go.viam.com/rdk/resource"
 	"go.viam.com/rdk/services/motion"
+	"go.viam.com/rdk/session"
 	"go.viam.com/rdk/spatialmath"
 )
 
@@ -35,7 +37,13 @@ type streamRun struct {
 
 func runStream(t *testing.T, ms *builtIn, cfg motion.StreamMoveConfig) *streamRun {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
+	return runStreamIn(t, context.Background(), ms, cfg)
+}
+
+// runStreamIn is runStream under parent, which may carry a session.
+func runStreamIn(t *testing.T, parent context.Context, ms *builtIn, cfg motion.StreamMoveConfig) *streamRun {
+	t.Helper()
+	ctx, cancel := context.WithCancel(parent)
 	r := &streamRun{t: t, updates: make(chan motion.StreamMoveUpdate, 64), cancel: cancel, done: make(chan error, 1)}
 	responses := make(chan motion.StreamMoveResponse, 64)
 	collected := make(chan struct{})
@@ -474,4 +482,27 @@ func TestStreamMoveOverGRPC(t *testing.T) {
 	fin := got[len(got)-1].Status
 	test.That(t, fin.Ack, test.ShouldBeNil)
 	test.That(t, fin.State, test.ShouldEqual, motion.StreamMoveStateStopped)
+}
+
+// A session that started StreamMove owns the arm, so another session expiring (one that last moved the arm)
+// doesn't stop it under the stream; this session expiring does.
+func TestStreamMoveSafetyMonitorsArm(t *testing.T) {
+	ms, a := newServoService(t, nil, nil)
+	var mu sync.Mutex
+	var owners []uuid.UUID
+	sess := session.New(context.Background(), "owner", time.Minute, func(id uuid.UUID, n resource.Name) {
+		if n == a.Name() {
+			mu.Lock()
+			owners = append(owners, id)
+			mu.Unlock()
+		}
+	})
+	r := runStreamIn(t, session.ToContext(context.Background(), sess), ms, streamCfg())
+	r.waitStarted()
+	mu.Lock()
+	test.That(t, owners, test.ShouldResemble, []uuid.UUID{sess.ID()})
+	mu.Unlock()
+	close(r.updates)
+	_, err := r.finish()
+	test.That(t, err, test.ShouldBeNil)
 }

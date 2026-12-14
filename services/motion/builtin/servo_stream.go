@@ -13,6 +13,7 @@ import (
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/services/motion"
 	"go.viam.com/rdk/services/motion/builtin/servo"
+	"go.viam.com/rdk/session"
 )
 
 // servoParamsFromConfig turns StreamMove's Init into servoParams, with the same defaults as servo_start.
@@ -139,7 +140,7 @@ func (ms *builtIn) StreamMove(
 		return status.Error(codes.InvalidArgument, err.Error())
 	}
 	ms.mu.RLock()
-	_, known := ms.components[componentName]
+	armRes, known := ms.components[componentName]
 	ms.mu.RUnlock()
 	if !known {
 		return status.Errorf(codes.NotFound, "no component named %q is known to the motion service", componentName)
@@ -148,6 +149,9 @@ func (ms *builtIn) StreamMove(
 	if err != nil {
 		return status.Error(codes.FailedPrecondition, err.Error()) // busy arm, or one that cannot stream
 	}
+	// The stream's session now drives the arm: if it expires the arm is stopped, and an older session that
+	// last moved the arm no longer stops it under this stream. Must precede the first response.
+	session.SafetyMonitor(ctx, armRes)
 	e := st.entry
 	sess := e.session
 	send := func(r motion.StreamMoveResponse) bool {
