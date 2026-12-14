@@ -41,6 +41,11 @@ func TestStatusToProto(t *testing.T) {
 		test.That(t, proto.Error, test.ShouldEqual, "boom")
 	})
 
+	t.Run("version only while ready", func(t *testing.T) {
+		test.That(t, Status{State: ModuleStateReady, Version: "1.0.0"}.ToProto().Version, test.ShouldEqual, "1.0.0")
+		test.That(t, Status{State: ModuleStateClosing, Version: "1.0.0"}.ToProto().Version, test.ShouldBeEmpty)
+	})
+
 	t.Run("every state maps", func(t *testing.T) {
 		for state, expected := range map[State]pb.ModuleStatus_State{
 			ModuleStateUnknown:   pb.ModuleStatus_STATE_UNSPECIFIED,

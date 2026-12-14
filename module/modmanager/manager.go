@@ -1253,6 +1253,9 @@ func (mgr *Manager) setModuleState(moduleName string, state modulestatus.State, 
 	}
 	status.State = state
 	status.LastUpdated = time.Now()
+	if state != modulestatus.ModuleStateReady {
+		status.Version = ""
+	}
 	if state == modulestatus.ModuleStateUnhealthy {
 		status.Error = err
 		status.ConsecutiveFailures++

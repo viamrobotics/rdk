@@ -23,6 +23,7 @@ func (s Status) ToProto() *pb.ModuleStatus {
 		pbStatus.State = pb.ModuleStatus_STATE_STARTING
 	case ModuleStateReady:
 		pbStatus.State = pb.ModuleStatus_STATE_READY
+		pbStatus.Version = s.Version
 	case ModuleStateUnhealthy:
 		pbStatus.State = pb.ModuleStatus_STATE_UNHEALTHY
 	case ModuleStateClosing:
