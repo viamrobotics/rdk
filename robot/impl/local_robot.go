@@ -676,6 +676,7 @@ func newWithResources(
 	r.webSvc = web.New(r, logger, rOpts.webOptions...)
 	if r.ftdc != nil {
 		r.ftdc.Add("web", r.webSvc.RequestCounter())
+		r.ftdc.Add("proxy_callers", r.webSvc.ProxyCallerStats())
 		r.ftdc.Add("large_messages", rprotoutils.LargeMessageStatser{})
 		r.ftdc.Add("remote_connections", remoteConnStatser{r.manager})
 	}

@@ -222,6 +222,37 @@ func TestProxyCallerPermissionIntersection(t *testing.T) {
 		expectAllowed(t, outsider, "fwd")
 	})
 
+	t.Run("the remote counts labeled calls by machine, originating caller, and resource", func(t *testing.T) {
+		remoteStats := func() map[string]int64 {
+			return remote.(*localRobot).webSvc.ProxyCallerStats().Stats().(map[string]int64)
+		}
+		expectAllowed(t, member, "rec")
+		before := remoteStats()
+
+		unaryErr, streamErr := audioInCallErrors(ctx, member, "rec", logger)
+		test.That(t, unaryErr, test.ShouldBeNil)
+		test.That(t, streamErr, test.ShouldBeNil)
+		expectDenied(t, outsider, "rec")
+		unaryErr, streamErr = audioInCallErrors(ctx, outsider, "fwd", logger)
+		test.That(t, unaryErr, test.ShouldBeNil)
+		test.That(t, streamErr, test.ShouldBeNil)
+
+		changed := map[string]int64{}
+		for k, v := range remoteStats() {
+			if d := v - before[k]; d != 0 {
+				changed[k] = d
+			}
+		}
+		machine := "api-key-id/" + machineKeyID
+		// The outsider has no entry on the remote, so it is counted as unknown, and its stream is
+		// rejected before its first message names a resource. Calls through "fwd" carry no labels.
+		test.That(t, changed, test.ShouldResemble, map[string]int64{
+			machine + ".api-key-id/" + memberKeyID + ".rec.allowed": 2,
+			machine + ".unknown.rec.rejected":                       1,
+			machine + ".unknown._any.rejected":                      1,
+		})
+	})
+
 	t.Run("without forward_caller the main machine's rights apply, as before", func(t *testing.T) {
 		main.Reconfigure(ctx, mainCfg(false))
 		defer main.Reconfigure(ctx, mainCfg(true))

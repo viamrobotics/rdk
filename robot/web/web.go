@@ -99,6 +99,10 @@ type Service interface {
 
 	RequestCounter() *RequestCounter
 
+	// ProxyCallerStats returns the counts of calls carrying viam-proxy-caller metadata that
+	// user_permissions allowed or rejected.
+	ProxyCallerStats() *ProxyCallerStats
+
 	ModPeerConnTracker() *grpc.ModPeerConnTracker
 }
 
@@ -135,6 +139,7 @@ type webService struct {
 	modWorkers   sync.WaitGroup
 
 	requestCounter     RequestCounter
+	proxyCallerStats   *ProxyCallerStats
 	modPeerConnTracker *grpc.ModPeerConnTracker
 
 	// userPermsAuth is the authorizer for the current user_permissions config; nil
@@ -245,6 +250,7 @@ func New(r robot.LocalRobot, logger logging.Logger, opts ...Option) Service {
 		modPeerConnTracker: grpc.NewModPeerConnTracker(),
 		opts:               wOpts,
 		requestCounter:     RequestCounter{logger: logger},
+		proxyCallerStats:   newProxyCallerStats(logger),
 	}
 	webSvc.requestCounter.ensureLimit()
 	webSvc.requestCounter.initMetrics()
@@ -694,6 +700,12 @@ func (svc *webService) runWeb(ctx context.Context, options weboptions.Options) (
 // RequestCounter returns the request counter object.
 func (svc *webService) RequestCounter() *RequestCounter {
 	return &svc.requestCounter
+}
+
+// ProxyCallerStats returns the counts of calls carrying viam-proxy-caller metadata that
+// user_permissions allowed or rejected.
+func (svc *webService) ProxyCallerStats() *ProxyCallerStats {
+	return svc.proxyCallerStats
 }
 
 // ModPeerConnTracker returns the ModPeerConnTracker object.
