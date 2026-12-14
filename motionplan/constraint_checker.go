@@ -153,7 +153,7 @@ func (c *ConstraintChecker) addTopoConstraints(
 	if len(constraints.LinearConstraint) == 0 &&
 		len(constraints.PseudolinearConstraint) == 0 &&
 		len(constraints.OrientationConstraint) == 0 &&
-		len(constraints.SharedFrames) == 0 {
+		len(constraints.RelativePoses) == 0 {
 		return nil
 	}
 	fromPoses := referenceframe.FrameSystemPoses{}
@@ -223,8 +223,16 @@ func (c *ConstraintChecker) addTopoConstraints(
 		return nil
 	}
 
-	for _, sfc := range constraints.SharedFrames {
-		if err := c.AddSharedFramesConstraint(fs, sfc); err != nil {
+	for _, rp := range constraints.RelativePoses {
+		// A given offset is not re-checked against startCfg: checkers are also built from states the
+		// planner is still pulling onto the constraint.
+		if rp.Offset == nil {
+			var err error
+			if rp, err = rp.Resolve(fs, startCfg); err != nil {
+				return err
+			}
+		}
+		if err := c.AddRelativePoseConstraint(rp); err != nil {
 			return err
 		}
 	}

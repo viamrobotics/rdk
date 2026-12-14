@@ -136,7 +136,7 @@ func realMain() error {
 	pseudolinearOrientation := flag.Float64("pseudolinear-orientation", 0, "")
 	seed := flag.Int("seed", -1, "")
 	leaderFollower := flag.Bool("leader-follower", false,
-		"set the leader_follower planner option on every request: shared-frame arms follow one arm, the leader")
+		"set the leader_follower planner option on every request: relative-pose arms follow one arm, the leader")
 	leaderGoalDeg := flag.String("leader-goal-deg", "",
 		"comma-separated leader joint positions in degrees to try as the goal posture (adds to leader_goal_postures)")
 	verbose := flag.Bool("v", false, "verbose")
@@ -151,7 +151,8 @@ func realMain() error {
 	quiet := flag.Bool("quiet", false, "quiet")
 	noViz := flag.Bool("no-viz", false, "skip rendering the plan; useful for benchmarking success rate and planning speed")
 	gripGap := flag.String("grip-gap", "",
-		"two comma-separated frame names, e.g. the grips of a shared tool: report how far the second strays from its start pose relative to the first along the plan")
+		"two comma-separated frame names, e.g. the grips of a shared tool: "+
+			"report how far the second strays from its start pose relative to the first along the plan")
 	chain := flag.Bool("chain", false,
 		"plan each request from the configuration the previous plan ended in, rather than from its own recorded start state")
 	fsOverrideFile := flag.String("fs-override", "",

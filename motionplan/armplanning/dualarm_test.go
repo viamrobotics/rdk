@@ -163,10 +163,11 @@ const (
 	dualarmOriTolDeg = 0.15
 )
 
-func dualarmSharedFrames() *motionplan.Constraints {
+func dualarmRelativePose() *motionplan.Constraints {
 	return &motionplan.Constraints{
-		SharedFrames: []motionplan.SharedFramesConstraint{{
-			Frames:                   []string{"compliance_origin", "compliance_origin_arm2"},
+		RelativePoses: []motionplan.RelativePoseConstraint{{
+			FrameA:                   "compliance_origin",
+			FrameB:                   "compliance_origin_arm2",
 			PositionToleranceMM:      dualarmPosTolMM,
 			OrientationToleranceDegs: dualarmOriTolDeg,
 		}},
@@ -180,20 +181,20 @@ func dualarmBarGoal(p spatialmath.Pose) *PlanState {
 	}}
 }
 
-// TestDualarmSharedFramesConstraint: a short bar move with a SharedFrames
+// TestDualarmRelativePoseConstraint: a short bar move with a RelativePose
 // constraint must keep the two grip frames together along the executed path,
 // not just at the waypoints.
 //
 // Skipped: a single long goal on the rigid-bar manifold is the known-pathological
-// case for cBiRRT (see TestDualarmSharedFramesLongMoveWaypoints, which plans the
+// case for cBiRRT (see TestDualarmRelativePoseLongMoveWaypoints, which plans the
 // same shape of move quickly by splitting it into waypoints). The adjacent tests
-// cover both the registration order (TestSharedFramesConstraintSurvivesTopoSetup)
+// cover both the registration order (TestRelativePoseConstraintSurvivesTopoSetup)
 // and the rigidity assertion along executed trajectories, so the end-to-end
 // coverage is retained without this timeout. Unskip once cBiRRT's gradient
-// descent onto SharedFrames samples converges reliably on a single goal.
-func TestDualarmSharedFramesConstraint(t *testing.T) {
-	t.Skip("cBiRRT times out on a single long goal under SharedFramesConstraint; " +
-		"TestDualarmSharedFramesLongMoveWaypoints covers the same rigidity along-path assertion by splitting into waypoints")
+// descent onto RelativePose samples converges reliably on a single goal.
+func TestDualarmRelativePoseConstraint(t *testing.T) {
+	t.Skip("cBiRRT times out on a single long goal under RelativePoseConstraint; " +
+		"TestDualarmRelativePoseLongMoveWaypoints covers the same rigidity along-path assertion by splitting into waypoints")
 
 	logger := logging.NewTestLogger(t)
 	fs, startInputs := loadDualarmFixture(t)
@@ -204,7 +205,7 @@ func TestDualarmSharedFramesConstraint(t *testing.T) {
 		FrameSystem:    fs,
 		Goals:          []*PlanState{dualarmBarGoal(target)},
 		StartState:     &PlanState{structuredConfiguration: startInputs},
-		Constraints:    dualarmSharedFrames(),
+		Constraints:    dualarmRelativePose(),
 		PlannerOptions: NewBasicPlannerOptions(),
 	})
 	test.That(t, err, test.ShouldBeNil)
@@ -215,10 +216,10 @@ func TestDualarmSharedFramesConstraint(t *testing.T) {
 	test.That(t, oriDeg, test.ShouldBeLessThanOrEqualTo, dualarmOriTolDeg)
 }
 
-// TestDualarmSharedFramesLongMoveWaypoints: a ~1m bar move split into
+// TestDualarmRelativePoseLongMoveWaypoints: a ~1m bar move split into
 // straight-line waypoints plans quickly and stays rigid. A single long goal is
 // where cBiRRT on the rigid-bar manifold times out.
-func TestDualarmSharedFramesLongMoveWaypoints(t *testing.T) {
+func TestDualarmRelativePoseLongMoveWaypoints(t *testing.T) {
 	logger := logging.NewTestLogger(t)
 	fs, startInputs := loadDualarmFixture(t)
 	start := barPose(t, fs, startInputs.ToLinearInputs(), "compliance_origin")
@@ -233,7 +234,7 @@ func TestDualarmSharedFramesLongMoveWaypoints(t *testing.T) {
 		FrameSystem:    fs,
 		Goals:          goals,
 		StartState:     &PlanState{structuredConfiguration: startInputs},
-		Constraints:    dualarmSharedFrames(),
+		Constraints:    dualarmRelativePose(),
 		PlannerOptions: NewBasicPlannerOptions(),
 	})
 	test.That(t, err, test.ShouldBeNil)
@@ -244,4 +245,49 @@ func TestDualarmSharedFramesLongMoveWaypoints(t *testing.T) {
 	test.That(t, oriDeg, test.ShouldBeLessThanOrEqualTo, dualarmOriTolDeg)
 	final := barPose(t, fs, plan.Trajectory()[len(plan.Trajectory())-1].ToLinearInputs(), "compliance_origin")
 	test.That(t, final.Point().Sub(end.Point()).Norm(), test.ShouldBeLessThan, 1.0)
+}
+
+// TestDualarmRelativePoseHoldsAnOffset: a two-arm imaging move from the rig, with the second grip
+// frame moved about 155 mm and 20° off the first. The pair rotates during the move, so the offset
+// frame has to swing on an arc to keep its relative pose.
+func TestDualarmRelativePoseHoldsAnOffset(t *testing.T) {
+	req, err := ReadRequestFromFile(filepath.Join("testdata", "dualarm", "offset_imaging_move.json"))
+	test.That(t, err, test.ShouldBeNil)
+	rp := req.Constraints.RelativePoses[0]
+	test.That(t, rp.Offset, test.ShouldBeNil)
+
+	fs := req.FrameSystem
+	start := req.StartState.LinearConfiguration()
+	offset := spatialmath.PoseBetween(barPose(t, fs, start, rp.FrameA), barPose(t, fs, start, rp.FrameB))
+	test.That(t, offset.Point().Norm(), test.ShouldBeGreaterThan, 150)
+
+	plan, _, err := PlanMotion(context.Background(), logging.NewTestLogger(t), req)
+	test.That(t, err, test.ShouldBeNil)
+
+	traj := plan.Trajectory()
+	const substeps = 10
+	maxMM, maxDeg, turnedDeg := 0.0, 0.0, 0.0
+	startA := barPose(t, fs, start, rp.FrameA)
+	for i := 1; i < len(traj); i++ {
+		for s := 1; s <= substeps; s++ {
+			li := start.Copy()
+			for name, b := range traj[i] {
+				a := traj[i-1][name]
+				v := make([]frame.Input, len(b))
+				for j := range b {
+					v[j] = a[j] + (b[j]-a[j])*float64(s)/substeps
+				}
+				li.Put(name, v)
+			}
+			poseA := barPose(t, fs, li, rp.FrameA)
+			mm, rad := motionplan.RelativePoseDeviation(poseA, barPose(t, fs, li, rp.FrameB), offset)
+			maxMM, maxDeg = math.Max(maxMM, mm), math.Max(maxDeg, rad*180/math.Pi)
+			turnedDeg = math.Max(turnedDeg,
+				math.Abs(spatialmath.OrientationBetween(startA.Orientation(), poseA.Orientation()).AxisAngles().Theta)*180/math.Pi)
+		}
+	}
+	t.Logf("%d steps; the pair turns %.0f°; worst deviation from the offset %.2fmm, %.3f°", len(traj)-1, turnedDeg, maxMM, maxDeg)
+	test.That(t, turnedDeg, test.ShouldBeGreaterThan, 10)
+	test.That(t, maxMM, test.ShouldBeLessThanOrEqualTo, rp.PositionToleranceMM)
+	test.That(t, maxDeg, test.ShouldBeLessThanOrEqualTo, rp.OrientationToleranceDegs)
 }

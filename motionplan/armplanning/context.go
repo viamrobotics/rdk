@@ -265,16 +265,16 @@ func (psc *PlanSegmentContext) CheckPath(
 
 // topoProjectionMetric returns a metric scoring how far a configuration
 // strays from the request's topological constraints (orientation band plus
-// shared-frames rigidity), used to gradient-descend configurations back onto
+// relative poses), used to gradient-descend configurations back onto
 // the manifold. Returns nil when the request carries no such constraints.
 func (psc *PlanSegmentContext) topoProjectionMetric() motionplan.StateFSMetric {
 	var oriCs []motionplan.OrientationConstraint
-	var sharedFrames []motionplan.SharedFramesConstraint
+	var relPoses []motionplan.RelativePoseConstraint
 	if psc.pc.request.Constraints != nil {
 		oriCs = psc.pc.request.Constraints.OrientationConstraint
-		sharedFrames = psc.pc.request.Constraints.SharedFrames
+		relPoses = psc.pc.request.Constraints.RelativePoses
 	}
-	if len(oriCs) == 0 && len(sharedFrames) == 0 {
+	if len(oriCs) == 0 && len(relPoses) == 0 {
 		return nil
 	}
 	// Precompute per-frame evaluators - the endpoint orientation conversions
@@ -290,29 +290,29 @@ func (psc *PlanSegmentContext) topoProjectionMetric() motionplan.StateFSMetric {
 				motionplan.NewOrientationConstraintEval(c, s.Pose().Orientation(), g.Pose().Orientation()))
 		}
 	}
-	// Precompute shared-frames tolerances (squared mm, radians) so nlopt's
-	// inner loop doesn't redo the deg→rad or squaring per sample.
-	type sfcSpec struct {
-		frames   []string
+	// Precompute tolerances (squared mm, radians) so nlopt's inner loop doesn't redo them per sample.
+	type rpSpec struct {
+		a, b     string
+		offset   spatialmath.Pose // nil when the frames coincide, which skips a compose per sample
 		posSqTol float64
 		oriTol   float64
 	}
-	var sfcSpecs []sfcSpec
+	var rpSpecs []rpSpec
 	const degToRad = math.Pi / 180.0
-	for _, sfc := range sharedFrames {
-		posTol := sfc.PositionToleranceMM
-		if posTol <= 0 {
-			posTol = motionplan.DefaultSharedFramesPositionToleranceMM
+	for _, rp := range relPoses {
+		posTol, _ := rp.Tolerances()
+		oriTol := rp.OrientationToleranceDegs * degToRad
+		if oriTol <= 0 {
+			oriTol = motionplan.DefaultRelativePoseOrientationToleranceDegs * degToRad
 		}
-		oriTolRad := sfc.OrientationToleranceDegs * degToRad
-		if oriTolRad <= 0 {
-			oriTolRad = motionplan.DefaultSharedFramesOrientationToleranceDegs * degToRad
+		spec := rpSpec{a: rp.FrameA, b: rp.FrameB, posSqTol: posTol * posTol, oriTol: oriTol}
+		if rp.Offset == nil {
+			panic(fmt.Errorf("relative-pose constraint %s→%s reached the planner unresolved", rp.FrameA, rp.FrameB))
 		}
-		sfcSpecs = append(sfcSpecs, sfcSpec{
-			frames:   append([]string{}, sfc.Frames...),
-			posSqTol: posTol * posTol,
-			oriTol:   oriTolRad,
-		})
+		if !rp.IsZeroOffset() {
+			spec.offset = rp.Offset
+		}
+		rpSpecs = append(rpSpecs, spec)
 	}
 
 	return func(state *motionplan.StateFS) float64 {
@@ -331,30 +331,30 @@ func (psc *PlanSegmentContext) topoProjectionMetric() motionplan.StateFSMetric {
 				score += e.Score(o)
 			}
 		}
-		// Shared-frames: score only the excess over tolerance (squared) so the
+		// Relative poses: score only the excess over tolerance (squared) so the
 		// gradient pulls off-manifold samples toward the manifold without
-		// fighting valid samples that already satisfy rigidity.
-		for _, spec := range sfcSpecs {
-			refDQ, err := state.FS.TransformToDQ(state.Configuration, spec.frames[0], referenceframe.World)
+		// fighting valid samples that already satisfy it.
+		for _, spec := range rpSpecs {
+			aDQ, err := state.FS.TransformToDQ(state.Configuration, spec.a, referenceframe.World)
 			if err != nil {
 				panic(err)
 			}
-			refPt := refDQ.Point()
-			refOri := refDQ.Orientation()
-			for _, name := range spec.frames[1:] {
-				dq, err := state.FS.TransformToDQ(state.Configuration, name, referenceframe.World)
-				if err != nil {
-					panic(err)
-				}
-				posSq := dq.Point().Sub(refPt).Norm2()
-				if posSq > spec.posSqTol {
-					score += posSq - spec.posSqTol
-				}
-				theta := math.Abs(spatialmath.OrientationBetween(refOri, dq.Orientation()).AxisAngles().Theta)
-				if theta > spec.oriTol {
-					delta := theta - spec.oriTol
-					score += delta * delta
-				}
+			bDQ, err := state.FS.TransformToDQ(state.Configuration, spec.b, referenceframe.World)
+			if err != nil {
+				panic(err)
+			}
+			wantPt, wantOri := aDQ.Point(), aDQ.Orientation()
+			if spec.offset != nil {
+				want := spatialmath.Compose(&aDQ, spec.offset)
+				wantPt, wantOri = want.Point(), want.Orientation()
+			}
+			if posSq := bDQ.Point().Sub(wantPt).Norm2(); posSq > spec.posSqTol {
+				score += posSq - spec.posSqTol
+			}
+			theta := math.Abs(spatialmath.OrientationBetween(wantOri, bDQ.Orientation()).AxisAngles().Theta)
+			if theta > spec.oriTol {
+				delta := theta - spec.oriTol
+				score += delta * delta
 			}
 		}
 		return score
