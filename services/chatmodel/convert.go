@@ -3,8 +3,11 @@ package chatmodel
 import (
 	"fmt"
 
+	commonpb "go.viam.com/api/common/v1"
 	pb "go.viam.com/api/service/chatmodel/v1"
 	"google.golang.org/protobuf/types/known/structpb"
+
+	"go.viam.com/rdk/utils"
 )
 
 var roleToProto = map[Role]pb.Role{
@@ -67,7 +70,10 @@ func messagesToProto(msgs []Message) ([]*pb.Message, error) {
 			}
 			if p.Audio != nil {
 				pm.Content = append(pm.Content, &pb.ContentPart{Part: &pb.ContentPart_Audio{
-					Audio: &pb.Audio{Data: p.Audio.Data, MimeType: p.Audio.MimeType, Transcript: p.Audio.Transcript},
+					Audio: &pb.Audio{
+						Data: p.Audio.Data, MimeType: p.Audio.MimeType, Transcript: p.Audio.Transcript,
+						AudioInfo: audioInfoToProto(p.Audio.Info),
+					},
 				}})
 				continue
 			}
@@ -97,6 +103,7 @@ func messagesFromProto(msgs []*pb.Message) ([]Message, error) {
 			if a := p.GetAudio(); a != nil {
 				m.Content = append(m.Content, ContentPart{Audio: &Audio{
 					Data: a.GetData(), MimeType: a.GetMimeType(), Transcript: a.GetTranscript(),
+					Info: audioInfoFromProto(a.GetAudioInfo()),
 				}})
 				continue
 			}
@@ -182,7 +189,7 @@ func chatRequestToProto(name string, req ChatRequest) (*pb.ChatRequest, error) {
 		out.Reasoning = &pb.ReasoningParams{Enabled: r.Enabled, Effort: effort, BudgetTokens: r.BudgetTokens}
 	}
 	if ao := req.AudioOutput; ao != nil {
-		out.AudioOutput = &pb.AudioOutputParams{Voice: ao.Voice, MimeType: ao.MimeType}
+		out.AudioOutput = &pb.AudioOutputParams{Voice: ao.Voice, MimeType: ao.MimeType, AudioInfo: audioInfoToProto(ao.Info)}
 	}
 	return out, nil
 }
@@ -231,7 +238,9 @@ func chatRequestFromProto(req *pb.ChatRequest) (ChatRequest, error) {
 		out.Reasoning = &ReasoningParams{Enabled: r.Enabled, Effort: effortFromProto[r.GetEffort()], BudgetTokens: r.BudgetTokens}
 	}
 	if ao := req.GetAudioOutput(); ao != nil {
-		out.AudioOutput = &AudioOutputParams{Voice: ao.GetVoice(), MimeType: ao.GetMimeType()}
+		out.AudioOutput = &AudioOutputParams{
+			Voice: ao.GetVoice(), MimeType: ao.GetMimeType(), Info: audioInfoFromProto(ao.GetAudioInfo()),
+		}
 	}
 	return out, nil
 }
@@ -275,7 +284,9 @@ func chunkToProto(c ChatChunk) *pb.ChatResponse {
 		out.Usage = usageToProto(*c.Usage)
 	}
 	if d := c.AudioDelta; d != nil {
-		out.AudioDelta = &pb.AudioDelta{Data: d.Data, MimeType: d.MimeType, TranscriptDelta: d.TranscriptDelta}
+		out.AudioDelta = &pb.AudioDelta{
+			Data: d.Data, MimeType: d.MimeType, TranscriptDelta: d.TranscriptDelta, AudioInfo: audioInfoToProto(d.Info),
+		}
 	}
 	return out
 }
@@ -300,7 +311,10 @@ func chunkFromProto(r *pb.ChatResponse) ChatChunk {
 		out.Usage = &u
 	}
 	if d := r.GetAudioDelta(); d != nil {
-		out.AudioDelta = &AudioDelta{Data: d.GetData(), MimeType: d.GetMimeType(), TranscriptDelta: d.GetTranscriptDelta()}
+		out.AudioDelta = &AudioDelta{
+			Data: d.GetData(), MimeType: d.GetMimeType(), TranscriptDelta: d.GetTranscriptDelta(),
+			Info: audioInfoFromProto(d.GetAudioInfo()),
+		}
 	}
 	return out
 }
@@ -337,4 +351,18 @@ func modelInfoFromProto(m *pb.ModelInfo) ModelInfo {
 		SupportsAudioOutput:    m.GetSupportsAudioOutput(),
 		SupportsAudioStreaming: m.GetSupportsAudioStreaming(),
 	}
+}
+
+func audioInfoToProto(info *utils.AudioInfo) *commonpb.AudioInfo {
+	if info == nil {
+		return nil
+	}
+	return utils.AudioInfoStructToPb(info)
+}
+
+func audioInfoFromProto(info *commonpb.AudioInfo) *utils.AudioInfo {
+	if info == nil {
+		return nil
+	}
+	return utils.AudioInfoPBToStruct(info)
 }

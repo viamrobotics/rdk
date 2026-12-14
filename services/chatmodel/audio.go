@@ -71,7 +71,8 @@ func AudioInfoFromMimeType(mimeType string) (*utils.AudioInfo, error) {
 
 // PlayChatAudio reads stream to the end, playing the spoken part of the reply on out as it
 // arrives, and returns the complete reply. It closes stream. The audio format comes from the
-// first AudioDelta's MimeType, via AudioInfoFromMimeType. A reply with no audio plays nothing.
+// first AudioDelta's Info or, if the server did not set it, from its MimeType via
+// AudioInfoFromMimeType. A reply with no audio plays nothing.
 func PlayChatAudio(ctx context.Context, stream *ChatStream, out audioout.AudioOut, extra map[string]any) (*ChatResult, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -105,9 +106,12 @@ func PlayChatAudio(ctx context.Context, stream *ChatStream, out audioout.AudioOu
 		acc.Add(c)
 		if d := c.AudioDelta; d != nil && len(d.Data) > 0 {
 			if chunks == nil {
-				info, err := AudioInfoFromMimeType(d.MimeType)
-				if err != nil {
-					return nil, err
+				info := d.Info
+				if info == nil {
+					var err error
+					if info, err = AudioInfoFromMimeType(d.MimeType); err != nil {
+						return nil, err
+					}
 				}
 				chunks = make(chan []byte)
 				playErr = make(chan error, 1)

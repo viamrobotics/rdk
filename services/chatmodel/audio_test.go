@@ -67,6 +67,16 @@ func TestPlayChatAudio(t *testing.T) {
 	test.That(t, res.FinishReason, test.ShouldEqual, chatmodel.FinishReasonStop)
 	test.That(t, res.Message.Content[1].Audio.Transcript, test.ShouldEqual, "hi")
 
+	served := &utils.AudioInfo{Codec: utils.CodecPCM16, SampleRateHz: 16000, NumChannels: 2}
+	played = nil
+	stream = chunkStream(
+		chatmodel.ChatChunk{AudioDelta: &chatmodel.AudioDelta{Data: []byte{9}, MimeType: "audio/wav", Info: served}},
+	)
+	_, err = chatmodel.PlayChatAudio(context.Background(), stream, out, nil)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, gotInfo, test.ShouldResemble, served)
+	test.That(t, played, test.ShouldResemble, []byte{9})
+
 	out.PlayStreamFunc = func(ctx context.Context, info *utils.AudioInfo, chunks <-chan []byte, extra map[string]interface{}) error {
 		return errors.New("speaker unplugged")
 	}
