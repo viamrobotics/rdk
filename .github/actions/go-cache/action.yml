@@ -18,13 +18,24 @@ inputs:
 runs:
   using: composite
   steps:
+    # cksum (POSIX CRC-32) hashes the cache paths because it is the one hash
+    # tool in Linux coreutils and busybox, macOS and Git for Windows alike:
+    # sha256sum is not in every macOS release and shasum needs Perl, which slim
+    # containers lack. The hashes are assigned outside the output block so a
+    # failure stops the step instead of writing an empty value.
     - id: info
       shell: bash
       run: |
+        gomodcache=$(go env GOMODCACHE)
+        gocache=$(go env GOCACHE)
+        gomodcache_crc=$(printf '%s' "$gomodcache" | cksum)
+        gocache_crc=$(printf '%s' "$gocache" | cksum)
         {
           echo "month=$(date -u +%Y-%m)"
-          echo "gomodcache=$(go env GOMODCACHE)"
-          echo "gocache=$(go env GOCACHE)"
+          echo "gomodcache=$gomodcache"
+          printf 'gomodcache_hash=%08x\n' "${gomodcache_crc%% *}"
+          echo "gocache=$gocache"
+          printf 'gocache_hash=%08x\n' "${gocache_crc%% *}"
           echo "goversion=$(go env GOVERSION)"
           echo "restore_only=${{ github.ref_type == 'tag' || github.event_name == 'pull_request_target' }}"
         } >> "$GITHUB_OUTPUT"
@@ -43,11 +54,16 @@ runs:
     # the key minus its last segment:
     #   - OS and arch come first because the cached paths and compiled objects
     #     are platform-specific.
+    #   - The hash of the cached path follows. actions/cache folds the path into
+    #     an entry's version, and jobs on the runner host and jobs in containers
+    #     cache from different paths, so they can never restore each other's
+    #     entries. Separate keys stop them saving rival entries under one name.
     #   - The go.sum hash comes last because it is the only part a fallback may
     #     ignore: after a dependency bump the previous entry is restored and
     #     only the difference is downloaded or rebuilt.
     #   - The month (module cache) and Go version (build cache) sit before the
-    #     hash so they are part of the prefix and a fallback never crosses them.
+    #     go.sum hash so they are part of the prefix and a fallback never
+    #     crosses them.
 
     # Go never evicts from the module cache, and the prefix fallback carries old
     # versions forward into each new entry. The month in the key forces a clean
@@ -64,17 +80,17 @@ runs:
       uses: actions/cache@v6
       with:
         path: ${{ steps.info.outputs.gomodcache }}
-        key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.month }}-${{ hashFiles('go.sum') }}
+        key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.gomodcache_hash }}-${{ steps.info.outputs.month }}-${{ hashFiles('go.sum') }}
         restore-keys: |
-          gomod-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.month }}-
+          gomod-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.gomodcache_hash }}-${{ steps.info.outputs.month }}-
     - name: Go module cache (restore only)
       if: steps.info.outputs.restore_only == 'true' || inputs.save-modules == 'false'
       uses: actions/cache/restore@v6
       with:
         path: ${{ steps.info.outputs.gomodcache }}
-        key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.month }}-${{ hashFiles('go.sum') }}
+        key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.gomodcache_hash }}-${{ steps.info.outputs.month }}-${{ hashFiles('go.sum') }}
         restore-keys: |
-          gomod-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.month }}-
+          gomod-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.gomodcache_hash }}-${{ steps.info.outputs.month }}-
 
     # No rotation here: Go trims build cache entries it has not used recently,
     # so carrying an older entry forward does not accumulate. The Go version is
@@ -84,14 +100,14 @@ runs:
       uses: actions/cache@v6
       with:
         path: ${{ steps.info.outputs.gocache }}
-        key: gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.goversion }}-${{ hashFiles('go.sum') }}
+        key: gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.gocache_hash }}-${{ steps.info.outputs.goversion }}-${{ hashFiles('go.sum') }}
         restore-keys: |
-          gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.goversion }}-
+          gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.gocache_hash }}-${{ steps.info.outputs.goversion }}-
     - name: Go build cache (restore only)
       if: steps.info.outputs.restore_only == 'true' || inputs.save-build == 'false'
       uses: actions/cache/restore@v6
       with:
         path: ${{ steps.info.outputs.gocache }}
-        key: gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.goversion }}-${{ hashFiles('go.sum') }}
+        key: gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.gocache_hash }}-${{ steps.info.outputs.goversion }}-${{ hashFiles('go.sum') }}
         restore-keys: |
-          gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.goversion }}-
+          gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.gocache_hash }}-${{ steps.info.outputs.goversion }}-
