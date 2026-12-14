@@ -103,8 +103,8 @@ func (edge *Edge) ToJointPositions() []referenceframe.FrameSystemInputs {
 	// If the SLJS (straight-line in joint-space) path is not valid, see if we've nudged.
 	if edge.Nudge != nil {
 		if len(*edge.Nudge) == 0 {
-			fmt.Println("Linear:", edge.Node.Layer.Request.Constraints.LinearConstraint != nil,
-				"Orientation:", edge.Node.Layer.Request.Constraints.OrientationConstraint != nil)
+			// fmt.Println("Linear:", edge.Node.Layer.Request.Constraints.LinearConstraint != nil,
+			//  	"Orientation:", edge.Node.Layer.Request.Constraints.OrientationConstraint != nil)
 			return []referenceframe.FrameSystemInputs{edge.Node.ConfigLI.ToFrameSystemInputs()}
 		}
 
@@ -122,7 +122,7 @@ func (edge *Edge) ToJointPositions() []referenceframe.FrameSystemInputs {
 		if err != nil {
 			panic(err)
 		}
-		fmt.Println("Nudge. Smoothed size:", len(steps))
+		//fmt.Println("Nudge. Smoothed size:", len(steps))
 
 		edge.Smoothed = make([]referenceframe.FrameSystemInputs, len(steps))
 		for idx, step := range steps {
@@ -379,7 +379,7 @@ func (layer *Layer) GetGraphNode(solution []float64) (*GraphNode, bool) {
 	}
 
 	for _, prevNode := range prevNodes {
-		fmt.Println("Layer:", layer.Id, "Prev:", layer.prev != nil, "PC:", layer.prev.Pc != nil)
+		// fmt.Println("Layer:", layer.Id, "Prev:", layer.prev != nil, "PC:", layer.prev.Pc != nil)
 		ret.BackEdge[prevNode.Hash] = &Edge{
 			Node:     ret,
 			CameFrom: prevNode,
@@ -659,7 +659,6 @@ func evaluateIkOptions(graph *WeightedBipartiteGraph) UnitOfWork {
 			layer.IK.BestCostSearches++
 		} else {
 			layer.logger.SetLevel(logging.ERROR)
-			fmt.Println("Idx:", layer.Id, "FS:", layer.Request)
 			ssc, err := smartSeed(layer.Request.FrameSystem, layer.logger)
 			if err == nil {
 				zeroStart := referenceframe.NewLinearInputs()
@@ -924,7 +923,7 @@ func evaluateNudges(graph *WeightedBipartiteGraph, edges []*Edge) UnitOfWork {
 				}
 
 				nudged := tryNudgedStraightLine(ctx, psc, goalMap, graph.IK.rng, edge.Node.Layer.logger.Sublogger("nudge"))
-				fmt.Println("Nudging got answer?", nudged != nil, "Length?", len(nudged))
+				// fmt.Println("Nudging got answer?", nudged != nil, "Length?", len(nudged))
 				if nudged == nil {
 					edge.Nudge = &emptyArr
 					edge.Node.BestCost = -1
