@@ -31,3 +31,39 @@ func TestUsageAndModelInfoRoundTrip(t *testing.T) {
 	m := ModelInfo{ID: "m", ContextLength: 32768, SupportsReasoning: true, MaxOutputTokens: 8192}
 	test.That(t, modelInfoFromProto(modelInfoToProto(m)), test.ShouldResemble, m)
 }
+
+func TestAudioRoundTrip(t *testing.T) {
+	msgs := []Message{{Role: RoleUser, Content: []ContentPart{
+		{Text: "what is this sound?"},
+		{Audio: &Audio{Data: []byte{1, 2, 3}, MimeType: "audio/wav", Transcript: "beep"}},
+	}}}
+	pbMsgs, err := messagesToProto(msgs)
+	test.That(t, err, test.ShouldBeNil)
+	got, err := messagesFromProto(pbMsgs)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, got, test.ShouldResemble, msgs)
+
+	req := ChatRequest{Messages: msgs, AudioOutput: &AudioOutputParams{Voice: "alloy", MimeType: "audio/pcm"}}
+	pbReq, err := chatRequestToProto("svc", req)
+	test.That(t, err, test.ShouldBeNil)
+	gotReq, err := chatRequestFromProto(pbReq)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, gotReq.AudioOutput, test.ShouldResemble, req.AudioOutput)
+
+	chunk := ChatChunk{AudioDelta: &AudioDelta{Data: []byte{4}, MimeType: "audio/pcm", TranscriptDelta: "hi"}}
+	test.That(t, chunkFromProto(chunkToProto(chunk)), test.ShouldResemble, chunk)
+
+	m := ModelInfo{ID: "m", SupportsAudioInput: true, SupportsAudioOutput: true, SupportsAudioStreaming: true}
+	test.That(t, modelInfoFromProto(modelInfoToProto(m)), test.ShouldResemble, m)
+}
+
+func TestAccumulatorAudio(t *testing.T) {
+	var acc Accumulator
+	acc.Add(ChatChunk{ContentDelta: "hello", AudioDelta: &AudioDelta{Data: []byte{1, 2}, MimeType: "audio/pcm", TranscriptDelta: "hel"}})
+	acc.Add(ChatChunk{AudioDelta: &AudioDelta{Data: []byte{3}, TranscriptDelta: "lo"}})
+	res := acc.Result()
+	test.That(t, res.Message.Content, test.ShouldResemble, []ContentPart{
+		{Text: "hello"},
+		{Audio: &Audio{Data: []byte{1, 2, 3}, MimeType: "audio/pcm", Transcript: "hello"}},
+	})
+}

@@ -65,6 +65,12 @@ func messagesToProto(msgs []Message) ([]*pb.Message, error) {
 				}})
 				continue
 			}
+			if p.Audio != nil {
+				pm.Content = append(pm.Content, &pb.ContentPart{Part: &pb.ContentPart_Audio{
+					Audio: &pb.Audio{Data: p.Audio.Data, MimeType: p.Audio.MimeType, Transcript: p.Audio.Transcript},
+				}})
+				continue
+			}
 			pm.Content = append(pm.Content, &pb.ContentPart{Part: &pb.ContentPart_Text{Text: p.Text}})
 		}
 		for _, tc := range m.ToolCalls {
@@ -86,6 +92,12 @@ func messagesFromProto(msgs []*pb.Message) ([]Message, error) {
 		for _, p := range pm.GetContent() {
 			if img := p.GetImage(); img != nil {
 				m.Content = append(m.Content, ContentPart{Image: &Image{Data: img.GetData(), MimeType: img.GetMimeType()}})
+				continue
+			}
+			if a := p.GetAudio(); a != nil {
+				m.Content = append(m.Content, ContentPart{Audio: &Audio{
+					Data: a.GetData(), MimeType: a.GetMimeType(), Transcript: a.GetTranscript(),
+				}})
 				continue
 			}
 			m.Content = append(m.Content, ContentPart{Text: p.GetText()})
@@ -169,6 +181,9 @@ func chatRequestToProto(name string, req ChatRequest) (*pb.ChatRequest, error) {
 		}
 		out.Reasoning = &pb.ReasoningParams{Enabled: r.Enabled, Effort: effort, BudgetTokens: r.BudgetTokens}
 	}
+	if ao := req.AudioOutput; ao != nil {
+		out.AudioOutput = &pb.AudioOutputParams{Voice: ao.Voice, MimeType: ao.MimeType}
+	}
 	return out, nil
 }
 
@@ -215,6 +230,9 @@ func chatRequestFromProto(req *pb.ChatRequest) (ChatRequest, error) {
 	if r := req.GetReasoning(); r != nil {
 		out.Reasoning = &ReasoningParams{Enabled: r.Enabled, Effort: effortFromProto[r.GetEffort()], BudgetTokens: r.BudgetTokens}
 	}
+	if ao := req.GetAudioOutput(); ao != nil {
+		out.AudioOutput = &AudioOutputParams{Voice: ao.GetVoice(), MimeType: ao.GetMimeType()}
+	}
 	return out, nil
 }
 
@@ -256,6 +274,9 @@ func chunkToProto(c ChatChunk) *pb.ChatResponse {
 	if c.Usage != nil {
 		out.Usage = usageToProto(*c.Usage)
 	}
+	if d := c.AudioDelta; d != nil {
+		out.AudioDelta = &pb.AudioDelta{Data: d.Data, MimeType: d.MimeType, TranscriptDelta: d.TranscriptDelta}
+	}
 	return out
 }
 
@@ -278,33 +299,42 @@ func chunkFromProto(r *pb.ChatResponse) ChatChunk {
 		u := usageFromProto(r.GetUsage())
 		out.Usage = &u
 	}
+	if d := r.GetAudioDelta(); d != nil {
+		out.AudioDelta = &AudioDelta{Data: d.GetData(), MimeType: d.GetMimeType(), TranscriptDelta: d.GetTranscriptDelta()}
+	}
 	return out
 }
 
 func modelInfoToProto(m ModelInfo) *pb.ModelInfo {
 	return &pb.ModelInfo{
-		Id:                 m.ID,
-		BaseModel:          m.BaseModel,
-		ContextLength:      uint32(m.ContextLength),
-		SupportsTools:      m.SupportsTools,
-		SupportsImages:     m.SupportsImages,
-		SupportsEmbeddings: m.SupportsEmbeddings,
-		SupportsReasoning:  m.SupportsReasoning,
-		IsDefault:          m.IsDefault,
-		MaxOutputTokens:    uint32(m.MaxOutputTokens),
+		Id:                     m.ID,
+		BaseModel:              m.BaseModel,
+		ContextLength:          uint32(m.ContextLength),
+		SupportsTools:          m.SupportsTools,
+		SupportsImages:         m.SupportsImages,
+		SupportsEmbeddings:     m.SupportsEmbeddings,
+		SupportsReasoning:      m.SupportsReasoning,
+		IsDefault:              m.IsDefault,
+		MaxOutputTokens:        uint32(m.MaxOutputTokens),
+		SupportsAudioInput:     m.SupportsAudioInput,
+		SupportsAudioOutput:    m.SupportsAudioOutput,
+		SupportsAudioStreaming: m.SupportsAudioStreaming,
 	}
 }
 
 func modelInfoFromProto(m *pb.ModelInfo) ModelInfo {
 	return ModelInfo{
-		ID:                 m.GetId(),
-		BaseModel:          m.GetBaseModel(),
-		ContextLength:      int(m.GetContextLength()),
-		SupportsTools:      m.GetSupportsTools(),
-		SupportsImages:     m.GetSupportsImages(),
-		SupportsEmbeddings: m.GetSupportsEmbeddings(),
-		SupportsReasoning:  m.GetSupportsReasoning(),
-		IsDefault:          m.GetIsDefault(),
-		MaxOutputTokens:    int(m.GetMaxOutputTokens()),
+		ID:                     m.GetId(),
+		BaseModel:              m.GetBaseModel(),
+		ContextLength:          int(m.GetContextLength()),
+		SupportsTools:          m.GetSupportsTools(),
+		SupportsImages:         m.GetSupportsImages(),
+		SupportsEmbeddings:     m.GetSupportsEmbeddings(),
+		SupportsReasoning:      m.GetSupportsReasoning(),
+		IsDefault:              m.GetIsDefault(),
+		MaxOutputTokens:        int(m.GetMaxOutputTokens()),
+		SupportsAudioInput:     m.GetSupportsAudioInput(),
+		SupportsAudioOutput:    m.GetSupportsAudioOutput(),
+		SupportsAudioStreaming: m.GetSupportsAudioStreaming(),
 	}
 }

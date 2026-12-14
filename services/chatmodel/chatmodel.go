@@ -116,10 +116,20 @@ type Image struct {
 	MimeType string
 }
 
-// ContentPart is one piece of a message's content. Exactly one field is set.
+// Audio is a clip of audio passed to or returned by an audio-capable model.
+type Audio struct {
+	Data     []byte
+	MimeType string
+	// Transcript is an optional transcription of the audio or text that goes with it.
+	Transcript string
+}
+
+// ContentPart is one piece of a message's content. At most one of Image and Audio is set;
+// if neither is, the part is Text.
 type ContentPart struct {
 	Text  string
 	Image *Image
+	Audio *Audio
 }
 
 // ToolCall is a request from the model to run a tool.
@@ -217,6 +227,13 @@ type ReasoningParams struct {
 	BudgetTokens *uint32
 }
 
+// AudioOutputParams ask an audio-capable model to speak its reply. Empty fields use the model's
+// defaults.
+type AudioOutputParams struct {
+	Voice    string
+	MimeType string
+}
+
 // ResponseFormat constrains the shape of the model's reply. If JSONSchema is set the reply
 // must match it; otherwise JSONObject asks for any valid JSON object.
 type ResponseFormat struct {
@@ -234,6 +251,8 @@ type ChatRequest struct {
 	Sampling       *SamplingParams
 	ResponseFormat *ResponseFormat
 	Reasoning      *ReasoningParams
+	// AudioOutput, when set, asks for a spoken reply, which streams as ChatChunk.AudioDelta.
+	AudioOutput *AudioOutputParams
 }
 
 // Usage reports tokens consumed by a request.
@@ -255,6 +274,14 @@ type ToolCallDelta struct {
 	ArgumentsDelta string
 }
 
+// AudioDelta is a fragment of a spoken reply. Data fragments are concatenated in order.
+type AudioDelta struct {
+	Data []byte
+	// MimeType is set on the first fragment.
+	MimeType        string
+	TranscriptDelta string
+}
+
 // ChatChunk is one piece of a streamed reply. FinishReason and Usage are set only on the
 // last chunk.
 type ChatChunk struct {
@@ -264,6 +291,7 @@ type ChatChunk struct {
 	ToolCallDeltas []ToolCallDelta
 	FinishReason   FinishReason
 	Usage          *Usage
+	AudioDelta     *AudioDelta
 }
 
 // ChatResult is a complete reply.
@@ -365,6 +393,7 @@ type Accumulator struct {
 	finish    FinishReason
 	usage     Usage
 	err       error
+	audio     *Audio
 }
 
 // Add merges a chunk into the reply.
@@ -399,6 +428,16 @@ func (a *Accumulator) Add(c ChatChunk) {
 	if c.Usage != nil {
 		a.usage = *c.Usage
 	}
+	if d := c.AudioDelta; d != nil {
+		if a.audio == nil {
+			a.audio = &Audio{}
+		}
+		a.audio.Data = append(a.audio.Data, d.Data...)
+		if d.MimeType != "" {
+			a.audio.MimeType = d.MimeType
+		}
+		a.audio.Transcript += d.TranscriptDelta
+	}
 }
 
 // Err reports the first malformed chunk Add skipped, such as a tool call index of MaxToolCalls or
@@ -410,6 +449,9 @@ func (a *Accumulator) Result() *ChatResult {
 	msg := Message{Role: RoleAssistant, Reasoning: a.reasoning.String(), ToolCalls: a.calls}
 	if a.content.Len() > 0 {
 		msg.Content = []ContentPart{{Text: a.content.String()}}
+	}
+	if a.audio != nil {
+		msg.Content = append(msg.Content, ContentPart{Audio: a.audio})
 	}
 	return &ChatResult{Model: a.model, Message: msg, FinishReason: a.finish, Usage: a.usage}
 }
@@ -427,6 +469,13 @@ type ModelInfo struct {
 	IsDefault          bool
 	// MaxOutputTokens caps one reply's length. Zero means unknown or bounded only by ContextLength.
 	MaxOutputTokens int
+	// SupportsAudioInput reports whether messages may include audio content parts.
+	SupportsAudioInput bool
+	// SupportsAudioOutput reports whether the model can reply with audio.
+	SupportsAudioOutput bool
+	// SupportsAudioStreaming reports whether audio replies stream incrementally rather than
+	// arriving in one final AudioDelta.
+	SupportsAudioStreaming bool
 }
 
 // TokenCount is the result of CountTokens.
