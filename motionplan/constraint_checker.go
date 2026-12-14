@@ -138,6 +138,19 @@ func NewConstraintChecker(
 
 	handler.addTopoConstraints(startPoses, goalPoses, constraints)
 
+	for _, rp := range constraints.RelativePoses {
+		// A given offset is not re-checked against seedMap: checkers are also built from states the
+		// planner is still pulling onto the constraint.
+		if rp.Offset == nil {
+			if rp, err = rp.Resolve(fs, seedMap); err != nil {
+				return nil, err
+			}
+		}
+		if err := handler.AddRelativePoseConstraint(rp); err != nil {
+			return nil, err
+		}
+	}
+
 	return handler, nil
 }
 

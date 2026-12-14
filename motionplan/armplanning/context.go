@@ -267,12 +267,17 @@ func (psc *PlanSegmentContext) CheckPath(
 	return err
 }
 
-// topoProjectionMetric returns a metric scoring how far a configuration's
-// orientations stray beyond the request's orientation-constraint band, used to
+// topoProjectionMetric returns a metric scoring how far a configuration strays
+// from the request's orientation-constraint band and relative poses, used to
 // gradient-descend configurations back onto the constraint manifold. Returns
-// nil when the request carries no orientation constraints.
+// nil when the request carries neither.
 func (psc *PlanSegmentContext) topoProjectionMetric() motionplan.StateFSMetric {
-	if psc.pc.request.Constraints == nil || len(psc.pc.request.Constraints.OrientationConstraint) == 0 {
+	var relPoses []motionplan.RelativePoseConstraint
+	if psc.pc.request.Constraints != nil {
+		relPoses = psc.pc.request.Constraints.RelativePoses
+	}
+	if psc.pc.request.Constraints == nil ||
+		(len(psc.pc.request.Constraints.OrientationConstraint) == 0 && len(relPoses) == 0) {
 		return nil
 	}
 	// Precompute per-frame evaluators - the endpoint orientation conversions
@@ -289,6 +294,26 @@ func (psc *PlanSegmentContext) topoProjectionMetric() motionplan.StateFSMetric {
 		}
 	}
 
+	// Precompute tolerances (squared mm, radians) so nlopt's inner loop doesn't redo them per sample.
+	type rpSpec struct {
+		a, b     string
+		offset   spatialmath.Pose // nil when the frames coincide, which skips a compose per sample
+		posSqTol float64
+		oriTol   float64
+	}
+	var rpSpecs []rpSpec
+	for _, rp := range relPoses {
+		if rp.Offset == nil {
+			panic(fmt.Errorf("relative-pose constraint %s→%s reached the planner unresolved", rp.FrameA, rp.FrameB))
+		}
+		posTol, oriTol := rp.Tolerances()
+		spec := rpSpec{a: rp.FrameA, b: rp.FrameB, posSqTol: posTol * posTol, oriTol: oriTol}
+		if !rp.IsZeroOffset() {
+			spec.offset = rp.Offset
+		}
+		rpSpecs = append(rpSpecs, spec)
+	}
+
 	return func(state *motionplan.StateFS) float64 {
 		score := 0.0
 		for f := range psc.goalInWorld {
@@ -303,6 +328,31 @@ func (psc *PlanSegmentContext) topoProjectionMetric() motionplan.StateFSMetric {
 			o := dq.Orientation()
 			for _, e := range evals[f] {
 				score += e.Score(o)
+			}
+		}
+		// Score only the excess over tolerance (squared) so the gradient pulls off-constraint samples
+		// back without fighting samples that already satisfy it.
+		for _, spec := range rpSpecs {
+			aDQ, err := state.FS.TransformToDQ(state.Configuration, spec.a, referenceframe.World)
+			if err != nil {
+				panic(err)
+			}
+			bDQ, err := state.FS.TransformToDQ(state.Configuration, spec.b, referenceframe.World)
+			if err != nil {
+				panic(err)
+			}
+			wantPt, wantOri := aDQ.Point(), aDQ.Orientation()
+			if spec.offset != nil {
+				want := spatialmath.Compose(&aDQ, spec.offset)
+				wantPt, wantOri = want.Point(), want.Orientation()
+			}
+			if posSq := bDQ.Point().Sub(wantPt).Norm2(); posSq > spec.posSqTol {
+				score += posSq - spec.posSqTol
+			}
+			theta := math.Abs(spatialmath.OrientationBetween(wantOri, bDQ.Orientation()).AxisAngles().Theta)
+			if theta > spec.oriTol {
+				delta := theta - spec.oriTol
+				score += delta * delta
 			}
 		}
 		return score

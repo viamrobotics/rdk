@@ -385,7 +385,14 @@ func PlanMotion(ctx context.Context, parentLogger logging.Logger, request *PlanR
 
 	// Replace the frames with degrees of freedom with a static frame/geometry calculated at its current inputs.
 	// This removes the DoF from the frame system/linear inputs.
-	planRequest, frozen, err := frozenRequest(request)
+	// A default offset is the one at the move's start, so it is fixed here once; resolving it per
+	// planning segment would let the offset drift by the tolerance at every segment.
+	resolved, err := request.withResolvedRelativePoses()
+	if err != nil {
+		return nil, meta, err
+	}
+
+	planRequest, frozen, err := frozenRequest(resolved)
 	if err != nil {
 		return nil, meta, err
 	}
@@ -787,4 +794,25 @@ func (req *PlanRequest) WriteRequestAndResponseToFile(filename string, resp moti
 	}
 
 	return nil
+}
+
+// withResolvedRelativePoses returns the request with every relative-pose offset filled in from the
+// start state, on a copy so the caller's request is left as written.
+func (req *PlanRequest) withResolvedRelativePoses() (*PlanRequest, error) {
+	if req.Constraints == nil || len(req.Constraints.RelativePoses) == 0 {
+		return req, nil
+	}
+	out := *req
+	constraints := *req.Constraints
+	constraints.RelativePoses = make([]motionplan.RelativePoseConstraint, len(req.Constraints.RelativePoses))
+	start := req.StartState.LinearConfiguration()
+	for i, rp := range req.Constraints.RelativePoses {
+		resolved, err := rp.Resolve(req.FrameSystem, start)
+		if err != nil {
+			return nil, err
+		}
+		constraints.RelativePoses[i] = resolved
+	}
+	out.Constraints = &constraints
+	return &out, nil
 }
