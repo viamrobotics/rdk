@@ -1,16 +1,6 @@
 package armplanning
 
-import (
-	"context"
-	"fmt"
-	"math/rand"
-
-	"github.com/kr/pretty"
-	"go.viam.com/rdk/logging"
-	"go.viam.com/rdk/motionplan"
-	"go.viam.com/rdk/referenceframe"
-)
-
+/*
 func PlanMotionGraph(ctx context.Context, req *BatchRequest, logger logging.Logger) (motionplan.Plan, *PlanMeta, error) {
 	rng := rand.New(rand.NewSource(0))
 	meta := PlanMeta{}
@@ -197,3 +187,4 @@ func PlanMotionOptimized(ctx context.Context, req *BatchRequest, logger logging.
 
 	return nil, nil, nil
 }
+*/

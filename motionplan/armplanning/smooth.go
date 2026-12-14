@@ -147,7 +147,7 @@ func vertexPullStep(ctx context.Context, psc *PlanSegmentContext, steps []*refer
 		improved := false
 		for i := 1; i+1 < len(steps); i++ {
 			prev, cur, next := steps[i-1], steps[i], steps[i+1]
-			mid, err := referenceframe.InterpolateFS(psc.FS(), prev, next, 0.5)
+			mid, err := referenceframe.InterpolateFS(psc.pc.fs, prev, next, 0.5)
 			if err != nil {
 				return steps
 			}
@@ -157,7 +157,7 @@ func vertexPullStep(ctx context.Context, psc *PlanSegmentContext, steps []*refer
 			// the straight prev-next line, which waypoint removal already
 			// proved blocked whenever this step matters.
 			for _, alpha := range []float64{0.75, 0.5, 0.25} {
-				cand, err := referenceframe.InterpolateFS(psc.FS(), cur, mid, alpha)
+				cand, err := referenceframe.InterpolateFS(psc.pc.fs, cur, mid, alpha)
 				if err != nil {
 					return steps
 				}
@@ -287,7 +287,7 @@ func findCloseObstacleWaypoints(
 	segment := &motionplan.SegmentFS{
 		StartConfiguration: start,
 		EndConfiguration:   end,
-		FS:                 psc.FS(),
+		FS:                 psc.pc.fs,
 	}
 
 	resolution := psc.pc.planOpts.Resolution
@@ -300,13 +300,13 @@ func findCloseObstacleWaypoints(
 		return nil, false, nil
 	}
 
-	closeThreshold := max(.1, 10*psc.GetCollisionBufferMM())
+	closeThreshold := max(.1, 10*psc.pc.request.PlannerOptions.CollisionBufferMM)
 
 	var closeWaypoints []*referenceframe.LinearInputs
 
 	for i := 1; i < len(interpolated)-1; i++ {
 		state := &motionplan.StateFS{
-			FS:            psc.FS(),
+			FS:            psc.pc.fs,
 			Configuration: interpolated[i],
 		}
 
@@ -328,7 +328,7 @@ func findCloseObstacleWaypoints(
 		canSkip := int(min(100, (closestObstacle-closeThreshold)/resolution))
 		for j := i + 1; j <= i+canSkip && j < len(interpolated)-1; j++ {
 			if err := psc.Checker.CheckStateFSTopoOnly(&motionplan.StateFS{
-				FS:            psc.FS(),
+				FS:            psc.pc.fs,
 				Configuration: interpolated[j],
 			}); err != nil {
 				return nil, true, nil //nolint:nilerr // constraint violation is the blocked verdict, not an error

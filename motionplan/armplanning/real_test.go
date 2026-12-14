@@ -873,31 +873,14 @@ func TestOptimizedSequencePlanning(t *testing.T) {
 		request, err := ReadRequestFromFile(file)
 		test.That(t, err, test.ShouldBeNil)
 		if idx == 0 {
-			batchReq.StartState = request.StartState
-			batchReq.Options = request.PlannerOptions
-			batchReq.Options.Timeout = defaultTimeout // + 1
+			batchReq.StartState = request.StartState.LinearConfiguration().ToFrameSystemInputs()
 			firstRequest = request
 		}
 
-		for _, goal := range request.Goals {
-			collisionBufferMM := 2.0
-			if val := request.PlannerOptions.CollisionBufferMM; val != 0.0 {
-				collisionBufferMM = val
-			}
-
-			logger.SetLevel(logging.ERROR)
-			PrepSmartSeed(request.FrameSystem, logger)
-			logger.SetLevel(logging.INFO)
-			batchReq.Goals = append(batchReq.Goals, IndividualGoal{
-				Filename:              file,
-				FrameSystem:           request.FrameSystem,
-				GoalState:             goal,
-				ObstaclesInWorldFrame: request.ObstaclesInWorldFrame,
-				Constraints:           request.Constraints,
-				CollisionBufferMM:     collisionBufferMM,
-				Request:               request,
-			})
-		}
+		logger.SetLevel(logging.ERROR)
+		PrepSmartSeed(request.FrameSystem, logger)
+		logger.SetLevel(logging.INFO)
+		batchReq.Requests = append(batchReq.Requests, request)
 	}
 
 	//plan, _, err := PlanMotionOptimized(ctx, &batchReq, logger)

@@ -168,7 +168,7 @@ func NewSolutionSolvingState(ctx context.Context, psc *PlanSegmentContext, logge
 	sss := &SolutionSolvingState{
 		psc:                  psc,
 		solutions:            []*node{},
-		failures:             newIkConstraintError(psc.FS(), psc.Checker),
+		failures:             newIkConstraintError(psc.pc.fs, psc.Checker),
 		firstSolutionTime:    time.Hour,
 		bestScoreNoProblem:   10000000,
 		bestScoreWithProblem: 10000000,
@@ -211,7 +211,7 @@ func NewSolutionSolvingState(ctx context.Context, psc *PlanSegmentContext, logge
 
 	if sss.goodCost > 1 && minRatio > .05 {
 		sss.doingSmartSeeds = true
-		ssc, err := smartSeed(psc.FS(), logger)
+		ssc, err := smartSeed(psc.pc.fs, logger)
 		if err != nil {
 			return nil, fmt.Errorf("cannot create smartSeeder: %w", err)
 		}
@@ -269,7 +269,7 @@ func NewSolutionSolvingState(ctx context.Context, psc *PlanSegmentContext, logge
 }
 
 func (sss *SolutionSolvingState) computeGoodCost(goal referenceframe.FrameSystemPoses) ([]float64, float64, error) {
-	fs := sss.psc.FS()
+	fs := sss.psc.pc.fs
 
 	rawRatios, err := computeJointSensitivities(sss.psc.motionChains, sss.psc.start, fs,
 		sss.psc.pc.planOpts.GetGoalMetric(goal), sss.logger)
@@ -407,7 +407,7 @@ func (sss *SolutionSolvingState) processInternal(ctx context.Context, stepSoluti
 	stepArc := &motionplan.SegmentFS{
 		StartConfiguration: sss.psc.start,
 		EndConfiguration:   step,
-		FS:                 sss.psc.FS(),
+		FS:                 sss.psc.pc.fs,
 	}
 	myCost := sss.psc.pc.ConfigurationDistanceFunc(stepArc)
 
@@ -433,7 +433,7 @@ func (sss *SolutionSolvingState) processInternal(ctx context.Context, stepSoluti
 		similarity := &motionplan.SegmentFS{
 			StartConfiguration: oldSol.inputs,
 			EndConfiguration:   step,
-			FS:                 sss.psc.FS(),
+			FS:                 sss.psc.pc.fs,
 		}
 		simscore := sss.psc.pc.ConfigurationDistanceFunc(similarity)
 		if simscore < defaultSimScore {
@@ -444,7 +444,7 @@ func (sss *SolutionSolvingState) processInternal(ctx context.Context, stepSoluti
 	// Ensure the end state is a valid one
 	_, err = sss.psc.Checker.CheckStateFSConstraints(ctx, &motionplan.StateFS{
 		Configuration: step,
-		FS:            sss.psc.FS(),
+		FS:            sss.psc.pc.fs,
 	})
 	if err != nil {
 		// sss.logger.Debugf("bad solution a: %v %v", stepSolution, err)
@@ -643,7 +643,7 @@ func getSolutions(ctx context.Context, psc *PlanSegmentContext, logger logging.L
 		return nil, err
 	}
 
-	minFunc := psc.LinearizeFSMetric(psc.pc.planOpts.GetGoalMetric(psc.goal))
+	minFunc := psc.pc.LinearizeFSMetric(psc.pc.planOpts.GetGoalMetric(psc.goal))
 
 	// If we're already close to the goal and didn't add smart seeds, the tight
 	// 5% seed is usually all we need. Try one nlopt iteration on it inline —
@@ -832,8 +832,8 @@ func (sss *SolutionSolvingState) debugSeedInfoForWinner(winner *referenceframe.L
 
 	inValid := make([]bool, len(solveMeta))
 
-	for _, frameName := range sss.psc.FS().FrameNames() {
-		f := sss.psc.FS().Frame(frameName)
+	for _, frameName := range sss.psc.pc.fs.FrameNames() {
+		f := sss.psc.pc.fs.Frame(frameName)
 		dof := f.DoF()
 		if len(dof) == 0 {
 			continue

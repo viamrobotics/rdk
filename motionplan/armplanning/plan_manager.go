@@ -184,7 +184,7 @@ func (pm *planManager) planToDirectJoints(
 	pm.logger.Debugf("want to go to specific joint positions, but path is blocked: %v", err)
 	_, err = psc.Checker.CheckStateFSConstraints(ctx, &motionplan.StateFS{
 		Configuration: fullConfig,
-		FS:            psc.FS(),
+		FS:            psc.pc.fs,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("want to go to specific joint config but it is invalid: %w", err)

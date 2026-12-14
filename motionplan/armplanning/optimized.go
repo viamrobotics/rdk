@@ -103,13 +103,13 @@ func (edge *Edge) ToJointPositions() []referenceframe.FrameSystemInputs {
 	// If the SLJS (straight-line in joint-space) path is not valid, see if we've nudged.
 	if edge.Nudge != nil {
 		if len(*edge.Nudge) == 0 {
-			fmt.Println("Linear:", edge.Node.Layer.IdvGoal.Constraints.LinearConstraint != nil,
-				"Orientation:", edge.Node.Layer.IdvGoal.Constraints.OrientationConstraint != nil)
+			fmt.Println("Linear:", edge.Node.Layer.Request.Constraints.LinearConstraint != nil,
+				"Orientation:", edge.Node.Layer.Request.Constraints.OrientationConstraint != nil)
 			return []referenceframe.FrameSystemInputs{edge.Node.ConfigLI.ToFrameSystemInputs()}
 		}
 
-		psc, err := NewPlanSegmentContextOptimized(
-			context.Background(), edge.Node.Layer.Pc, edge.CameFrom.ConfigLI, edge.Node.Layer.GoalPoses, edge.Node.Layer.IdvGoal)
+		psc, err := NewPlanSegmentContext(
+			context.Background(), edge.Node.Layer.Pc, edge.CameFrom.ConfigLI, edge.Node.Layer.GoalPoses)
 		if err != nil {
 			panic("boo")
 		}
@@ -131,8 +131,8 @@ func (edge *Edge) ToJointPositions() []referenceframe.FrameSystemInputs {
 		return edge.Smoothed
 	}
 
-	if edge.Node.Layer.IdvGoal.Constraints.LinearConstraint == nil &&
-		edge.Node.Layer.IdvGoal.Constraints.OrientationConstraint == nil {
+	if edge.Node.Layer.Request.Constraints.LinearConstraint == nil &&
+		edge.Node.Layer.Request.Constraints.OrientationConstraint == nil {
 		fmt.Println("Bad case:", edge.CameFrom.Layer.Id)
 		panic(edge.CheckPathErr.Error())
 	}
@@ -159,6 +159,7 @@ func (edge *Edge) String() string {
 }
 
 type GraphNode struct {
+	// Config represents a solution to the request at `GraphNode.Layer.Request`
 	Config       []float64
 	ConfigLI     *referenceframe.LinearInputs
 	CheckFinal   *bool
@@ -177,12 +178,12 @@ func (gn *GraphNode) GetHash() uint64 {
 	return hashLinearInputsRounded(gn.Config)
 }
 
-func (gn *GraphNode) Path(lis *referenceframe.LinearInputsSchema) (motionplan.Trajectory, []*Edge) {
+func (gn *GraphNode) Path() (motionplan.Trajectory, []*Edge) {
 	if gn == nil {
 		return nil, nil
 	}
 
-	pathPrefix, edgePrefix := gn.BestCameFrom.Path(lis)
+	pathPrefix, edgePrefix := gn.BestCameFrom.Path()
 	if gn.Layer.prev != nil && gn.BestCameFrom == nil {
 		fmt.Println("First?", gn.Config)
 		fmt.Println("BestCost:", gn.BestCost, "BestCameFrom:", gn.BestCameFrom)
@@ -191,7 +192,7 @@ func (gn *GraphNode) Path(lis *referenceframe.LinearInputsSchema) (motionplan.Tr
 
 	if gn.Layer.prev == nil {
 		// The first layer/start state adds its config to the path. But there's no edge to add.
-		return append(pathPrefix, lis.MustFloatsToInputs(gn.Config).ToFrameSystemInputs()), edgePrefix
+		return append(pathPrefix, gn.Layer.Pc.lis.MustFloatsToInputs(gn.Config).ToFrameSystemInputs()), edgePrefix
 	}
 
 	if gn.BackEdge == nil || gn.BestCameFrom == nil {
@@ -313,7 +314,6 @@ func NewLayer(
 	pc *PlanContext,
 	actualGoalPose referenceframe.FrameSystemPoses,
 	minFunc ik.CostFunc,
-	limits []referenceframe.Limit,
 	logger logging.Logger,
 ) *Layer {
 	ret := &Layer{
@@ -323,9 +323,10 @@ func NewLayer(
 		solMap:    make(map[uint64]*GraphNode),
 		logger:    logger,
 	}
+	ret.Request = ret.Pc.request
 
 	var err error
-	ret.IK.Solver, err = ik.NewNloptOptimizer(logger, minFunc, limits, true)
+	ret.IK.Solver, err = ik.NewNloptOptimizer(logger, minFunc, pc.lis.GetLimits(), true)
 	if err != nil {
 		panic(err)
 	}
@@ -354,7 +355,7 @@ func (layer *Layer) GetGraphNode(solution []float64) (*GraphNode, bool) {
 		return node, true
 	}
 
-	li := layer.lis.MustFloatsToInputs(solution)
+	li := layer.Pc.lis.MustFloatsToInputs(solution)
 	ret := &GraphNode{
 		Config:   solution,
 		ConfigLI: li,
@@ -366,7 +367,7 @@ func (layer *Layer) GetGraphNode(solution []float64) (*GraphNode, bool) {
 		Layer:    layer,
 		stateFS: motionplan.StateFS{
 			Configuration: li,
-			FS:            layer.IdvGoal.FrameSystem,
+			FS:            layer.Request.FrameSystem,
 		},
 	}
 	layer.solMap[key] = ret
@@ -378,14 +379,14 @@ func (layer *Layer) GetGraphNode(solution []float64) (*GraphNode, bool) {
 	}
 
 	for _, prevNode := range prevNodes {
+		fmt.Println("Layer:", layer.Id, "Prev:", layer.prev != nil, "PC:", layer.prev.Pc != nil)
 		ret.BackEdge[prevNode.Hash] = &Edge{
-			Graph:    layer.Graph,
 			Node:     ret,
 			CameFrom: prevNode,
 			Segment: motionplan.SegmentFS{
-				StartConfiguration: layer.prev.lis.MustFloatsToInputs(prevNode.Config),
-				EndConfiguration:   layer.lis.MustFloatsToInputs(solution),
-				FS:                 layer.IdvGoal.FrameSystem,
+				StartConfiguration: layer.prev.Pc.lis.MustFloatsToInputs(prevNode.Config),
+				EndConfiguration:   layer.Pc.lis.MustFloatsToInputs(solution),
+				FS:                 layer.Request.FrameSystem,
 			},
 		}
 	}
@@ -397,13 +398,12 @@ func (layer *Layer) GetGraphNode(solution []float64) (*GraphNode, bool) {
 
 	for _, nextNode := range nextNodes {
 		nextNode.BackEdge[ret.Hash] = &Edge{
-			Graph:    layer.Graph,
 			Node:     nextNode,
 			CameFrom: ret,
 			Segment: motionplan.SegmentFS{
-				StartConfiguration: layer.lis.MustFloatsToInputs(ret.Config),
-				EndConfiguration:   layer.lis.MustFloatsToInputs(nextNode.Config),
-				FS:                 layer.next.IdvGoal.FrameSystem,
+				StartConfiguration: layer.Pc.lis.MustFloatsToInputs(ret.Config),
+				EndConfiguration:   layer.Pc.lis.MustFloatsToInputs(nextNode.Config),
+				FS:                 layer.next.Request.FrameSystem,
 			},
 		}
 	}
@@ -542,7 +542,7 @@ func (graph *WeightedBipartiteGraph) BestPotentialPathPossiblyUnverified() (moti
 		return nil, nil
 	}
 
-	return ret.Path(graph.pc.lis)
+	return ret.Path()
 }
 
 func (graph *WeightedBipartiteGraph) PathString() []string {
@@ -562,7 +562,7 @@ func (graph *WeightedBipartiteGraph) PathString() []string {
 		return nil
 	}
 
-	return ret.PathString(graph.pc.lis)
+	return ret.PathString(ret.Layer.Pc.lis)
 }
 
 // Close frees the nlopt solvers of every layer.
@@ -659,7 +659,8 @@ func evaluateIkOptions(graph *WeightedBipartiteGraph) UnitOfWork {
 			layer.IK.BestCostSearches++
 		} else {
 			layer.logger.SetLevel(logging.ERROR)
-			ssc, err := smartSeed(layer.IdvGoal.FrameSystem, layer.logger)
+			fmt.Println("Idx:", layer.Id, "FS:", layer.Request)
+			ssc, err := smartSeed(layer.Request.FrameSystem, layer.logger)
 			if err == nil {
 				zeroStart := referenceframe.NewLinearInputs()
 				zeroStart.Put("arm", []float64{0, 0, 0, 0, 0, 0})
@@ -682,7 +683,7 @@ func evaluateIkOptions(graph *WeightedBipartiteGraph) UnitOfWork {
 
 		if ikSeed == nil {
 			ikSeed = generateRandomPositionsPackedLimits(
-				graph.IK.rng, graph.pc.lis.GetLimits())
+				graph.IK.rng, layer.Pc.lis.GetLimits())
 			layer.IK.RandomStartSearches++
 		}
 
@@ -696,7 +697,7 @@ func evaluateIkOptions(graph *WeightedBipartiteGraph) UnitOfWork {
 		}
 		graph.IK.SinceLastSuccess = 0
 
-		expandedSolutions := expandIKFamily(sol.Configuration, graph.pc.lis)
+		expandedSolutions := expandIKFamily(sol.Configuration, layer.Pc.lis)
 		// fmt.Println("Expanded:", sol.Configuration, "->")
 		// pretty.Println(expandedSolutions)
 		for _, config := range expandedSolutions {
@@ -764,7 +765,7 @@ func (graph *WeightedBipartiteGraph) UpdateCostsForward(dirtyLayer *Layer, newSo
 	for _, priorNode := range prevLayer.Solutions {
 		edge := newSolution.BackEdge[priorNode.Hash]
 
-		jpCost := graph.pc.ConfigurationDistanceFunc(&edge.Segment)
+		jpCost := edge.Node.Layer.Pc.ConfigurationDistanceFunc(&edge.Segment)
 		if newSolution.BestCost < 0 || priorNode.BestCost+jpCost < newSolution.BestCost {
 			newSolution.BestCost = priorNode.BestCost + jpCost
 			newSolution.BestCameFrom = priorNode
@@ -780,7 +781,7 @@ func (graph *WeightedBipartiteGraph) UpdateCostsForward(dirtyLayer *Layer, newSo
 		for dirtyNode := range dirtyNodes {
 			for _, existingSolution := range nextLayer.Solutions {
 				edge := existingSolution.BackEdge[dirtyNode.Hash]
-				jpCost := graph.pc.ConfigurationDistanceFunc(&edge.Segment)
+				jpCost := edge.Node.Layer.Pc.ConfigurationDistanceFunc(&edge.Segment)
 				if existingSolution.BestCost < 0 || dirtyNode.BestCost+jpCost < existingSolution.BestCost {
 					existingSolution.BestCost = dirtyNode.BestCost + jpCost
 					existingSolution.BestCameFrom = dirtyNode
@@ -850,8 +851,8 @@ func evaluateFinal(graph *WeightedBipartiteGraph, edges []*Edge) UnitOfWork {
 			return func(ctx context.Context) {
 				node := edge.Node
 
-				psc, err := NewPlanSegmentContextOptimized(
-					ctx, edge.Node.Layer.Pc, edge.CameFrom.ConfigLI, node.Layer.GoalPoses, node.Layer.IdvGoal)
+				psc, err := NewPlanSegmentContext(
+					ctx, edge.Node.Layer.Pc, edge.CameFrom.ConfigLI, node.Layer.GoalPoses)
 				if err != nil {
 					panic(err)
 				}
@@ -876,13 +877,14 @@ func evaluateEdges(graph *WeightedBipartiteGraph, edges []*Edge) UnitOfWork {
 		if edge.CheckPath == nil && (edge.Node.CheckFinal == nil || *edge.Node.CheckFinal == true) {
 			// psc.Checker.CheckStateConstraintsAcrossSegmentFS
 			return func(ctx context.Context) {
-				psc, err := NewPlanSegmentContextOptimized(
-					ctx, edge.Node.Layer.Pc, edge.CameFrom.ConfigLI, edge.Node.Layer.GoalPoses, edge.Node.Layer.IdvGoal)
+				psc, err := NewPlanSegmentContext(
+					ctx, edge.Node.Layer.Pc, edge.CameFrom.ConfigLI, edge.Node.Layer.GoalPoses)
 				if err != nil {
 					panic(err)
 				}
 
-				_, err = psc.Checker.CheckStateConstraintsAcrossSegmentFS(ctx, &edge.Segment, graph.pc.planOpts.Resolution, false)
+				_, err = psc.Checker.CheckStateConstraintsAcrossSegmentFS(
+					ctx, &edge.Segment, edge.Node.Layer.Pc.planOpts.Resolution, false)
 				if err == nil {
 					edge.CheckPath = &trueVar
 				} else {
@@ -904,15 +906,15 @@ var emptyArr []*referenceframe.LinearInputs = make([]*referenceframe.LinearInput
 func evaluateNudges(graph *WeightedBipartiteGraph, edges []*Edge) UnitOfWork {
 	for _, edge := range edges {
 		if edge.CheckPath != nil && *edge.CheckPath == false && edge.Nudge == nil {
-			if len(edge.Node.Layer.IdvGoal.Constraints.LinearConstraint) > 0 {
+			if len(edge.Node.Layer.Request.Constraints.LinearConstraint) > 0 {
 				fmt.Println("Linear constraint, nothing to nudge")
 				edge.Nudge = &emptyArr
 				continue
 			}
 
 			return func(ctx context.Context) {
-				psc, err := NewPlanSegmentContextOptimized(
-					ctx, edge.Node.Layer.Pc, edge.CameFrom.ConfigLI, edge.Node.Layer.GoalPoses, edge.Node.Layer.IdvGoal)
+				psc, err := NewPlanSegmentContext(
+					ctx, edge.Node.Layer.Pc, edge.CameFrom.ConfigLI, edge.Node.Layer.GoalPoses)
 				if err != nil {
 					panic(err)
 				}
@@ -939,8 +941,6 @@ func evaluateNudges(graph *WeightedBipartiteGraph, edges []*Edge) UnitOfWork {
 }
 
 func PlanMotionSBE(ctx context.Context, req *BatchRequest, logger logging.Logger) (motionplan.Plan, *PlanMeta, error) {
-	meta := PlanMeta{}
-
 	logger.SetLevel(logging.INFO)
 	graph := &WeightedBipartiteGraph{
 		// +1 for the start state.
@@ -950,19 +950,31 @@ func PlanMotionSBE(ctx context.Context, req *BatchRequest, logger logging.Logger
 		},
 	}
 	defer graph.Close()
+
+	initPc, err := NewPlanContext(ctx, logger, req.Requests[0], &PlanMeta{})
+	if err != nil {
+		panic(err)
+	}
+
+	li, err := initPc.lis.GetLinearInputs(req.StartState)
+	if err != nil {
+		panic(err)
+	}
+
 	graph.Layers[0] = &Layer{
 		Id: 0,
+		Pc: initPc,
 		Solutions: []*GraphNode{
 			&GraphNode{
-				Config:   req.StartState.LinearConfiguration().GetLinearizedInputs(),
-				ConfigLI: req.StartState.LinearConfiguration(),
-				Hash:     hashLinearInputsRounded(req.StartState.LinearConfiguration().GetLinearizedInputs()),
+				Config:   li.GetLinearizedInputs(),
+				ConfigLI: li,
+				Hash:     hashLinearInputsRounded(li.GetLinearizedInputs()),
 				// First node has a real, initialized cost of 0.
 				BestCost:     0.0,
 				BestCameFrom: nil,
 				// Unnecessary for start state?
 				stateFS: motionplan.StateFS{
-					Configuration: req.StartState.LinearConfiguration(),
+					Configuration: req.StartState.ToLinearInputs(),
 					FS:            req.Requests[0].FrameSystem,
 				},
 			},
@@ -972,13 +984,13 @@ func PlanMotionSBE(ctx context.Context, req *BatchRequest, logger logging.Logger
 	graph.Layers[0].Solutions[0].Layer = graph.Layers[0]
 
 	layerIdx := 1
-	for reqIdx, req := range req.Requests {
+	for _, req := range req.Requests {
 		pc, err := NewPlanContext(ctx, logger, req, &PlanMeta{})
 		if err != nil {
 			panic(err)
 		}
 
-		for _, goal := range req.Goals {
+		for goalIdx, goal := range req.Goals {
 			if len(req.Constraints.LinearConstraint) == 0 {
 				minFunc := LinearizeFSMetric(pc.lis, req.FrameSystem, pc.planOpts.GetGoalMetric(goal.Poses()))
 				goalPoses, err := goal.ComputePoses(ctx, pc.fs)
@@ -986,15 +998,18 @@ func PlanMotionSBE(ctx context.Context, req *BatchRequest, logger logging.Logger
 					panic(err)
 				}
 
-				graph.Layers = append(graph.Layers, NewLayer(layerIdx, pc, goalPoses, minFunc, pc.lis.GetLimits(), logger))
+				newLayer := NewLayer(layerIdx, pc, goalPoses, minFunc, logger)
+				newLayer.prev = graph.Layers[len(graph.Layers)-1]
+				newLayer.prev.next = newLayer
+				graph.Layers = append(graph.Layers, newLayer)
 				layerIdx++
 			} else {
 				startPose, err := req.StartState.ComputePoses(ctx, req.FrameSystem)
 				if err != nil {
 					panic(err)
 				}
-				if reqIdx > 0 {
-					startPose, err = req.Goals[reqIdx-1].ComputePoses(ctx, req.FrameSystem)
+				if goalIdx > 0 {
+					startPose, err = req.Goals[goalIdx-1].ComputePoses(ctx, req.FrameSystem)
 					if err != nil {
 						panic(err)
 					}
@@ -1002,15 +1017,19 @@ func PlanMotionSBE(ctx context.Context, req *BatchRequest, logger logging.Logger
 
 				wps, _, err := generateWaypointsMinArguments(ctx,
 					startPose,
-					goal.GoalState.Poses(),
-					goal.Constraints.LinearConstraint)
+					goal.Poses(),
+					req.Constraints.LinearConstraint)
 				if err != nil {
 					panic(err)
 				}
 
 				for _, wp := range wps {
-					minFunc := LinearizeFSMetric(lis, req.FrameSystem, pc.planOpts.GetGoalMetric(wp))
-					graph.Layers = append(graph.Layers, NewLayer(layerIdx, req, wp, minFunc, limits, lis, logger))
+					minFunc := pc.LinearizeFSMetric(pc.planOpts.GetGoalMetric(wp))
+
+					newLayer := NewLayer(layerIdx, pc, wp, minFunc, logger)
+					newLayer.prev = graph.Layers[len(graph.Layers)-1]
+					newLayer.prev.next = newLayer
+					graph.Layers = append(graph.Layers, newLayer)
 					layerIdx++
 				}
 

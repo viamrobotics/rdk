@@ -120,23 +120,6 @@ func (pc *PlanContext) LinearizeFSMetric(metric motionplan.StateFSMetric) ik.Cos
 	}
 }
 
-// LinearizeFSMetric wraps the input minimizing cost function such that the caller (IK callback) can
-// pass in an array of float64. Internally that array gets turned into a LinearInputs that maps the
-// actual inputs to the specific frames (typically arm joints).
-func (psc *PlanSegmentContext) LinearizeFSMetric(metric motionplan.StateFSMetric) ik.CostFunc {
-	return func(ctx context.Context, linearizedInputs []float64) float64 {
-		conf, err := psc.pc.lis.FloatsToInputs(linearizedInputs)
-		if err != nil {
-			return math.Inf(1)
-		}
-
-		return metric(&motionplan.StateFS{
-			Configuration: conf,
-			FS:            psc.FS(),
-		})
-	}
-}
-
 // PlanSegmentContext wraps variables related to a single call to `planSingleGoal`. There may be
 // many PlanSegmentContext for a single PlanContext.
 type PlanSegmentContext struct {
@@ -263,7 +246,7 @@ func (psc *PlanSegmentContext) CheckPath(
 		&motionplan.SegmentFS{
 			StartConfiguration: start,
 			EndConfiguration:   end,
-			FS:                 psc.FS(),
+			FS:                 psc.pc.fs,
 		},
 		psc.pc.planOpts.Resolution,
 		checkFinal,
@@ -344,7 +327,7 @@ func (psc *PlanSegmentContext) projectToOrientationBand(
 	// step, and DoSolve's goroutine-per-call was a measurable fraction of
 	// whole-plan CPU in scheduler wakeups.
 	solution, err := solver.SolveOnce(ctx,
-		psc.LinearizeFSMetric(metric),
+		psc.pc.LinearizeFSMetric(metric),
 		linearSeed, ik.ComputeAdjustLimits(linearSeed, psc.pc.lis.GetLimits(), .05))
 	if err != nil {
 		return nil
