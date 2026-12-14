@@ -160,7 +160,6 @@ func (edge *Edge) String() string {
 
 type GraphNode struct {
 	// Config represents a solution to the request at `GraphNode.Layer.Request`
-	Config       []float64
 	ConfigLI     *referenceframe.LinearInputs
 	CheckFinal   *bool
 	Hash         uint64
@@ -175,7 +174,7 @@ type GraphNode struct {
 }
 
 func (gn *GraphNode) GetHash() uint64 {
-	return hashLinearInputsRounded(gn.Config)
+	return hashLinearInputsRounded(gn.ConfigLI.GetLinearizedInputs())
 }
 
 func (gn *GraphNode) Path() (motionplan.Trajectory, []*Edge) {
@@ -185,14 +184,14 @@ func (gn *GraphNode) Path() (motionplan.Trajectory, []*Edge) {
 
 	pathPrefix, edgePrefix := gn.BestCameFrom.Path()
 	if gn.Layer.prev != nil && gn.BestCameFrom == nil {
-		fmt.Println("First?", gn.Config)
+		fmt.Println("First?", gn.ConfigLI)
 		fmt.Println("BestCost:", gn.BestCost, "BestCameFrom:", gn.BestCameFrom)
 		fmt.Println("Prev layer?", gn.Layer.prev)
 	}
 
 	if gn.Layer.prev == nil {
 		// The first layer/start state adds its config to the path. But there's no edge to add.
-		return append(pathPrefix, gn.Layer.Pc.lis.MustFloatsToInputs(gn.Config).ToFrameSystemInputs()), edgePrefix
+		return append(pathPrefix, gn.ConfigLI.ToFrameSystemInputs()), edgePrefix
 	}
 
 	if gn.BackEdge == nil || gn.BestCameFrom == nil {
@@ -213,7 +212,7 @@ func (gn *GraphNode) PathString(lis *referenceframe.LinearInputsSchema) []string
 	}
 
 	return append(gn.BestCameFrom.PathString(lis),
-		fmt.Sprintf("Cost: %v Inputs: %v", gn.BestCost, lis.MustFloatsToInputs(gn.Config).ToFrameSystemInputs()))
+		fmt.Sprintf("Cost: %v Inputs: %v", gn.BestCost, gn.ConfigLI.ToFrameSystemInputs()))
 }
 
 func LinearizeFSMetric(lis *referenceframe.LinearInputsSchema, fs *referenceframe.FrameSystem, metric motionplan.StateFSMetric) ik.CostFunc {
@@ -289,7 +288,7 @@ func (layer *Layer) HasCosts() bool {
 func (layer *Layer) BestCost() (float64, []float64) {
 	if layer.prev == nil {
 		// We are the start layer. Our cost is 0.
-		return 0.0, layer.Solutions[0].Config
+		return 0.0, layer.Solutions[0].ConfigLI.GetLinearizedInputs()
 	}
 
 	if len(layer.Solutions) == 0 || layer.Solutions[0].BestCost < 0.0 {
@@ -302,7 +301,7 @@ func (layer *Layer) BestCost() (float64, []float64) {
 	for _, sol := range layer.Solutions {
 		if bestCost < 0.0 || sol.BestCost < bestCost {
 			bestCost = sol.BestCost
-			bestConfig = sol.Config
+			bestConfig = sol.ConfigLI.GetLinearizedInputs()
 		}
 	}
 
@@ -357,7 +356,6 @@ func (layer *Layer) GetGraphNode(solution []float64) (*GraphNode, bool) {
 
 	li := layer.Pc.lis.MustFloatsToInputs(solution)
 	ret := &GraphNode{
-		Config:   solution,
 		ConfigLI: li,
 		Hash:     key,
 		// We don't pass in the *GraphNode this solution came from. Because that's the natural
@@ -384,7 +382,7 @@ func (layer *Layer) GetGraphNode(solution []float64) (*GraphNode, bool) {
 			Node:     ret,
 			CameFrom: prevNode,
 			Segment: motionplan.SegmentFS{
-				StartConfiguration: layer.prev.Pc.lis.MustFloatsToInputs(prevNode.Config),
+				StartConfiguration: prevNode.ConfigLI,
 				EndConfiguration:   layer.Pc.lis.MustFloatsToInputs(solution),
 				FS:                 layer.Request.FrameSystem,
 			},
@@ -401,8 +399,8 @@ func (layer *Layer) GetGraphNode(solution []float64) (*GraphNode, bool) {
 			Node:     nextNode,
 			CameFrom: ret,
 			Segment: motionplan.SegmentFS{
-				StartConfiguration: layer.Pc.lis.MustFloatsToInputs(ret.Config),
-				EndConfiguration:   layer.Pc.lis.MustFloatsToInputs(nextNode.Config),
+				StartConfiguration: ret.ConfigLI,
+				EndConfiguration:   nextNode.ConfigLI,
 				FS:                 layer.next.Request.FrameSystem,
 			},
 		}
@@ -965,7 +963,6 @@ func PlanMotionSBE(ctx context.Context, reqs []*PlanRequest, logger logging.Logg
 		Pc: initPc,
 		Solutions: []*GraphNode{
 			&GraphNode{
-				Config:   li.GetLinearizedInputs(),
 				ConfigLI: li,
 				Hash:     hashLinearInputsRounded(li.GetLinearizedInputs()),
 				// First node has a real, initialized cost of 0.
