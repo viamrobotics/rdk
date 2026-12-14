@@ -16,6 +16,7 @@ import (
 	pb "go.viam.com/api/service/chatmodel/v1"
 
 	"go.viam.com/rdk/resource"
+	"go.viam.com/rdk/utils"
 )
 
 func init() {
@@ -122,6 +123,9 @@ type Audio struct {
 	MimeType string
 	// Transcript is an optional transcription of the audio or text that goes with it.
 	Transcript string
+	// Info is the codec, sample rate and channel count of Data, as audio components use. It takes
+	// precedence over MimeType when set.
+	Info *utils.AudioInfo
 }
 
 // ContentPart is one piece of a message's content. At most one of Image and Audio is set;
@@ -232,6 +236,9 @@ type ReasoningParams struct {
 type AudioOutputParams struct {
 	Voice    string
 	MimeType string
+	// Info requests a codec, sample rate and channel count, such as an AudioOut's properties. It
+	// takes precedence over MimeType when set.
+	Info *utils.AudioInfo
 }
 
 // ResponseFormat constrains the shape of the model's reply. If JSONSchema is set the reply
@@ -280,6 +287,8 @@ type AudioDelta struct {
 	// MimeType is set on the first fragment.
 	MimeType        string
 	TranscriptDelta string
+	// Info is the codec, sample rate and channel count of Data, set on the first fragment.
+	Info *utils.AudioInfo
 }
 
 // ChatChunk is one piece of a streamed reply. FinishReason and Usage are set only on the
@@ -435,6 +444,9 @@ func (a *Accumulator) Add(c ChatChunk) {
 		a.audio.Data = append(a.audio.Data, d.Data...)
 		if d.MimeType != "" {
 			a.audio.MimeType = d.MimeType
+		}
+		if d.Info != nil {
+			a.audio.Info = d.Info
 		}
 		a.audio.Transcript += d.TranscriptDelta
 	}
