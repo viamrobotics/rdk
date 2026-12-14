@@ -42,7 +42,7 @@ const (
 	goalPostureTolDeg = 0.5
 )
 
-// follower is an arm moved so its frame stays on the leader's shared frame.
+// follower is an arm moved so its frame keeps its relative pose to the leader's frame.
 type follower struct {
 	arm   referenceframe.Frame
 	frame string
@@ -51,8 +51,8 @@ type follower struct {
 	base, tool spatialmath.Pose
 }
 
-// leaderFollower plans the arms of one shared-frames constraint by moving the first frame's arm,
-// the leader, and re-solving every other arm at each small step so its frame stays on the leader's.
+// leaderFollower plans the arms of one relative-pose constraint by moving frame A's arm, the leader,
+// and re-solving frame B's arm at each small step so its frame keeps its offset from the leader's.
 // The leader moves freely, so moves cBiRRT struggles to find under the constraint, such as folding
 // both arms over their bases, come out of a search over the leader's joints alone.
 type leaderFollower struct {
@@ -62,7 +62,9 @@ type leaderFollower struct {
 	solver      *ik.NloptIK
 	leader      referenceframe.Frame
 	leaderFrame string
-	followers   []follower
+	// offset is the follower frame's pose in the leader's frame; nil when the frames coincide.
+	offset    spatialmath.Pose
+	followers []follower
 }
 
 // lfNode is a state in the route search; edge holds the tracked states from its parent, ending at it.
@@ -115,26 +117,28 @@ func (pm *planManager) planLeaderFollower(
 }
 
 func (pm *planManager) newLeaderFollower(psc *PlanSegmentContext, logger logging.Logger) (*leaderFollower, error) {
-	shared := pm.request.Constraints.SharedFrames
-	if len(shared) != 1 {
-		return nil, fmt.Errorf("needs exactly one shared-frames constraint, got %d", len(shared))
+	rps := pm.request.Constraints.RelativePoseConstraint
+	if len(rps) != 1 {
+		return nil, fmt.Errorf("needs exactly one relative-pose constraint, got %d", len(rps))
 	}
+	rp := rps[0]
 	fs := pm.pc.fs
-	leader, err := movingArm(fs, shared[0].Frames[0])
+	leader, err := movingArm(fs, rp.FrameA)
 	if err != nil {
 		return nil, fmt.Errorf("leader: %w", err)
 	}
-	lf := &leaderFollower{pm: pm, psc: psc, logger: logger, leader: leader, leaderFrame: shared[0].Frames[0]}
-	for _, name := range shared[0].Frames[1:] {
-		f, err := newFollower(fs, psc.start, name)
-		if err != nil {
-			return nil, fmt.Errorf("follower %q: %w", name, err)
-		}
-		if f.arm.Name() == leader.Name() {
-			return nil, fmt.Errorf("%q moves with the leader", name)
-		}
-		lf.followers = append(lf.followers, f)
+	lf := &leaderFollower{pm: pm, psc: psc, logger: logger, leader: leader, leaderFrame: rp.FrameA}
+	if !spatialmath.PoseAlmostEqual(rp.Offset, spatialmath.NewZeroPose()) {
+		lf.offset = rp.Offset
 	}
+	f, err := newFollower(fs, psc.start, rp.FrameB)
+	if err != nil {
+		return nil, fmt.Errorf("follower %q: %w", rp.FrameB, err)
+	}
+	if f.arm.Name() == leader.Name() {
+		return nil, fmt.Errorf("%q moves with the leader", rp.FrameB)
+	}
+	lf.followers = append(lf.followers, f)
 	if lf.solver, err = ik.CreateNloptSolver(logger, -1, false, true, time.Second); err != nil {
 		return nil, err
 	}
@@ -184,7 +188,7 @@ func (lf *leaderFollower) postureState(ctx context.Context, posture []float64) (
 		var reasons []string
 		solved := false
 		for _, seed := range [][]referenceframe.Input{lf.psc.start.Get(f.arm.Name()), posture} {
-			joints, err := f.solveWithin(ctx, lf.solver, seed, target, math.Pi)
+			joints, err := f.solveWithin(ctx, lf.solver, seed, lf.followerTarget(target), math.Pi)
 			if err != nil {
 				reasons = append(reasons, err.Error())
 				continue
@@ -210,6 +214,14 @@ func (lf *leaderFollower) leaderPose(cfg *referenceframe.LinearInputs) (spatialm
 		return nil, err
 	}
 	return pif.(*referenceframe.PoseInFrame).Pose(), nil
+}
+
+// followerTarget is where the follower's frame belongs when the leader's frame is at leaderPose.
+func (lf *leaderFollower) followerTarget(leaderPose spatialmath.Pose) spatialmath.Pose {
+	if lf.offset == nil {
+		return leaderPose
+	}
+	return spatialmath.Compose(leaderPose, lf.offset)
 }
 
 // track moves the leader straight from from to to, re-solving the followers each step. It returns the
@@ -239,7 +251,7 @@ func (lf *leaderFollower) track(
 		for _, f := range lf.followers {
 			// The leader's pose fixes a 6-joint follower's joints locally, so seeding from its last step
 			// keeps it on one branch.
-			joints, err := f.solveWithin(ctx, lf.solver, prev.Get(f.arm.Name()), target, followerWindowRad)
+			joints, err := f.solveWithin(ctx, lf.solver, prev.Get(f.arm.Name()), lf.followerTarget(target), followerWindowRad)
 			if err != nil {
 				return path, fmt.Errorf("step %d/%d: %s: %w", k, steps, f.frame, err)
 			}
