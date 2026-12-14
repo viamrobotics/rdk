@@ -393,6 +393,10 @@ type Remote struct {
 	Secret string
 	Prefix string
 
+	// ForwardCaller is set by app when this machine's credential has member access on
+	// the remote, so calls proxied directly to the remote must carry the caller chain.
+	ForwardCaller bool
+
 	alreadyValidated bool
 	cachedErr        error
 }
@@ -410,8 +414,9 @@ type remoteData struct {
 	AssociatedResourceConfigs []resource.AssociatedResourceConfig `json:"service_configs"`
 
 	// Secret is a helper for a robot location secret.
-	Secret string `json:"secret"`
-	Prefix string `json:"prefix,omitempty"`
+	Secret        string `json:"secret"`
+	Prefix        string `json:"prefix,omitempty"`
+	ForwardCaller bool   `json:"forward_caller,omitempty"`
 }
 
 // Equals checks if the two configs are deeply equal to each other.
@@ -440,6 +445,7 @@ func (conf *Remote) UnmarshalJSON(data []byte) error {
 		AssociatedResourceConfigs: temp.AssociatedResourceConfigs,
 		Secret:                    temp.Secret,
 		Prefix:                    temp.Prefix,
+		ForwardCaller:             temp.ForwardCaller,
 	}
 	if temp.ConnectionCheckInterval != "" {
 		dur, err := time.ParseDuration(temp.ConnectionCheckInterval)
@@ -470,6 +476,7 @@ func (conf Remote) MarshalJSON() ([]byte, error) {
 		Insecure:                  conf.Insecure,
 		AssociatedResourceConfigs: conf.AssociatedResourceConfigs,
 		Secret:                    conf.Secret,
+		ForwardCaller:             conf.ForwardCaller,
 	}
 	if conf.Prefix != "" {
 		temp.Prefix = conf.Prefix

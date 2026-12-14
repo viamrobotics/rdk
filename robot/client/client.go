@@ -123,6 +123,9 @@ type RobotClient struct {
 	withoutRPCSubtypes       bool
 	resourcesTimeout         time.Duration
 
+	// forwardCaller is fixed for the client's lifetime; a config change re-dials the remote.
+	forwardCaller bool
+
 	// reconnectSignal wakes the background connection loop to health-check immediately instead of
 	// waiting for its next periodic tick. Buffered to one; needs no lock.
 	reconnectSignal chan struct{}
@@ -364,6 +367,7 @@ func New(ctx context.Context, address string, clientLogger logging.ZapCompatible
 		heartbeatCtxCancel:  heartbeatCtxCancel,
 		withoutRPCSubtypes:  rOpts.withoutRPCSubtypes,
 		resourcesTimeout:    defaultResourcesTimeout,
+		forwardCaller:       rOpts.forwardCaller,
 	}
 	if rOpts.resourcesTimeout != nil && *rOpts.resourcesTimeout > 0 {
 		rc.resourcesTimeout = *rOpts.resourcesTimeout
@@ -548,6 +552,12 @@ func (rc *RobotClient) SetParentNotifier(f func()) {
 // Connected exposes whether a robot client is connected to the remote.
 func (rc *RobotClient) Connected() bool {
 	return rc.connected.Load()
+}
+
+// ForwardCaller reports whether calls proxied directly to this remote must carry the caller
+// chain. See WithForwardCaller.
+func (rc *RobotClient) ForwardCaller() bool {
+	return rc.forwardCaller
 }
 
 // WebRTCStats returns the stats report for the underlying WebRTC peer
