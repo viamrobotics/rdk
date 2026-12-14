@@ -79,6 +79,7 @@ type runOptions struct {
 	tryManySeeds            int
 	noViz                   bool
 	chain                   bool
+	gripGap                 string
 }
 
 // runner replays the sequence of plan requests named on the command line.
@@ -149,6 +150,8 @@ func realMain() error {
 	tryManySeeds := flag.Int("try-many-seeds", 1, "try planning with more seeds and report L2 distances")
 	quiet := flag.Bool("quiet", false, "quiet")
 	noViz := flag.Bool("no-viz", false, "skip rendering the plan; useful for benchmarking success rate and planning speed")
+	gripGap := flag.String("grip-gap", "",
+		"two comma-separated frame names, e.g. the grips of a shared tool: report the largest distance and angle between them along the plan")
 	chain := flag.Bool("chain", false,
 		"plan each request from the configuration the previous plan ended in, rather than from its own recorded start state")
 	fsOverrideFile := flag.String("fs-override", "",
@@ -279,6 +282,7 @@ func realMain() error {
 			tryManySeeds:            *tryManySeeds,
 			noViz:                   *noViz,
 			chain:                   *chain,
+			gripGap:                 *gripGap,
 		},
 		override: override,
 		logger:   logger,
@@ -513,6 +517,12 @@ func (r *runner) planOne(ctx context.Context, s *step) (*stepResult, error) {
 	}
 
 	r.reportPlan(req, plan, meta, s.origPlan, res)
+
+	if r.opts.gripGap != "" {
+		if err := reportGripGap(req, plan, r.opts.gripGap, r.mylog); err != nil {
+			return nil, err
+		}
+	}
 
 	for i := 0; !r.opts.noViz && i < r.opts.loop; i++ {
 		if err := visualize(req, plan, r.mylog, r.opts.showPoses); err != nil {
@@ -1513,4 +1523,74 @@ func describeLimit(limit referenceframe.Limit) string {
 		out += fmt.Sprintf(" max_acceleration %v", *limit.MaxAcceleration)
 	}
 	return out
+}
+
+// gripGapSubsteps is how finely each trajectory segment is sampled; the arms move in joint space
+// between steps, so a gap can open between them.
+const gripGapSubsteps = 10
+
+// reportGripGap prints the largest distance and angle between two frames over the whole plan,
+// e.g. the two grips of a shared tool, which a correct linked move keeps at their start offset.
+func reportGripGap(req *armplanning.PlanRequest, plan motionplan.Plan, spec string, mylog *log.Logger) error {
+	frames := strings.Split(spec, ",")
+	if len(frames) != 2 {
+		return fmt.Errorf("-grip-gap wants two comma-separated frame names, got %q", spec)
+	}
+	traj := plan.Trajectory()
+	if len(traj) == 0 {
+		return nil
+	}
+	pose := func(li *referenceframe.LinearInputs, name string) (spatialmath.Pose, error) {
+		tf, err := req.FrameSystem.Transform(li, referenceframe.NewZeroPoseInFrame(name), referenceframe.World)
+		if err != nil {
+			return nil, err
+		}
+		return tf.(*referenceframe.PoseInFrame).Pose(), nil
+	}
+	gap := func(li *referenceframe.LinearInputs) (mm, deg float64, err error) {
+		a, err := pose(li, frames[0])
+		if err != nil {
+			return 0, 0, err
+		}
+		b, err := pose(li, frames[1])
+		if err != nil {
+			return 0, 0, err
+		}
+		rot := spatialmath.QuatToR3AA(spatialmath.OrientationBetween(a.Orientation(), b.Orientation()).Quaternion()).Norm()
+		return a.Point().Distance(b.Point()), rot * 180 / math.Pi, nil
+	}
+
+	base := req.StartState.LinearConfiguration()
+	startMM, startDeg, err := gap(base)
+	if err != nil {
+		return err
+	}
+	maxMM, maxDeg, worstStep := startMM, startDeg, 0
+	for i := 1; i < len(traj); i++ {
+		for s := 1; s <= gripGapSubsteps; s++ {
+			li := base.Copy()
+			for name, b := range traj[i] {
+				a := traj[i-1][name]
+				if len(b) == 0 || len(a) != len(b) {
+					continue
+				}
+				v := make([]referenceframe.Input, len(b))
+				for j := range b {
+					v[j] = a[j] + (b[j]-a[j])*float64(s)/gripGapSubsteps
+				}
+				li.Put(name, v)
+			}
+			mm, deg, err := gap(li)
+			if err != nil {
+				return err
+			}
+			if mm > maxMM {
+				maxMM, worstStep = mm, i
+			}
+			maxDeg = math.Max(maxDeg, deg)
+		}
+	}
+	mylog.Printf("grip gap %s <-> %s: %.2f mm, %.2f deg at the start; worst along the plan %.2f mm (step %d of %d), %.2f deg",
+		frames[0], frames[1], startMM, startDeg, maxMM, worstStep, len(traj)-1, maxDeg)
+	return nil
 }
