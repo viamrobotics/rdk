@@ -16,9 +16,15 @@ on:
     secrets:
       GCP_CREDENTIALS:
         required: true
+      ARTIFACTORY_GOLANG_KEY:
+        required: false
     outputs:
       date:
         value: ${{ jobs.static.outputs.date }}
+
+env:
+  # Empty unless both the user and key are set; Go treats an empty GOPROXY as unset and uses its default proxy.
+  GOPROXY: ${{ vars.ARTIFACTORY_GOLANG_USER && secrets.ARTIFACTORY_GOLANG_KEY && format('https://{0}:{1}@viam.jfrog.io/artifactory/api/go/golang', vars.ARTIFACTORY_GOLANG_USER, secrets.ARTIFACTORY_GOLANG_KEY) || '' }}
 
 jobs:
   static:
@@ -84,6 +90,8 @@ jobs:
     - uses: actions/setup-go@v7
       with:
         go-version-file: go.mod
+        cache: false
+    - uses: viamrobotics/rdk/.github/actions/go-cache@main
 
     - name: Authorize GCP Upload
       uses: google-github-actions/auth@v2
@@ -135,7 +143,7 @@ jobs:
       with:
         headers: "cache-control: no-cache"
         path: 'etc/packaging/static/deploy/'
-        destination: 'packages.viam.com/apps/viam-server/testing/static/${{ steps.build_date.outputs.date }}/${{ github.sha }}/'
+        destination: 'packages.viam.com/apps/viam-server/testing/static/${{ steps.build_date.outputs.date }}/${{ github.sha }}/${{ github.run_id }}/'
         glob: 'viam-server-*'
         parent: false
         gzip: false
@@ -146,7 +154,7 @@ jobs:
       with:
         headers: "cache-control: no-cache"
         path: 'etc/packaging/static/manifest/'
-        destination: 'packages.viam.com/apps/viam-subsystems/testing/viam-server/${{ steps.build_date.outputs.date }}/${{ github.sha }}/'
+        destination: 'packages.viam.com/apps/viam-subsystems/testing/viam-server/${{ steps.build_date.outputs.date }}/${{ github.sha }}/${{ github.run_id }}/'
         glob: 'viam-server-*'
         parent: false
         gzip: false
@@ -206,9 +214,14 @@ jobs:
         # Fork PRs only reach pull_request_target runs behind the 'safe to test' label (see pullrequest-trusted.yml).
         allow-unsafe-pr-checkout: true
 
+    # No Go caching in this job. The go-cache action uses actions/cache@v6, which
+    # fails on the image's old node (see "override nodejs"), and setup-go's
+    # built-in cache would spend repository cache quota on entries no other job
+    # can restore.
     - uses: actions/setup-go@v5
       with:
         go-version-file: go.mod
+        cache: false
 
     - name: Clean and Fix Permissions
       run: |
@@ -249,6 +262,8 @@ jobs:
     - uses: actions/setup-go@v5
       with:
         go-version-file: go.mod
+        cache: false
+    - uses: viamrobotics/rdk/.github/actions/go-cache@main
 
     - name: Install dependencies
       run: |
@@ -305,7 +320,7 @@ jobs:
       with:
         headers: "cache-control: no-cache"
         path: 'etc/packaging/static/deploy/'
-        destination: 'packages.viam.com/apps/viam-server/testing/static/${{ steps.build_date.outputs.date }}/${{ github.sha }}/'
+        destination: 'packages.viam.com/apps/viam-server/testing/static/${{ steps.build_date.outputs.date }}/${{ github.sha }}/${{ github.run_id }}/'
         glob: 'viam-server-*'
         parent: false
         gzip: false
@@ -316,7 +331,7 @@ jobs:
       with:
         headers: "cache-control: no-cache"
         path: 'etc/packaging/static/manifest/'
-        destination: 'packages.viam.com/apps/viam-subsystems/testing/viam-server/${{ steps.build_date.outputs.date }}/${{ github.sha }}/'
+        destination: 'packages.viam.com/apps/viam-subsystems/testing/viam-server/${{ steps.build_date.outputs.date }}/${{ github.sha }}/${{ github.run_id }}/'
         glob: 'viam-server-*'
         parent: false
         gzip: false
@@ -362,6 +377,8 @@ jobs:
     - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
       with:
         go-version-file: go.mod
+        cache: false
+    - uses: viamrobotics/rdk/.github/actions/go-cache@main
 
     # jsign (Authenticode signing) runs on the JVM
     # actions/setup-java@v6.1.0
@@ -470,7 +487,7 @@ jobs:
       with:
         headers: "cache-control: no-cache"
         path: 'etc/packaging/static/deploy/'
-        destination: 'packages.viam.com/apps/viam-server/testing/static/${{ steps.build_date.outputs.date }}/${{ github.sha }}/'
+        destination: 'packages.viam.com/apps/viam-server/testing/static/${{ steps.build_date.outputs.date }}/${{ github.sha }}/${{ github.run_id }}/'
         glob: 'viam-server-*'
         parent: false
         gzip: false
@@ -482,7 +499,7 @@ jobs:
       with:
         headers: "cache-control: no-cache"
         path: 'etc/packaging/static/manifest/'
-        destination: 'packages.viam.com/apps/viam-subsystems/testing/viam-server/${{ steps.build_date.outputs.date }}/${{ github.sha }}/'
+        destination: 'packages.viam.com/apps/viam-subsystems/testing/viam-server/${{ steps.build_date.outputs.date }}/${{ github.sha }}/${{ github.run_id }}/'
         glob: 'viam-server-*'
         parent: false
         gzip: false
@@ -510,7 +527,7 @@ jobs:
         export TEST_DIR=`mktemp -d -t test-viam-server-XXXXXX`
         cd $TEST_DIR
 
-        curl -f -o viam-server https://storage.googleapis.com/packages.viam.com/apps/viam-server/testing/static/${{ needs.static.outputs.date }}/${{ github.sha }}/viam-server-${{ needs.static.outputs.channel }}-`uname -m`
+        curl -f -o viam-server https://storage.googleapis.com/packages.viam.com/apps/viam-server/testing/static/${{ needs.static.outputs.date }}/${{ github.sha }}/${{ github.run_id }}/viam-server-${{ needs.static.outputs.channel }}-`uname -m`
         chmod 755 viam-server
 
         export RAND_PORT=$((30000 + $RANDOM))
@@ -541,7 +558,7 @@ jobs:
         TEST_DIR="$(mktemp -d -t test-viam-server-XXXXXX)"
         cd "$TEST_DIR"
 
-        curl -f -o viam-server https://storage.googleapis.com/packages.viam.com/apps/viam-server/testing/static/${{ needs.static.outputs.date }}/${{ github.sha }}/viam-server-${{ needs.static.outputs.channel }}-aarch64
+        curl -f -o viam-server https://storage.googleapis.com/packages.viam.com/apps/viam-server/testing/static/${{ needs.static.outputs.date }}/${{ github.sha }}/${{ github.run_id }}/viam-server-${{ needs.static.outputs.channel }}-aarch64
         chmod 755 viam-server
 
         RAND_PORT=$((30000 + RANDOM))
@@ -574,7 +591,7 @@ jobs:
         export TEST_DIR=`mktemp -d -t test-viam-server-XXXXXX`
         cd $TEST_DIR
 
-        curl -o viam-server https://storage.googleapis.com/packages.viam.com/apps/viam-server/testing/static/${{ needs.mac.outputs.date }}/${{ github.sha }}/viam-server-${{ needs.mac.outputs.channel }}-darwin-aarch64
+        curl -o viam-server https://storage.googleapis.com/packages.viam.com/apps/viam-server/testing/static/${{ needs.mac.outputs.date }}/${{ github.sha }}/${{ github.run_id }}/viam-server-${{ needs.mac.outputs.channel }}-darwin-aarch64
         chmod 755 viam-server
 
         export RAND_PORT=$((30000 + $RANDOM))

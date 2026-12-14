@@ -8,6 +8,7 @@ import (
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/pkg/errors"
+	commonpb "go.viam.com/api/common/v1"
 	"go.viam.com/utils/trace"
 
 	rdkgrpc "go.viam.com/rdk/grpc"
@@ -52,6 +53,26 @@ type InputEnabled interface {
 	GoToInputs(context.Context, ...[]referenceframe.Input) error
 }
 
+// CheckSingleKinematic errors when more than one of a composite's subs is kinematic (InputEnabled). The
+// frame system handles one kinematic sub per resource; combining several accurately isn't built yet
+// (RSDK-14905).
+func CheckSingleKinematic(name resource.Name, byAPI map[resource.API]resource.Resource) error {
+	var kinematic []resource.API
+	for api, sub := range byAPI {
+		if _, ok := sub.(InputEnabled); ok {
+			kinematic = append(kinematic, api)
+		}
+	}
+	if len(kinematic) <= 1 {
+		return nil
+	}
+	return errors.Errorf(
+		"composite %q serves multiple kinematic APIs %v, which the frame system does not support; "+
+			"a composite may serve at most one of arm/gantry/gripper",
+		name.ShortName(), kinematic,
+	)
+}
+
 // ShapedInputEnabled is a resource that reports its geometries and has a model, which every arm,
 // gantry and gripper does.
 type ShapedInputEnabled interface {
@@ -71,6 +92,39 @@ func GeometriesWithFallback(ctx context.Context, res ShapedInputEnabled, extra m
 		return nil, err
 	}
 	return GeometriesFromKinematics(ctx, res)
+}
+
+// Get3DModelsWithFallback asks a resource for its 3D models and, when it has none of its own or
+// says the method is not implemented, serves the visual meshes its kinematic model carries. A
+// resource that is not a [resource.Modeled3D] and has no visual meshes gets an empty result; any
+// other error from the resource is returned as is.
+func Get3DModelsWithFallback(
+	ctx context.Context,
+	res resource.Resource,
+	extra map[string]interface{},
+) (map[string]*commonpb.Mesh, error) {
+	var models map[string]*commonpb.Mesh
+	var err error
+	if modeled, ok := res.(resource.Modeled3D); ok {
+		models, err = modeled.Get3DModels(ctx, extra)
+		if err != nil && !rdkgrpc.IsUnimplementedError(err) {
+			return nil, err
+		}
+		if len(models) > 0 {
+			return models, nil
+		}
+	}
+	if kinematic, ok := res.(InputEnabled); ok {
+		if model, kerr := kinematic.Kinematics(ctx); kerr == nil {
+			if fromModel := referenceframe.VisualMeshes(model); len(fromModel) > 0 {
+				return fromModel, nil
+			}
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return models, nil
 }
 
 // GeometriesFromKinematics poses a resource's collision geometry at its current inputs. A
@@ -94,6 +148,33 @@ func GeometriesFromKinematics(ctx context.Context, res InputEnabled) ([]spatialm
 		return nil, err
 	}
 	return gifs.Geometries(), nil
+}
+
+// FrameContribution reports the frame-system capabilities a resource offers: its kinematic (InputEnabled),
+// model (ModelFramer), and geometry (Shaped) handles, any of which may be nil. For an ordinary resource each is
+// the resource itself when it implements that interface; for a composite each is resolved across the
+// several APIs it serves.
+func FrameContribution(res resource.Resource) (kinematic InputEnabled, model ModelFramer, shaped resource.Shaped) {
+	// A composite is one physical device, so each handle takes the first sub that provides it.
+	for _, api := range resource.APIsOf(res) {
+		sub := resource.SubresourceForAPI(res, api)
+		if kinematic == nil {
+			if ie, ok := sub.(InputEnabled); ok {
+				kinematic = ie
+			}
+		}
+		if model == nil {
+			if mf, ok := sub.(ModelFramer); ok {
+				model = mf
+			}
+		}
+		if shaped == nil {
+			if sh, ok := sub.(resource.Shaped); ok {
+				shaped = sh
+			}
+		}
+	}
+	return kinematic, model, shaped
 }
 
 // Service is an interface that wraps a RobotFrameSystem in a Resource.
@@ -179,7 +260,7 @@ func FromProvider(provider resource.Provider) (Service, error) {
 func New(ctx context.Context, deps resource.Dependencies, logger logging.Logger) (Service, error) {
 	fs := &frameSystemService{
 		Named:      InternalServiceName.AsNamed(),
-		components: make(map[string]resource.Resource),
+		components: make(map[string]InputEnabled),
 		logger:     logger,
 	}
 	if err := fs.BuiltInReconfigure(ctx, deps, resource.Config{ConvertedAttributes: &Config{}}); err != nil {
@@ -241,7 +322,7 @@ func (cfg Config) String() string {
 type frameSystemService struct {
 	resource.Named
 	resource.TriviallyCloseable
-	components map[string]resource.Resource
+	components map[string]InputEnabled
 	logger     logging.Logger
 
 	partsMu sync.RWMutex
@@ -260,14 +341,15 @@ func (svc *frameSystemService) BuiltInReconfigure(ctx context.Context, deps reso
 	_, span := trace.StartSpan(ctx, "services::framesystem::Reconfigure")
 	defer span.End()
 
-	components := make(map[string]resource.Resource)
-	for name, r := range deps {
-		if _, present := components[name.Name]; present {
-			return DuplicateResourceNameError(name.Name)
+	// svc.components maps a short resource name to its kinematic handle for CurrentInputs.
+	svc.components = make(map[string]InputEnabled)
+	for name, dep := range deps {
+		kinematic, ok := dep.(InputEnabled)
+		if !ok {
+			continue
 		}
-		components[name.Name] = r
+		svc.components[name.Name] = kinematic
 	}
-	svc.components = components
 
 	fsCfg, err := resource.NativeConfig[*Config](conf)
 	if err != nil {
@@ -390,13 +472,9 @@ func (svc *frameSystemService) CurrentInputs(ctx context.Context) (referencefram
 		}
 
 		// add component to map
-		component, ok := svc.components[name]
+		inputEnabled, ok := svc.components[name]
 		if !ok {
 			return nil, DependencyNotFoundError(name)
-		}
-		inputEnabled, ok := component.(InputEnabled)
-		if !ok {
-			return nil, NotInputEnabledError(component)
 		}
 
 		// add input to map

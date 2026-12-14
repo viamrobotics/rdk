@@ -70,7 +70,7 @@ func TestDiagSceneKeyChurn(t *testing.T) {
 		sceneKeys[key] = append(sceneKeys[key], i)
 
 		if i == 0 {
-			t.Logf("chain frames: %v; goal frames: %d", frames, len(psc.goal))
+			t.Logf("chain frames: %v; goal frames: %d", frames, len(psc.goalInWorld))
 		}
 
 		// Mirror what NewPlanSegmentContext feeds the constraint checker.

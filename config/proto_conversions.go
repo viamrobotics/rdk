@@ -221,6 +221,14 @@ func ServiceConfigToProto(conf *resource.Config) (*pb.ServiceConfig, error) {
 		LogConfiguration: logConfig,
 	}
 
+	if conf.Frame != nil {
+		frame, err := FrameConfigToProto(*conf.Frame)
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to convert frame to proto config")
+		}
+		protoConf.Frame = frame
+	}
+
 	return &protoConf, nil
 }
 
@@ -268,6 +276,14 @@ func ServiceConfigFromProto(protoConf *pb.ServiceConfig, logger logging.Logger) 
 		DependsOn:                 protoConf.GetDependsOn(),
 		AssociatedResourceConfigs: serviceConfigs,
 		LogConfiguration:          logConfig,
+	}
+
+	if protoConf.GetFrame() != nil {
+		frame, err := FrameConfigFromProto(protoConf.GetFrame())
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to convert frame from proto config")
+		}
+		conf.Frame = frame
 	}
 
 	return &conf, nil
@@ -648,6 +664,17 @@ func MaintenanceConfigToProto(maintenanceConfig *MaintenanceConfig) (*pb.Mainten
 		proto.SensorName = protoRdkUtils.ResourceNameToProto(name)
 	}
 
+	if maintenanceConfig.FollowPart != nil {
+		authProto, err := remoteAuthToProto(&maintenanceConfig.FollowPart.Auth)
+		if err != nil {
+			return nil, err
+		}
+		proto.FollowPart = &pb.FollowPartRef{
+			Address: maintenanceConfig.FollowPart.Address,
+			Auth:    authProto,
+		}
+	}
+
 	return &proto, nil
 }
 
@@ -675,6 +702,19 @@ func MaintenanceConfigFromProto(proto *pb.MaintenanceConfig, _ logging.Logger) (
 	}
 	if proto.GetSensorName() != nil {
 		maintenanceConfig.SensorName = protoRdkUtils.ResourceNameFromProto(proto.GetSensorName()).String()
+	}
+	if fp := proto.GetFollowPart(); fp != nil {
+		ref := &FollowPartRef{Address: fp.GetAddress()}
+		if authProto := fp.GetAuth(); authProto != nil {
+			auth, err := remoteAuthFromProto(authProto)
+			if err != nil {
+				return nil, err
+			}
+			if auth != nil {
+				ref.Auth = *auth
+			}
+		}
+		maintenanceConfig.FollowPart = ref
 	}
 	return &maintenanceConfig, nil
 }

@@ -16,8 +16,9 @@ import (
 	"go.viam.com/rdk/logging"
 )
 
-// NodeNotFoundError is returned when the name and API combination are not found by
-// FindBySimpleNameAndAPI, or when a simple name is not found by FindBySimpleName.
+// NodeNotFoundError is returned when a name and API combination is not found, when a simple name is not
+// found by FindBySimpleName, or when NodeBySimpleNameAndAPI matches a node that does not own its simple
+// name machine-wide.
 type NodeNotFoundError struct {
 	Name string
 	API  API
@@ -34,7 +35,7 @@ func IsNodeNotFoundError(err error) bool {
 }
 
 // MultipleMatchingRemoteNodesError is returned when more than one remote resource node matches the name
-// and API query passed to FindBySimpleNameAndAPI.
+// and API query passed to NodeBySimpleNameAndAPI.
 type MultipleMatchingRemoteNodesError struct {
 	Name    string
 	API     API
@@ -52,9 +53,10 @@ func IsMultipleMatchingRemoteNodesError(err error) bool {
 	return errors.As(err, &mmrnErr)
 }
 
-// MultipleMatchingNamesError is returned by FindBySimpleName when a simple name is claimed by more
-// than one resource (multiple locals, or multiple remotes with no local) so no single owner can be
-// resolved under machine-wide name uniqueness. Matches holds every colliding name.
+// MultipleMatchingNamesError is returned by FindBySimpleName and NodeBySimpleNameAndAPI when a
+// simple name is claimed by more than one resource (multiple locals, or multiple remotes with no local)
+// so no single owner can be resolved under machine-wide name uniqueness. Matches holds every colliding
+// name.
 type MultipleMatchingNamesError struct {
 	Name    string
 	Matches []Name
@@ -75,67 +77,144 @@ type graphNodes map[Name]*GraphNode
 // graphStorage is used by [Graph] to store the collection of nodes. It
 // consists of
 // - a map of [Name] to *[GraphNode]s, used to serve most queries
-// - a map of ([API], string]) tuples to *[GraphNode]s, used to quickly serve [Graph.FindBySimpleNameAndAPI] queries
-// The various methods on graphStorage handle keeping these two maps in sync.
+// - a simpleNameIndex, used to serve [Graph.NodeBySimpleNameAndAPI] (simpleName, api) lookups
+// The various methods on graphStorage handle keeping these in sync.
 // graphStorage itself is _not_ thread safe. and depends on [Graph] to handle
 // synchronization between goroutines.
 type graphStorage struct {
-	nodes           graphNodes
-	simpleNameCache simpleNameCache
+	nodes       graphNodes
+	simpleNames simpleNameIndex
 }
 
-func (s graphStorage) Get(name Name) (*GraphNode, bool) {
-	node, ok := s.nodes[name]
-	return node, ok
-}
-
-func (s graphStorage) Set(name Name, node *GraphNode) {
-	s.nodes[name] = node
-	s.setSimpleNameCache(name, node)
-}
-
-func (s graphStorage) setSimpleNameCache(name Name, node *GraphNode) {
-	simpleName := simpleNameKey{node.prefix + name.Name, name.API}
-	val := s.simpleNameCache[simpleName]
-	if val == nil {
-		val = &simpleNameVal{
-			remote: map[string]*GraphNode{},
-		}
-		s.simpleNameCache[simpleName] = val
+// compositeAPIsForNode returns the API set the node's composite serves, or nil if it is not a composite.
+func compositeAPIsForNode(node *GraphNode) []API {
+	if node == nil {
+		return nil
 	}
-	if name.Remote == "" {
+	var res Resource
+	if r, err := node.UnsafeResource(); err == nil {
+		res = r
+	}
+	return compositeAPIsForResource(res, node.Config().Model)
+}
+
+// compositeAPIsForResource returns a resource's API set, a MultiAPIResource's own APIs or the configured
+// model's. Takes the resource and model directly so a caller holding GraphNode.mu can use it.
+func compositeAPIsForResource(res Resource, model Model) []API {
+	// A remote composite is always built and its model is "unknown", so it reads its APIs from the
+	// instance. A local composite may not be built yet, so a nil resource falls back to the model.
+	if mar, ok := res.(MultiAPIResource); ok {
+		return mar.APIs()
+	}
+	return APIsForModel(model)
+}
+
+// simpleNameIndex resolves (simpleName, api) to a node. primary keys a node under the one api it is
+// registered as — its configured api locally, its canonical (sorted-first) api when remote — and
+// composite keys a composite's other apis, which primary does not carry. Both caches key by simple name
+// first, then api, so resolving or scanning one name touches only that name's entries. A remote prefix is
+// part of the stored name, separating local nodes and remotes with the same simple name.
+type simpleNameIndex struct {
+	primary   simpleNameCache
+	composite simpleNameCache
+}
+
+func newSimpleNameIndex() simpleNameIndex {
+	return simpleNameIndex{primary: simpleNameCache{}, composite: simpleNameCache{}}
+}
+
+// put records node under (name, api) in the cache, as the local node or a remote one.
+func (c simpleNameCache) put(name string, api API, remote string, node *GraphNode) {
+	byAPI := c[name]
+	if byAPI == nil {
+		byAPI = map[API]*simpleNameVal{}
+		c[name] = byAPI
+	}
+	val := byAPI[api]
+	if val == nil {
+		val = &simpleNameVal{remote: map[string]*GraphNode{}}
+		byAPI[api] = val
+	}
+	if remote == "" {
 		val.local = node
 	} else {
-		val.remote[name.Remote] = node
+		val.remote[remote] = node
 	}
 }
 
-func (s graphStorage) UpdateSimpleName(name Name, prevPrefix string, node *GraphNode) {
+// get returns the value stored under (name, api), or nil if absent.
+func (c simpleNameCache) get(name string, api API) *simpleNameVal {
+	return c[name][api]
+}
+
+// set records node under its own (simpleName, api) key.
+func (ix simpleNameIndex) set(name Name, node *GraphNode) {
+	ix.primary.put(node.prefix+name.Name, name.API, name.Remote, node)
+}
+
+// indexComposite records a composite node under each of its non-configured API keys. No-op
+// for an ordinary (single-API) resource.
+func (ix simpleNameIndex) indexComposite(name Name, node *GraphNode) {
+	apis := compositeAPIsForNode(node)
+	if len(apis) < 2 {
+		return
+	}
+	for _, api := range apis {
+		if api == name.API {
+			continue
+		}
+		ix.composite.put(node.prefix+name.Name, api, name.Remote, node)
+	}
+}
+
+// dropComposite removes every composite reference to node, dropping an entry that ends up empty.
+func (ix simpleNameIndex) dropComposite(node *GraphNode) {
+	for name, byAPI := range ix.composite {
+		for api, val := range byAPI {
+			if val.local == node {
+				val.local = nil
+			}
+			for remote, v := range val.remote {
+				if v == node {
+					delete(val.remote, remote)
+				}
+			}
+			if val.local == nil && len(val.remote) == 0 {
+				delete(byAPI, api)
+			}
+		}
+		if len(byAPI) == 0 {
+			delete(ix.composite, name)
+		}
+	}
+}
+
+// reindexComposite rewrites node's composite entries from its current model, dropping stale ones first.
+// The caller must hold the graph lock.
+func (ix simpleNameIndex) reindexComposite(name Name, node *GraphNode) {
+	ix.dropComposite(node)
+	ix.indexComposite(name, node)
+}
+
+// updatePrefix moves node's primary entry from its previous prefix to its current one.
+func (ix simpleNameIndex) updatePrefix(name Name, prevPrefix string, node *GraphNode) {
 	if prevPrefix == node.prefix {
 		return
 	}
-	prevSimpleName := simpleNameKey{prevPrefix + name.Name, name.API}
-
-	prevVal := s.simpleNameCache[prevSimpleName]
-	if prevVal != nil {
+	if prevVal := ix.primary.get(prevPrefix+name.Name, name.API); prevVal != nil {
 		if name.Remote == "" {
 			prevVal.local = nil
 		} else {
 			delete(prevVal.remote, name.Remote)
 		}
 	}
-
-	s.setSimpleNameCache(name, node)
+	ix.set(name, node)
 }
 
-func (s graphStorage) Delete(name Name) {
-	node := s.nodes[name]
-	delete(s.nodes, name)
-	if node == nil {
-		return
-	}
-	simpleName := simpleNameKey{node.prefix + name.Name, name.API}
-	existing := s.simpleNameCache[simpleName]
+// delete removes node from both primary and the composite index.
+func (ix simpleNameIndex) delete(name Name, node *GraphNode) {
+	ix.dropComposite(node)
+	existing := ix.primary.get(node.prefix+name.Name, name.API)
 	if existing == nil {
 		return
 	}
@@ -146,31 +225,22 @@ func (s graphStorage) Delete(name Name) {
 	delete(existing.remote, name.Remote)
 }
 
-func (s graphStorage) Copy() graphStorage {
-	out := graphStorage{
-		nodes:           maps.Clone(s.nodes),
-		simpleNameCache: simpleNameCache{},
-	}
-	for k, v := range s.simpleNameCache {
-		out.simpleNameCache[k] = &simpleNameVal{
-			local:  v.local,
-			remote: maps.Clone(v.remote),
-		}
-	}
-	return out
-}
-
-func (s graphStorage) FindBySimpleNameAndAPI(name string, api API) (*GraphNode, error) {
-	val := s.simpleNameCache[simpleNameKey{name, api}]
-	if val == nil {
+// find resolves one (simpleName, api) to a node. A primary match and a composite match for the same key
+// both count: a local from either wins, otherwise the remote matches from both are merged and the usual
+// ambiguity rule applies, so a composite can't silently mask an equally-valid remote.
+func (ix simpleNameIndex) find(name string, api API) (*GraphNode, error) {
+	direct := ix.primary.get(name, api)
+	composite := ix.composite.get(name, api)
+	if direct == nil && composite == nil {
 		return nil, &NodeNotFoundError{name, api}
 	}
-	if val.local != nil {
-		return val.local, nil
+	if local := localNode(direct, composite); local != nil {
+		return local, nil
 	}
-	switch len(val.remote) {
+	remotes := mergeRemoteNodes(direct, composite)
+	switch len(remotes) {
 	case 1:
-		for _, result := range val.remote {
+		for _, result := range remotes {
 			return result, nil
 		}
 	case 0:
@@ -179,8 +249,107 @@ func (s graphStorage) FindBySimpleNameAndAPI(name string, api API) (*GraphNode, 
 	return nil, &MultipleMatchingRemoteNodesError{
 		Name:    name,
 		API:     api,
-		Remotes: slices.Collect(maps.Keys(val.remote)),
+		Remotes: slices.Collect(maps.Keys(remotes)),
 	}
+}
+
+// localNode returns the first non-nil local node among the given simpleNameVals.
+func localNode(vals ...*simpleNameVal) *GraphNode {
+	for _, v := range vals {
+		// skip a node on its way out; see [simpleNameVal]
+		if v != nil && v.local != nil && !v.local.MarkedForRemoval() {
+			return v.local
+		}
+	}
+	return nil
+}
+
+// mergeRemoteNodes unions the remote-node maps of the given simpleNameVals, keyed by remote name.
+func mergeRemoteNodes(vals ...*simpleNameVal) map[string]*GraphNode {
+	out := map[string]*GraphNode{}
+	for _, v := range vals {
+		if v == nil {
+			continue
+		}
+		for remote, node := range v.remote {
+			// skip a node on its way out; see [simpleNameVal]
+			if node.MarkedForRemoval() {
+				continue
+			}
+			out[remote] = node
+		}
+	}
+	return out
+}
+
+// all iterates the primary entries, yielding each node's (api, simple name) coordinate once. It skips
+// the composite index; callers that need a composite's other APIs expand them from the node. The yielded
+// Name carries no remote; a value's local and remote nodes are read from the simpleNameVal.
+func (ix simpleNameIndex) all() iter.Seq2[Name, *simpleNameVal] {
+	return func(yield func(Name, *simpleNameVal) bool) {
+		for name, byAPI := range ix.primary {
+			for api, val := range byAPI {
+				if !yield(Name{API: api, Name: name}, val) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func (ix simpleNameIndex) copy() simpleNameIndex {
+	out := newSimpleNameIndex()
+	copyCache := func(dst, src simpleNameCache) {
+		for name, byAPI := range src {
+			clone := make(map[API]*simpleNameVal, len(byAPI))
+			for api, v := range byAPI {
+				clone[api] = &simpleNameVal{local: v.local, remote: maps.Clone(v.remote)}
+			}
+			dst[name] = clone
+		}
+	}
+	copyCache(out.primary, ix.primary)
+	copyCache(out.composite, ix.composite)
+	return out
+}
+
+// reindexCompositeAPIs rewrites node's composite index entries. The caller must hold the graph lock.
+func (s graphStorage) reindexCompositeAPIs(name Name, node *GraphNode) {
+	s.simpleNames.reindexComposite(name, node)
+}
+
+func (s graphStorage) Get(name Name) (*GraphNode, bool) {
+	node, ok := s.nodes[name]
+	return node, ok
+}
+
+func (s graphStorage) Set(name Name, node *GraphNode) {
+	s.nodes[name] = node
+	s.simpleNames.set(name, node)
+}
+
+func (s graphStorage) UpdateSimpleName(name Name, prevPrefix string, node *GraphNode) {
+	s.simpleNames.updatePrefix(name, prevPrefix, node)
+}
+
+func (s graphStorage) Delete(name Name) {
+	node := s.nodes[name]
+	delete(s.nodes, name)
+	if node == nil {
+		return
+	}
+	s.simpleNames.delete(name, node)
+}
+
+func (s graphStorage) Copy() graphStorage {
+	return graphStorage{
+		nodes:       maps.Clone(s.nodes),
+		simpleNames: s.simpleNames.copy(),
+	}
+}
+
+func (s graphStorage) NodeBySimpleNameAndAPI(name string, api API) (*GraphNode, error) {
+	return s.simpleNames.find(name, api)
 }
 
 func (s graphStorage) All() iter.Seq2[Name, *GraphNode] {
@@ -199,17 +368,17 @@ func (s graphStorage) Len() int {
 	return len(s.nodes)
 }
 
-type simpleNameKey struct {
-	name string
-	api  API
-}
-
+// simpleNameVal holds the nodes that share one (name, api), the local node and the remote nodes keyed
+// by remote. A value can include a node marked for removal, which keeps its slot under its old (name,
+// api, remote) until a later sweep. Name resolution and collision scans skip such a node so the live
+// node stays the sole match and a departing resource is not counted as colliding with the one taking
+// its name.
 type simpleNameVal struct {
 	local  *GraphNode
 	remote map[string]*GraphNode
 }
 
-type simpleNameCache map[simpleNameKey]*simpleNameVal
+type simpleNameCache map[string]map[API]*simpleNameVal
 
 type resourceDependencies map[Name]graphNodes
 
@@ -236,8 +405,8 @@ func NewGraph(logger logging.Logger) *Graph {
 		children: resourceDependencies{},
 		parents:  resourceDependencies{},
 		nodes: graphStorage{
-			nodes:           graphNodes{},
-			simpleNameCache: simpleNameCache{},
+			nodes:       graphNodes{},
+			simpleNames: newSimpleNameIndex(),
 		},
 		transitiveClosureMatrix: transitiveClosureMatrix{},
 		logicalClock:            &atomic.Int64{},
@@ -395,15 +564,44 @@ func (g *Graph) UpdateNodePrefix(name Name, prefix string) {
 	}
 	node.setPrefix(prefix)
 	g.nodes.UpdateSimpleName(name, prevPrefix, node)
+	// The composite index keys include the prefix, so rebuild it under the new one.
+	g.nodes.reindexCompositeAPIs(name, node)
 }
 
-// FindBySimpleNameAndAPI returns a single graph node based on a simple name string and an
-// API. It returns an error in the case that no matching node is found or multiple remote
-// nodes are found.
-func (g *Graph) FindBySimpleNameAndAPI(name string, api API) (*GraphNode, error) {
+// NodeBySimpleNameAndAPI resolves a simple name and API to the node that owns the simple name
+// machine-wide. It errors when no node matches, when multiple remote nodes match, or when a different
+// node owns the name.
+func (g *Graph) NodeBySimpleNameAndAPI(name string, api API) (*GraphNode, error) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	return g.nodes.FindBySimpleNameAndAPI(name, api)
+	node, err := g.nodes.NodeBySimpleNameAndAPI(name, api)
+	if err != nil {
+		return nil, err
+	}
+	// Name uniqueness covers only user-facing components and services.
+	if api.Type.Namespace == APINamespaceRDKInternal || !(api.IsComponent() || api.IsService()) {
+		return node, nil
+	}
+	// Compare nodes, not names: a composite reached through a secondary API is owned under its primary.
+	owner, _, err := g.findBySimpleName(name)
+	if err != nil {
+		return nil, err
+	}
+	if owner != node {
+		return nil, &NodeNotFoundError{Name: name, API: api}
+	}
+	return node, nil
+}
+
+// ReindexComposite refreshes a node's composite index entries to match its model's current API set. Reads
+// the node's current model, so call it after an in-place model swap. No-op for a missing node or a
+// single-API resource.
+func (g *Graph) ReindexComposite(name Name) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if node, ok := g.nodes.Get(name); ok {
+		g.nodes.reindexCompositeAPIs(name, node)
+	}
 }
 
 // Names returns all the resource graph names.
@@ -450,48 +648,49 @@ func (g *Graph) simpleNamesWhere(filter func(Name, *GraphNode) bool) []Name {
 		}
 	}
 
-	// Group candidates by simple name to enforce name uniqueness across APIs.
-	byName := make(map[string][]candidate)
-	for k, v := range g.nodes.simpleNameCache {
-		if v.local == nil && len(v.remote) != 1 {
-			continue
-		}
-		c := candidate{name: Name{API: k.api, Name: k.name}}
-		if v.local != nil {
-			c.node = v.local
-		} else {
-			remName, remNode, _ := seq2First(maps.All(v.remote))
-			c.name.Remote = remName
-			c.node = remNode
-		}
+	// Each simple name is already a group in the index; resolve uniqueness across its APIs in one pass.
+	for simpleName, byAPI := range g.nodes.simpleNames.primary {
+		var cands []candidate
+		for api, v := range byAPI {
+			c := candidate{name: Name{API: api, Name: simpleName}}
+			switch {
+			case v.local != nil:
+				c.node = v.local
+			case len(v.remote) == 1:
+				remName, remNode, _ := seq2First(maps.All(v.remote))
+				c.name.Remote = remName
+				c.node = remNode
+			default:
+				continue
+			}
 
-		// Name uniqueness covers only components and services. Other nodes — e.g. a remote-machine
-		// connection, whose name is a prefix, not a resource name — skip grouping and pass straight
-		// to the filter.
-		if !(k.api.IsComponent() || k.api.IsService()) {
-			emit(c)
-			continue
+			// Name uniqueness covers only components and services. Other nodes — e.g. a remote-machine
+			// connection, whose name is a prefix, not a resource name — skip grouping and pass straight
+			// to the filter.
+			if !(api.IsComponent() || api.IsService()) {
+				emit(c)
+				continue
+			}
+			cands = append(cands, c)
 		}
-		byName[k.name] = append(byName[k.name], c)
-	}
-
-	for _, cands := range byName {
-		chosen := cands[0]
-		if len(cands) > 1 {
-			// A local resource wins over remotes claiming the same name. If there is not
-			// exactly one local claimant (e.g. remote resources collide), the name is hidden.
+		switch len(cands) {
+		case 0:
+			continue
+		case 1:
+			emit(cands[0])
+		default:
+			// A local resource wins over remotes claiming the same name. If there is not exactly one
+			// local claimant (e.g. remote resources collide), the name is hidden.
 			var localCands []candidate
 			for _, c := range cands {
 				if c.name.Remote == "" {
 					localCands = append(localCands, c)
 				}
 			}
-			if len(localCands) != 1 {
-				continue
+			if len(localCands) == 1 {
+				emit(localCands[0])
 			}
-			chosen = localCands[0]
 		}
-		emit(chosen)
 	}
 	return result
 }
@@ -510,30 +709,50 @@ func (g *Graph) CollidingNames() []Name {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 
-	byName := make(map[string][]Name)
-	for k, v := range g.nodes.simpleNameCache {
-		if v.local == nil {
-			continue
-		}
-		// Nodes already marked for removal (e.g. a resource dropped by the incoming config) are on
-		// their way out and must not be counted — otherwise a departing resource would spuriously
-		// collide with the incoming resource that replaces its name.
-		if v.local.MarkedForRemoval() {
-			continue
-		}
-		if !(k.api.IsComponent() || k.api.IsService()) {
-			continue
-		}
-		byName[k.name] = append(byName[k.name], Name{API: k.api, Name: k.name})
-	}
-
 	var colliding []Name
-	for _, names := range byName {
+	for simpleName, byAPI := range g.nodes.simpleNames.primary {
+		var names []Name
+		for api, v := range byAPI {
+			// skip an empty slot and a node on its way out; see [simpleNameVal]
+			if v.local == nil || v.local.MarkedForRemoval() {
+				continue
+			}
+			if !(api.IsComponent() || api.IsService()) {
+				continue
+			}
+			names = append(names, Name{API: api, Name: simpleName})
+		}
 		if len(names) > 1 {
 			colliding = append(colliding, names...)
 		}
 	}
 	return colliding
+}
+
+// ExpandCompositeNames replaces each composite name with one Name per API it serves, so a composite
+// (stored as one node under its canonical API) is advertised as N same-named ResourceNames a client can
+// detect and assemble. Non-composite names, and names with no backing node, pass through unchanged.
+func (g *Graph) ExpandCompositeNames(names []Name) []Name {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	var out []Name
+	for _, n := range names {
+		// NodeBySimpleNameAndAPI resolves a remote's prefixed name as well as a plain local name.
+		node, err := g.nodes.NodeBySimpleNameAndAPI(n.Name, n.API)
+		if err != nil {
+			out = append(out, n)
+			continue
+		}
+		apis := compositeAPIsForNode(node)
+		if len(apis) < 2 {
+			out = append(out, n)
+			continue
+		}
+		for _, api := range apis {
+			out = append(out, Name{API: api, Remote: n.Remote, Name: n.Name})
+		}
+	}
+	return out
 }
 
 // ReachableNames returns the all resource graph names, excluding remote resources that are unreached.
@@ -592,33 +811,38 @@ func (g *Graph) FindNodesByAPI(api API) []Name {
 func (g *Graph) FindBySimpleName(name string) (Name, error) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	return g.findBySimpleName(name)
+	_, owner, err := g.findBySimpleName(name)
+	return owner, err
 }
 
-// findBySimpleName is the unlocked implementation of [Graph.FindBySimpleName]. Callers must hold
-// g.mu.
-func (g *Graph) findBySimpleName(name string) (Name, error) {
-	matches := g.namesMatchingSimpleName(name)
-	var locals, remotes []Name
-	for _, n := range matches {
-		if n.Remote == "" {
-			locals = append(locals, n)
+// findBySimpleName resolves a simple name to its machine-wide owning node and that node's resolved Name.
+// Callers must hold g.mu.
+func (g *Graph) findBySimpleName(name string) (*GraphNode, Name, error) {
+	matches := g.matchingSimpleNames(name)
+	var locals, remotes []simpleNameMatch
+	for _, m := range matches {
+		if m.name.Remote == "" {
+			locals = append(locals, m)
 		} else {
-			remotes = append(remotes, n)
+			remotes = append(remotes, m)
 		}
 	}
 	switch {
 	case len(locals) == 1:
 		// A local resource wins its simple name over any same-named remotes.
-		return locals[0], nil
+		return locals[0].node, locals[0].name, nil
 	case len(locals) == 0 && len(remotes) == 1:
-		return remotes[0], nil
+		return remotes[0].node, remotes[0].name, nil
 	case len(matches) == 0:
-		return Name{}, &NodeNotFoundError{Name: name}
+		return nil, Name{}, &NodeNotFoundError{Name: name}
 	default:
 		// More than one local claimant, or no local claimant with more than one remote claimant:
 		// the name has no single owner.
-		return Name{}, &MultipleMatchingNamesError{Name: name, Matches: matches}
+		names := make([]Name, len(matches))
+		for i, m := range matches {
+			names[i] = m.name
+		}
+		return nil, Name{}, &MultipleMatchingNamesError{Name: name, Matches: names}
 	}
 }
 
@@ -634,30 +858,39 @@ func (g *Graph) findBySimpleName(name string) (Name, error) {
 func (g *Graph) FindAllBySimpleName(name string) []Name {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	return g.namesMatchingSimpleName(name)
+	matches := g.matchingSimpleNames(name)
+	names := make([]Name, len(matches))
+	for i, m := range matches {
+		names[i] = m.name
+	}
+	return names
 }
 
-// namesMatchingSimpleName is the unlocked all-matches scan backing [Graph.FindAllBySimpleName].
-// Callers must hold g.mu.
-func (g *Graph) namesMatchingSimpleName(name string) []Name {
-	var result []Name
-	for key, val := range g.nodes.simpleNameCache {
-		if key.api.Type.Namespace == APINamespaceRDKInternal {
+// simpleNameMatch pairs a resolved resource name with the node serving it.
+type simpleNameMatch struct {
+	node *GraphNode
+	name Name
+}
+
+// matchingSimpleNames returns every component/service match for a simple name, each with its node. It
+// scans only the entries that share the name (and backs both [Graph.FindAllBySimpleName] and
+// [Graph.findBySimpleName]). Callers must hold g.mu.
+func (g *Graph) matchingSimpleNames(name string) []simpleNameMatch {
+	var result []simpleNameMatch
+	for api, val := range g.nodes.simpleNames.primary[name] {
+		if api.Type.Namespace == APINamespaceRDKInternal || !(api.IsComponent() || api.IsService()) {
 			continue
 		}
-		if name != key.name || !(key.api.IsComponent() || key.api.IsService()) {
+		if local := localNode(val); local != nil {
+			result = append(result, simpleNameMatch{local, Name{API: api, Name: name}})
 			continue
 		}
-		if val.local != nil {
-			result = append(result, Name{API: key.api, Name: name})
-			continue
-		}
-		for remote, node := range val.remote {
-			result = append(result, Name{
-				API:    key.api,
+		for remote, node := range mergeRemoteNodes(val) {
+			result = append(result, simpleNameMatch{node, Name{
+				API:    api,
 				Name:   strings.Replace(name, node.prefix, "", 1),
 				Remote: remote,
-			})
+			}})
 		}
 	}
 	return result
@@ -687,17 +920,30 @@ func (g *Graph) addNode(name Name, node *GraphNode) error {
 			return errors.Errorf("initialized node already exists with name %q; must swap instead", name)
 		}
 		prevPrefix := val.prefix
+		oldFTDCName := LogName(name, compositeAPIsForNode(val))
 		if err := val.replace(node); err != nil {
 			return err
 		}
 		g.nodes.UpdateSimpleName(name, prevPrefix, val)
+		// Index now: replacing an uninitialized placeholder with its configured node is where the model,
+		// and thus the API set, first becomes known.
+		g.nodes.reindexCompositeAPIs(name, val)
+		// The model just became known, so the node may now be a composite. Its FTDC section was added
+		// under the placeholder's label, so re-key it if the label changed.
+		if g.ftdc != nil {
+			if newFTDCName := LogName(name, compositeAPIsForNode(val)); newFTDCName != oldFTDCName {
+				g.ftdc.Remove(oldFTDCName)
+				g.ftdc.Add(newFTDCName, val)
+			}
+		}
 		return nil
 	}
 	node.setGraphLogicalClock(g.logicalClock)
 	if g.ftdc != nil {
-		g.ftdc.Add(name.String(), node)
+		g.ftdc.Add(LogName(name, compositeAPIsForNode(node)), node)
 	}
 	g.nodes.Set(name, node)
+	g.nodes.reindexCompositeAPIs(name, node)
 
 	if _, ok := g.transitiveClosureMatrix[name]; !ok {
 		g.transitiveClosureMatrix[name] = map[Name]int{}
@@ -792,9 +1038,10 @@ func (g *Graph) remove(node Name) {
 	delete(g.transitiveClosureMatrix, node)
 	delete(g.parents, node)
 	delete(g.children, node)
+	gn, _ := g.nodes.Get(node)
 	g.nodes.Delete(node)
 	if g.ftdc != nil {
-		g.ftdc.Remove(node.String())
+		g.ftdc.Remove(LogName(node, compositeAPIsForNode(gn)))
 	}
 }
 
@@ -1012,7 +1259,7 @@ func (g *Graph) ResolveDependencies(logger logging.Logger) error {
 
 				// if a name is later added that conflicts, it will not
 				// necessarily be caught unless the resource config changes.
-				resolved, err := g.findBySimpleName(dep)
+				_, resolved, err := g.findBySimpleName(dep)
 				if err != nil {
 					var multiErr *MultipleMatchingNamesError
 					if errors.As(err, &multiErr) {
@@ -1190,39 +1437,48 @@ func (g *Graph) Status() []NodeStatus {
 		visible[n] = true
 	}
 	localNames := make(map[string]bool)
-	for k, v := range g.nodes.simpleNameCache {
-		if v.local != nil && (k.api.IsComponent() || k.api.IsService()) {
-			localNames[k.name] = true
+	for k, v := range g.nodes.simpleNames.all() {
+		if v.local != nil && (k.API.IsComponent() || k.API.IsService()) {
+			localNames[k.Name] = true
 		}
 	}
 
 	var result []NodeStatus
-	for k, v := range g.nodes.simpleNameCache {
-		if v.local != nil {
-			status := v.local.Status()
-			status.Name = Name{
-				API:  k.api,
-				Name: k.name,
-			}
-			status.Reachability = reachability(v.local)
+	// emit appends one status per API the node serves, so a composite yields one per served API
+	// (mirroring ExpandCompositeNames), all sharing the node's status and reachability. An ordinary
+	// resource yields one.
+	emit := func(name Name, node *GraphNode, reach Reachability) {
+		status := node.Status()
+		status.Reachability = reach
+		apis := compositeAPIsForNode(node)
+		if len(apis) < 2 {
+			status.Name = name
 			result = append(result, status)
+			return
+		}
+		for _, api := range apis {
+			s := status
+			s.Name = Name{API: api, Name: name.Name, Remote: name.Remote}
+			result = append(result, s)
+		}
+	}
+
+	for k, v := range g.nodes.simpleNames.all() {
+		if v.local != nil {
+			emit(k, v.local, reachability(v.local))
 		}
 		for remote, n := range v.remote {
-			status := n.Status()
-			status.Name = Name{
-				API:    k.api,
-				Name:   k.name,
-				Remote: remote,
-			}
+			remoteResName := Name{API: k.API, Name: k.Name, Remote: remote}
+			var reach Reachability
 			switch {
-			case visible[status.Name]:
-				status.Reachability = reachability(n)
-			case localNames[k.name]:
-				status.Reachability = ReachabilityShadowedByLocal
+			case visible[remoteResName]:
+				reach = reachability(n)
+			case localNames[k.Name]:
+				reach = ReachabilityShadowedByLocal
 			default:
-				status.Reachability = ReachabilityAmbiguousRemote
+				reach = ReachabilityAmbiguousRemote
 			}
-			result = append(result, status)
+			emit(remoteResName, n, reach)
 		}
 	}
 	return result

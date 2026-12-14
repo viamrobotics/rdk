@@ -65,6 +65,7 @@ func NewManager(
 		ftdc:                    options.FTDC,
 		modPeerConnTracker:      options.ModPeerConnTracker,
 		moduleStatusMap:         make(map[string]modulestatus.Status),
+		readyCounts:             make(map[string]uint),
 	}
 	return ret, nil
 }
@@ -154,6 +155,8 @@ type Manager struct {
 
 	moduleStatusMu  sync.RWMutex
 	moduleStatusMap map[string]modulestatus.Status
+	// readyCounts outlives module statuses, which are removed when a module restarts on reconfigure.
+	readyCounts map[string]uint
 }
 
 // Close terminates module connections and processes.
@@ -402,7 +405,7 @@ func (mgr *Manager) startModule(ctx context.Context, mod *module) error {
 	mod.registerResourceModels(mgr)
 	mgr.modules.Store(mod.cfg.Name, mod)
 	mod.logger.Activity("module", "start", "module", mod.cfg.Name)
-	mgr.setModuleStatusReady(mod.cfg.Name)
+	mgr.setModuleStatusReady(mod)
 
 	success = true
 	return nil
@@ -574,19 +577,58 @@ func (mgr *Manager) addResource(ctx context.Context, conf resource.Config, deps 
 	if err != nil {
 		return nil, err
 	}
-	mgr.rMap.Store(conf.ResourceName(), mod)
-
 	mod.resourcesMu.Lock()
 	defer mod.resourcesMu.Unlock()
-	mod.resources[conf.ResourceName()] = &addedResource{conf, deps}
+	ar := &addedResource{conf: conf, deps: deps}
+	mod.resources[conf.ResourceName()] = ar
 
-	apiInfo, ok := resource.LookupGenericAPIRegistration(conf.API)
-	if !ok || apiInfo.RPCClient == nil {
-		mod.logger.CWarnw(ctx, "No built-in grpc client for modular resource", "resource", conf.ResourceName())
-		return rdkgrpc.NewForeignResource(conf.ResourceName(), &mod.sharedConn), nil
+	// Build a sub-client for every API the resource serves (just conf.API for an ordinary resource, the
+	// full set for a composite) and route each name to this module. On a build failure, abort undoes any
+	// partial construction so a retry starts clean.
+	apis := resource.APIsForConfig(conf)
+	base := conf.ResourceName()
+	byAPI := make(map[resource.API]resource.Resource, len(apis))
+	abort := func(cause error) (resource.Resource, error) {
+		// Close with a non-cancellable context, since the abort is often triggered by ctx expiring
+		// (e.g. the reconfigure timeout), and teardown must still run.
+		closeCtx := context.WithoutCancel(ctx)
+		for _, sub := range byAPI {
+			cause = multierr.Combine(cause, sub.Close(closeCtx))
+		}
+		for _, api := range apis {
+			mgr.rMap.Delete(base.AsAPI(api))
+		}
+		delete(mod.resources, base)
+		if _, err := mod.client.RemoveResource(closeCtx, &pb.RemoveResourceRequest{Name: base.String()}); err != nil &&
+			!errors.Is(err, rdkgrpc.ErrNotConnected) {
+			cause = multierr.Combine(cause, err)
+		}
+		return nil, cause
+	}
+	for _, api := range apis {
+		subName := base.AsAPI(api)
+		mgr.rMap.Store(subName, mod)
+		apiInfo, ok := resource.LookupGenericAPIRegistration(api)
+		if !ok || apiInfo.RPCClient == nil {
+			mod.logger.CWarnw(ctx, "No built-in grpc client for modular resource", "resource", subName)
+			byAPI[api] = rdkgrpc.NewForeignResource(subName, &mod.sharedConn)
+			continue
+		}
+		client, err := apiInfo.RPCClient(ctx, &mod.sharedConn, "", subName, mgr.logger)
+		if err != nil {
+			return abort(err)
+		}
+		byAPI[api] = client
 	}
 
-	return apiInfo.RPCClient(ctx, &mod.sharedConn, "", conf.ResourceName(), mgr.logger)
+	// An ordinary resource is served under one API, so return its bare client.
+	if len(apis) == 1 {
+		return byAPI[conf.API], nil
+	}
+	if err := framesystem.CheckSingleKinematic(base, byAPI); err != nil {
+		return abort(err)
+	}
+	return resource.NewMultiAPIResource(base, byAPI), nil
 }
 
 // Configs returns a slice of config.Module representing the currently managed
@@ -652,6 +694,15 @@ func (mgr *Manager) RemoveResource(ctx context.Context, name resource.Name) erro
 	mod.logger.CInfow(ctx, "Removing resource for module", "resource", name.String(), "module", mod.cfg.Name)
 
 	mgr.rMap.Delete(name)
+	// A resource is routed under each API it serves, so drop every route. The sub-clients themselves are
+	// closed by the wrapper's Close (run by the resource manager just before this call), which closes
+	// every distinct sub. The module process drops the instance from all its collections via the one
+	// RemoveResource call below.
+	if ar, ok := mod.resources[name]; ok {
+		for _, api := range resource.APIsForConfig(ar.conf) {
+			mgr.rMap.Delete(name.AsAPI(api))
+		}
+	}
 	delete(mod.resources, name)
 	_, err := mod.client.RemoveResource(ctx, &pb.RemoveResourceRequest{Name: name.String()})
 	if err != nil && !errors.Is(err, rdkgrpc.ErrNotConnected) {
@@ -966,10 +1017,15 @@ func (mgr *Manager) newOnUnexpectedExitHandler(ctx context.Context, mod *module)
 		// using an external handler gives us the ability to re-add dependencies in the correct order.
 		orphanedResourceNames := make([]resource.Name, 0, len(mod.resources))
 		orphanedResourceNamesStr := make([]string, 0, len(mod.resources))
-		for resourceName := range mod.resources {
+		for resourceName, ar := range mod.resources {
 			orphanedResourceNames = append(orphanedResourceNames, resourceName)
 			orphanedResourceNamesStr = append(orphanedResourceNamesStr, resourceName.String())
-			// let resource manager re-add instead of manually doing it here.
+			// let resource manager re-add instead of manually doing it here. Drop every API
+			// route of a composite, not just the configured name, so no stale route to the crashed module
+			// lingers if the resource is not successfully re-added.
+			for _, api := range resource.APIsForModel(ar.conf.Model) {
+				mgr.rMap.Delete(resourceName.AsAPI(api))
+			}
 			mgr.rMap.Delete(resourceName)
 			delete(mod.resources, resourceName)
 		}
@@ -1068,7 +1124,7 @@ func (mgr *Manager) attemptRestart(ctx context.Context, mod *module) error {
 	mod.registerResourceModels(mgr)
 	// so activity observers can tell recovery from a module that stayed down
 	mod.logger.Activity("module", "start", "module", mod.cfg.Name, "reason", "restart")
-	mgr.setModuleStatusReady(mod.cfg.Name)
+	mgr.setModuleStatusReady(mod)
 	success = true
 	return nil
 }
@@ -1167,28 +1223,29 @@ func getModuleDataParentDirectory(options modmanageroptions.Options) string {
 
 // SetModuleStatusPending sets a module's status to Pending
 func (mgr *Manager) SetModuleStatusPending(name string) {
-	mgr.setModuleState(name, modulestatus.ModuleStatePending, nil)
+	mgr.setModuleState(name, modulestatus.ModuleStatePending, nil, "")
 }
 
 func (mgr *Manager) setModuleStatusStarting(name string) {
-	mgr.setModuleState(name, modulestatus.ModuleStateStarting, nil)
+	mgr.setModuleState(name, modulestatus.ModuleStateStarting, nil, "")
 }
 
-func (mgr *Manager) setModuleStatusReady(name string) {
-	mgr.setModuleState(name, modulestatus.ModuleStateReady, nil)
+func (mgr *Manager) setModuleStatusReady(mod *module) {
+	mgr.setModuleState(mod.cfg.Name, modulestatus.ModuleStateReady, nil, mod.cfg.PackageVersion)
 }
 
 func (mgr *Manager) setModuleStatusClosing(name string) {
-	mgr.setModuleState(name, modulestatus.ModuleStateClosing, nil)
+	mgr.setModuleState(name, modulestatus.ModuleStateClosing, nil, "")
 }
 
 // SetModuleStatusUnhealthy sets a module's status to Unhealthy
 func (mgr *Manager) SetModuleStatusUnhealthy(name string, err error) {
-	mgr.setModuleState(name, modulestatus.ModuleStateUnhealthy, err)
+	mgr.setModuleState(name, modulestatus.ModuleStateUnhealthy, err, "")
 }
 
-// setModuleState is an internal setter that should never be called directly
-func (mgr *Manager) setModuleState(moduleName string, state modulestatus.State, err error) {
+// setModuleState is an internal setter that should only be called by the status setters above.
+// err is only read for ModuleStateUnhealthy and version is only read for ModuleStateReady.
+func (mgr *Manager) setModuleState(moduleName string, state modulestatus.State, err error, version string) {
 	mgr.moduleStatusMu.Lock()
 	status, ok := mgr.moduleStatusMap[moduleName]
 	if !ok {
@@ -1204,7 +1261,10 @@ func (mgr *Manager) setModuleState(moduleName string, state modulestatus.State, 
 		// This way, the last error will persist through intermediate states in a failure cycle
 		status.ConsecutiveFailures = 0
 		status.Error = nil
+		status.Version = version
+		mgr.readyCounts[moduleName]++
 	}
+	status.ReadyCount = mgr.readyCounts[moduleName]
 
 	mgr.moduleStatusMap[moduleName] = status
 

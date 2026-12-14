@@ -261,31 +261,10 @@ func (b *box) EncompassedBy(g Geometry) (bool, error) {
 	}
 }
 
-// closestPoint returns the closest point on the specified box to the specified point
-// Reference: https://github.com/gszauer/GamePhysicsCookbook/blob/a0b8ee0c39fed6d4b90bb6d2195004dfcf5a1115/Code/Geometry3D.cpp#L165
-func (b *box) closestPoint(pt r3.Vector) r3.Vector {
-	result := b.centerPt
-	dx, dy, dz := pt.X-result.X, pt.Y-result.Y, pt.Z-result.Z
-	m := b.rotationMatrix().mat
-	for i := 0; i < 3; i++ {
-		ax, ay, az := m[3*i], m[3*i+1], m[3*i+2]
-		distance := dx*ax + dy*ay + dz*az
-		if hs := b.halfSize[i]; distance > hs {
-			distance = hs
-		} else if distance < -hs {
-			distance = -hs
-		}
-		result.X += ax * distance
-		result.Y += ay * distance
-		result.Z += az * distance
-	}
-	return result
-}
-
-// pointDistanceSq returns the squared distance from pt to the closest point on b.
-// Computed entirely in the box-local frame; avoids the world-frame reconstruction
-// + r3.Vector ops that closestPoint + Sub + Norm does. Hot path for mesh-vs-box.
-func (b *box) pointDistanceSq(pt r3.Vector) float64 {
+// pointDistance returns the distance from pt to the closest point on b, and exactly 0 for any pt inside b.
+// It works in the box-local frame: rebuilding the closest point in world coordinates leaves round-off
+// for rotated boxes, so an inside point would come out a hair outside.
+func (b *box) pointDistance(pt r3.Vector) float64 {
 	dx, dy, dz := pt.X-b.centerPt.X, pt.Y-b.centerPt.Y, pt.Z-b.centerPt.Z
 	m := b.rotationMatrix().mat
 	// Project diff onto each box-local axis. Rows of rm are the local axes in world frame.
@@ -309,7 +288,7 @@ func (b *box) pointDistanceSq(pt r3.Vector) float64 {
 	} else if lz < -hz {
 		oz = lz + hz
 	}
-	return ox*ox + oy*oy + oz*oz
+	return math.Sqrt(ox*ox + oy*oy + oz*oz)
 }
 
 // penetrationDepth returns the minimum distance needed to move a pt inside the box to the edge of the box.

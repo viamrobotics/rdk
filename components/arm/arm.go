@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"time"
 
-	commonpb "go.viam.com/api/common/v1"
 	pb "go.viam.com/api/component/arm/v1"
 
 	"go.viam.com/rdk/data"
@@ -28,6 +27,7 @@ func init() {
 		RPCServiceDesc:              &pb.ArmService_ServiceDesc,
 		RPCClient:                   NewClientFromConn,
 	})
+	resource.RegisterKinematicAPI(API)
 
 	data.RegisterCollector(data.MethodMetadata{
 		API:        API,
@@ -57,6 +57,9 @@ var API = resource.APINamespaceRDK.WithComponentType(SubtypeName)
 func Named(name string) resource.Name {
 	return resource.NewName(API, name)
 }
+
+// AsSub tags r as the arm sub-resource of a composite, for resource.Compose.
+func AsSub(r Arm) resource.Sub { return resource.AsSub(API, r) }
 
 // An Arm represents a physical robotic arm that exists in three-dimensional space.
 // For more information, see the [arm component docs].
@@ -174,7 +177,7 @@ type Arm interface {
 	JointPositions(ctx context.Context, extra map[string]interface{}) ([]referenceframe.Input, error)
 
 	// Get3DModels returns the 3D models of the arm.
-	Get3DModels(ctx context.Context, extra map[string]interface{}) (map[string]*commonpb.Mesh, error)
+	resource.Modeled3D
 
 	// Properties returns which optional features the arm supports.
 	Properties(ctx context.Context, extra map[string]interface{}) (Properties, error)

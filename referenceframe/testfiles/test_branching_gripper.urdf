@@ -1,0 +1,44 @@
+<?xml version="1.0"?>
+<!-- A parallel gripper: two fingers, the right mimicking the left, and a fixed tool center point
+     all branch off one base. -->
+<robot name="test_branching_gripper">
+  <link name="base">
+    <collision>
+      <origin xyz="0 0 0.025" rpy="0 0 0"/>
+      <geometry><box size="0.08 0.08 0.05"/></geometry>
+    </collision>
+  </link>
+  <link name="left_finger">
+    <collision>
+      <origin xyz="0 0 0.02" rpy="0 0 0"/>
+      <geometry><box size="0.01 0.01 0.04"/></geometry>
+    </collision>
+  </link>
+  <link name="right_finger">
+    <collision>
+      <origin xyz="0 0 0.02" rpy="0 0 0"/>
+      <geometry><box size="0.01 0.01 0.04"/></geometry>
+    </collision>
+  </link>
+  <link name="tcp"/>
+  <joint name="left_finger_joint" type="prismatic">
+    <parent link="base"/>
+    <child link="left_finger"/>
+    <origin xyz="0 0.01 0.05" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="0" upper="0.02" effort="10" velocity="0.1"/>
+  </joint>
+  <joint name="right_finger_joint" type="prismatic">
+    <parent link="base"/>
+    <child link="right_finger"/>
+    <origin xyz="0 -0.01 0.05" rpy="0 0 0"/>
+    <axis xyz="0 -1 0"/>
+    <limit lower="0" upper="0.02" effort="10" velocity="0.1"/>
+    <mimic joint="left_finger_joint" multiplier="1" offset="0"/>
+  </joint>
+  <joint name="tcp_joint" type="fixed">
+    <parent link="base"/>
+    <child link="tcp"/>
+    <origin xyz="0 0 0.09" rpy="0 0 0"/>
+  </joint>
+</robot>

@@ -1,0 +1,3 @@
+cli/skills/** text eol=lf
+# CI cache keys hash go.sum, so it must check out byte-identical on every OS.
+go.sum text eol=lf

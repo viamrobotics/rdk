@@ -103,6 +103,11 @@ func newCollision(g spatialmath.Geometry) (*collision, error) {
 		urdf.Geometry.Mesh = &mesh{Filename: cfg.MeshFilePath}
 	case spatialmath.CapsuleType:
 		return nil, errors.New("use newCollisions for capsule geometries")
+	case spatialmath.CylinderType:
+		if cfg.Capped != nil && !*cfg.Capped {
+			return nil, errors.New("open (uncapped) cylinders cannot be represented in URDF")
+		}
+		urdf.Geometry.Cylinder = &cylinder{Radius: utils.MMToMeters(cfg.R), Length: utils.MMToMeters(cfg.L)}
 	default:
 		return nil, fmt.Errorf("%w %s", errGeometryTypeUnsupported, fmt.Sprintf("%T", cfg.Type))
 	}
@@ -145,7 +150,6 @@ func tryParseCapsuleFromCollisions(collisions []collision) (spatialmath.Geometry
 		return nil, nil
 	}
 
-	// Find the cylinder and spheres
 	var cyl *collision
 	var spheres []*collision
 	for i := range collisions {
@@ -153,13 +157,13 @@ func tryParseCapsuleFromCollisions(collisions []collision) (spatialmath.Geometry
 		switch {
 		case c.Geometry.Cylinder != nil:
 			if cyl != nil {
-				return nil, nil // more than one cylinder
+				return nil, nil
 			}
 			cyl = c
 		case c.Geometry.Sphere != nil:
 			spheres = append(spheres, c)
 		default:
-			return nil, nil // contains non-cylinder/sphere geometry
+			return nil, nil
 		}
 	}
 
@@ -167,19 +171,16 @@ func tryParseCapsuleFromCollisions(collisions []collision) (spatialmath.Geometry
 		return nil, nil
 	}
 
-	// Get dimensions (convert from meters to mm)
 	cylRadius := utils.MetersToMM(cyl.Geometry.Cylinder.Radius)
 	cylLength := utils.MetersToMM(cyl.Geometry.Cylinder.Length)
 	sphere1Radius := utils.MetersToMM(spheres[0].Geometry.Sphere.Radius)
 	sphere2Radius := utils.MetersToMM(spheres[1].Geometry.Sphere.Radius)
 
-	// Check that all radii match
 	const tolerance = 1e-6
 	if math.Abs(cylRadius-sphere1Radius) > tolerance || math.Abs(cylRadius-sphere2Radius) > tolerance {
 		return nil, nil
 	}
 
-	// Get origins
 	cylOrigin := spatialmath.NewZeroPose()
 	if cyl.Origin != nil {
 		cylOrigin = cyl.Origin.Parse()
@@ -193,33 +194,24 @@ func tryParseCapsuleFromCollisions(collisions []collision) (spatialmath.Geometry
 		sphere2Origin = spheres[1].Origin.Parse()
 	}
 
-	// Check sphere positions: they should be at ±(cylLength/2) along the cylinder's Z-axis
-	// relative to the cylinder's origin
+	s1Offset := spatialmath.PoseBetween(cylOrigin, sphere1Origin).Point()
+	s2Offset := spatialmath.PoseBetween(cylOrigin, sphere2Origin).Point()
+
+	// URDF origins are written with %f (micrometers, microradians), so a rotated capsule's sphere offsets
+	// carry round-off that is far larger than the radius tolerance.
+	const offsetTolerance = 1e-2 // mm
+
+	if math.Abs(s1Offset.X) > offsetTolerance || math.Abs(s1Offset.Y) > offsetTolerance ||
+		math.Abs(s2Offset.X) > offsetTolerance || math.Abs(s2Offset.Y) > offsetTolerance {
+		return nil, nil
+	}
+
 	expectedOffset := cylLength / 2
-	cylPt := cylOrigin.Point()
-	s1Pt := sphere1Origin.Point()
-	s2Pt := sphere2Origin.Point()
-
-	// Calculate offsets from cylinder center
-	s1Offset := s1Pt.Sub(cylPt)
-	s2Offset := s2Pt.Sub(cylPt)
-
-	// For a valid capsule, the spheres should be on opposite ends along the Z-axis
-	// One should be at +expectedOffset and one at -expectedOffset (in Z)
-	// and both should have ~0 offset in X and Y
-	if math.Abs(s1Offset.X) > tolerance || math.Abs(s1Offset.Y) > tolerance ||
-		math.Abs(s2Offset.X) > tolerance || math.Abs(s2Offset.Y) > tolerance {
+	if !((math.Abs(s1Offset.Z-expectedOffset) < offsetTolerance && math.Abs(s2Offset.Z+expectedOffset) < offsetTolerance) ||
+		(math.Abs(s1Offset.Z+expectedOffset) < offsetTolerance && math.Abs(s2Offset.Z-expectedOffset) < offsetTolerance)) {
 		return nil, nil
 	}
 
-	// Check Z offsets match expected positions (one positive, one negative)
-	if !((math.Abs(s1Offset.Z-expectedOffset) < tolerance && math.Abs(s2Offset.Z+expectedOffset) < tolerance) ||
-		(math.Abs(s1Offset.Z+expectedOffset) < tolerance && math.Abs(s2Offset.Z-expectedOffset) < tolerance)) {
-		return nil, nil
-	}
-
-	// Pattern matches! Create the capsule
-	// Capsule length = cylinder length + 2*radius (total tip-to-tip)
 	capsuleLength := cylLength + 2*cylRadius
 	return spatialmath.NewCapsule(cylOrigin, cylRadius, capsuleLength, "")
 }
@@ -293,9 +285,12 @@ func (c *collision) toGeometry(meshMap map[string]*commonpb.Mesh, decimationRati
 	case c.Geometry.Sphere != nil:
 		return spatialmath.NewSphere(origin, utils.MetersToMM(c.Geometry.Sphere.Radius), "")
 	case c.Geometry.Cylinder != nil:
-		// Standalone cylinders are not natively supported in spatialmath.
-		// Use the cylinder+two-spheres pattern to represent a capsule instead.
-		return nil, errors.New("standalone cylinder geometry not supported; use cylinder + two spheres pattern for capsule")
+		return spatialmath.NewCylinder(
+			origin,
+			utils.MetersToMM(c.Geometry.Cylinder.Radius),
+			utils.MetersToMM(c.Geometry.Cylinder.Length),
+			"",
+		)
 	case c.Geometry.Mesh != nil:
 		meshPath := normalizeURDFMeshPath(c.Geometry.Mesh.Filename)
 

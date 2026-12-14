@@ -96,6 +96,7 @@ func TestCollectorRegistry(t *testing.T) {
 		{API: resource.API{Type: rdkComponent, SubtypeName: "generic"}, MethodName: "DoCommand"},
 		{API: resource.API{Type: rdkComponent, SubtypeName: "generic"}, MethodName: "GetWorldPose"},
 		{API: resource.API{Type: rdkComponent, SubtypeName: "gripper"}, MethodName: "DoCommand"},
+		{API: resource.API{Type: rdkComponent, SubtypeName: "gripper"}, MethodName: "GetPercentOpen"},
 		{API: resource.API{Type: rdkComponent, SubtypeName: "gripper"}, MethodName: "GetWorldPose"},
 		{API: resource.API{Type: rdkComponent, SubtypeName: "gripper"}, MethodName: "IsHoldingSomething"},
 		{API: resource.API{Type: rdkComponent, SubtypeName: "input_controller"}, MethodName: "DoCommand"},
@@ -365,6 +366,12 @@ func TestFileDeletion(t *testing.T) {
 	defer b.Close(context.Background())
 	// advance the clock so that the collectors can start
 	mockClock.Add(data.GetDurationFromHz(100))
+
+	// Wait for every collector to capture before closing capture. A collector opens its in
+	// progress file in the same call that writes its first reading into it, so one in progress
+	// file per collector means they have all captured. Closing any earlier discards the readings
+	// still in flight, leaving fewer than 4 capture files no matter how long we wait for them.
+	test.That(t, waitForInProgressCaptureFilesToEqualNFiles(timeoutCtx, tempDir, 4, logger), test.ShouldBeNil)
 
 	// flush and close collectors to ensure we have exactly 4 files
 	// close capture to stop it from writing more files
@@ -774,7 +781,8 @@ func TestLookupCollectorConfigsByResource(t *testing.T) {
 			acm.CaptureDirectory = captureDir
 			updatedArmCaptureMethods = append(updatedArmCaptureMethods, acm)
 		}
-		test.That(t, collectorConfigsByResource, test.ShouldResemble, capture.CollectorConfigsByResource{arm1: updatedArmCaptureMethods})
+		test.That(t, configsByResource(collectorConfigsByResource), test.ShouldResemble,
+			map[resource.Resource][]datamanager.DataCaptureConfig{arm1: updatedArmCaptureMethods})
 	})
 
 	t.Run("adds the capture directory to the collector configs returned of all resources in deps", func(t *testing.T) {
@@ -825,11 +833,22 @@ func TestLookupCollectorConfigsByResource(t *testing.T) {
 			acm.CaptureDirectory = captureDir
 			updatedCamereaCaptureMethods = append(updatedCamereaCaptureMethods, acm)
 		}
-		test.That(t, collectorConfigsByResource, test.ShouldResemble, capture.CollectorConfigsByResource{
+		test.That(t, configsByResource(collectorConfigsByResource), test.ShouldResemble, map[resource.Resource][]datamanager.DataCaptureConfig{
 			arm1:    updatedArmCaptureMethods,
 			camera1: updatedCamereaCaptureMethods,
 		})
 	})
+}
+
+// configsByResource flattens a CollectorConfigsByResource to its configs for comparison.
+func configsByResource(ccbr capture.CollectorConfigsByResource) map[resource.Resource][]datamanager.DataCaptureConfig {
+	out := map[resource.Resource][]datamanager.DataCaptureConfig{}
+	for res, rcs := range ccbr {
+		for _, rc := range rcs {
+			out[res] = append(out[res], rc.Config)
+		}
+	}
+	return out
 }
 
 func builtinWithEmptyConfig(t *testing.T, logger logging.Logger) (datamanager.Service, func()) {
@@ -887,13 +906,9 @@ func resourceConfigAndDeps(t *testing.T, cfg *config.Config, r *inject.Robot) (r
 			}
 			_, ok := c.ConvertedAttributes.(*Config)
 			test.That(t, ok, test.ShouldBeTrue)
-			for name, assocConf := range c.AssociatedAttributes {
+			for _, assocConf := range c.AssociatedAttributes {
 				_, ok := assocConf.(*datamanager.AssociatedConfig)
 				test.That(t, ok, test.ShouldBeTrue)
-				res, err := r.ResourceByName(name)
-				// if the config requires a resource which we have not set a mock for, fail the test
-				test.That(t, errors.Wrap(err, name.String()), test.ShouldBeNil)
-				deps[name] = res
 			}
 			config = &c
 		}
@@ -901,6 +916,15 @@ func resourceConfigAndDeps(t *testing.T, cfg *config.Config, r *inject.Robot) (r
 	test.That(t, config, test.ShouldNotBeNil)
 	builtinConfig, ok := config.ConvertedAttributes.(*Config)
 	test.That(t, ok, test.ShouldBeTrue)
+
+	// The data manager depends on captured resources weakly, so hand it everything the robot advertises
+	// rather than deriving deps from the associated-config keys.
+	for _, name := range r.ResourceNames() {
+		res, err := r.ResourceByName(name)
+		test.That(t, err, test.ShouldBeNil)
+		deps[name] = res
+	}
+
 	ds, _, err := builtinConfig.Validate("")
 	test.That(t, err, test.ShouldBeNil)
 	for _, d := range ds {
@@ -939,12 +963,34 @@ func getAllFiles(dir string) ([]os.FileInfo, []string) {
 	return fileInfos, filePaths
 }
 
-// waitForCaptureFilesToEqualNFiles returns once `captureDir` has exactly `n` files of at least
-// `emptyFileBytesSize` bytes.
+// waitForCaptureFilesToEqualNFiles returns once `captureDir` has exactly `n` completed capture
+// files of at least `emptyFileBytesSize` bytes.
 func waitForCaptureFilesToEqualNFiles(ctx context.Context, captureDir string, n int, logger logging.Logger) error {
+	return waitForMatchingFilesToEqualNFiles(ctx, captureDir, n, logger, func(f fs.FileInfo) bool {
+		// Every datamanager file has at least 90 bytes of metadata. Wait for that to be
+		// observed before considering the file as "existing".
+		return f.Size() > int64(emptyFileBytesSize) && filepath.Ext(f.Name()) == data.CompletedCaptureFileExt
+	})
+}
+
+// waitForInProgressCaptureFilesToEqualNFiles returns once `captureDir` has exactly `n` in
+// progress capture files.
+func waitForInProgressCaptureFilesToEqualNFiles(ctx context.Context, captureDir string, n int, logger logging.Logger) error {
+	return waitForMatchingFilesToEqualNFiles(ctx, captureDir, n, logger, func(f fs.FileInfo) bool {
+		return filepath.Ext(f.Name()) == data.InProgressCaptureFileExt
+	})
+}
+
+func waitForMatchingFilesToEqualNFiles(
+	ctx context.Context,
+	captureDir string,
+	n int,
+	logger logging.Logger,
+	matches func(fs.FileInfo) bool,
+) error {
 	var diagnostics sync.Once
 	start := time.Now()
-	captureFiles := 0
+	matchingFiles := 0
 	files := []fs.FileInfo{}
 	i := 0
 	for {
@@ -953,20 +999,18 @@ func waitForCaptureFilesToEqualNFiles(ctx context.Context, captureDir string, n 
 			for _, f := range files {
 				fNames = append(fNames, f.Name())
 			}
-			logger.Errorf("target: %d, iterations: %d, captureFiles: %d, files: %v", n, i, captureFiles, fNames)
+			logger.Errorf("target: %d, iterations: %d, matchingFiles: %d, files: %v", n, i, matchingFiles, fNames)
 			return err
 		}
 		files = getAllFileInfos(captureDir)
-		captureFiles = 0
+		matchingFiles = 0
 		for idx := range files {
-			if files[idx].Size() > int64(emptyFileBytesSize) && filepath.Ext(files[idx].Name()) == data.CompletedCaptureFileExt {
-				// Every datamanager file has at least 90 bytes of metadata. Wait for that to be
-				// observed before considering the file as "existing".
-				captureFiles++
+			if matches(files[idx]) {
+				matchingFiles++
 			}
 		}
 
-		if captureFiles == n {
+		if matchingFiles == n {
 			return nil
 		}
 
@@ -974,7 +1018,7 @@ func waitForCaptureFilesToEqualNFiles(ctx context.Context, captureDir string, n 
 		i++
 		if time.Since(start) > 10*time.Second {
 			diagnostics.Do(func() {
-				logger.Infow("waitForCaptureFilesToEqualNFiles diagnostics after 10 seconds of waiting", "numFiles", len(files), "expectedFiles", n)
+				logger.Infow("waitForMatchingFilesToEqualNFiles diagnostics after 10 seconds of waiting", "numFiles", len(files), "expectedFiles", n)
 				for idx, file := range files {
 					logger.Infow("File information", "idx", idx, "dir", captureDir, "name", file.Name(), "size", file.Size())
 				}
