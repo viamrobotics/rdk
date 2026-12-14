@@ -1148,6 +1148,13 @@ func TestGrandRemoteRebooting(t *testing.T) {
 				Name:     "remote-2",
 				Address:  addr2,
 				Insecure: true,
+				// While the camera stream is in RTP passthrough remote-1 sends remote-2 no
+				// requests, and a dead WebRTC track only times out its reads, so this poll is
+				// the only thing that notices remote-2 rebooted. Its phase relative to the
+				// reboot is arbitrary, so at the 10s default it can eat half of the 20s this
+				// test allows for packets to resume, leaving the rest for the reconnect and
+				// the stream restart.
+				ConnectionCheckInterval: time.Second,
 			},
 		},
 	}
