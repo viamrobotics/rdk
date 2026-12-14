@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 
 	"github.com/golang/geo/r3"
 	commonpb "go.viam.com/api/common/v1"
 )
+
+var triBoxSAT = os.Getenv("RDK_TRI_BOX_SAT") != "0"
 
 // Triangle is three points and a normal vector.
 // Triangle implements the Geometry interface.
@@ -307,9 +310,63 @@ func (t *Triangle) collidesWithSphere(s *sphere, collisionBufferMM float64) (boo
 
 // collidesWithBox checks if triangle collides with a box.
 func (t *Triangle) collidesWithBox(b *box, collisionBufferMM float64) (bool, float64, error) {
+	// A separating axis with a gap over the buffer settles it without the mesh machinery; the gap along any
+	// axis is a lower bound on the distance.
+	if triBoxSAT {
+		if sep := triangleBoxSeparation(t, b); sep > collisionBufferMM {
+			return false, sep, nil
+		}
+	}
 	// Convert box to mesh and check collision
 	boxMesh := b.toMesh()
 	return boxMesh.CollidesWith(t, collisionBufferMM)
+}
+
+// triangleBoxSeparation returns the largest gap between t and b along the 13 separating-axis candidates
+// (box axes, triangle normal, edge cross products); it is negative when none separates them.
+func triangleBoxSeparation(t *Triangle, b *box) float64 {
+	return pointsBoxSeparation(t.p0, t.p1, t.p2, b)
+}
+
+// pointsBoxSeparation takes the triangle by value so hot callers don't have to heap-allocate one.
+func pointsBoxSeparation(p0, p1, p2 r3.Vector, b *box) float64 {
+	m := b.rotationMatrix().mat
+	h := b.halfSize
+	var v [3][3]float64
+	for i, p := range [3]r3.Vector{p0, p1, p2} {
+		dx, dy, dz := p.X-b.centerPt.X, p.Y-b.centerPt.Y, p.Z-b.centerPt.Z
+		v[i] = [3]float64{dx*m[0] + dy*m[1] + dz*m[2], dx*m[3] + dy*m[4] + dz*m[5], dx*m[6] + dy*m[7] + dz*m[8]}
+	}
+	best := math.Inf(-1)
+	axis := func(ax, ay, az float64) {
+		n := math.Sqrt(ax*ax + ay*ay + az*az)
+		if n < 1e-12 {
+			return
+		}
+		ax, ay, az = ax/n, ay/n, az/n
+		lo, hi := math.Inf(1), math.Inf(-1)
+		for i := range v {
+			d := v[i][0]*ax + v[i][1]*ay + v[i][2]*az
+			lo, hi = math.Min(lo, d), math.Max(hi, d)
+		}
+		r := h[0]*math.Abs(ax) + h[1]*math.Abs(ay) + h[2]*math.Abs(az)
+		best = math.Max(best, math.Max(lo-r, -hi-r))
+	}
+	axis(1, 0, 0)
+	axis(0, 1, 0)
+	axis(0, 0, 1)
+	var e [3][3]float64
+	for i := range e {
+		j := (i + 1) % 3
+		e[i] = [3]float64{v[j][0] - v[i][0], v[j][1] - v[i][1], v[j][2] - v[i][2]}
+	}
+	axis(e[0][1]*e[1][2]-e[0][2]*e[1][1], e[0][2]*e[1][0]-e[0][0]*e[1][2], e[0][0]*e[1][1]-e[0][1]*e[1][0])
+	for i := range e {
+		axis(0, -e[i][2], e[i][1])
+		axis(e[i][2], 0, -e[i][0])
+		axis(-e[i][1], e[i][0], 0)
+	}
+	return best
 }
 
 // collidesWithCapsule checks if triangle collides with a capsule.
@@ -354,7 +411,7 @@ func (t *Triangle) DistanceFrom(g Geometry) (float64, error) {
 		_, dist := t.collidesWithCapsule(other, 0)
 		return dist, nil
 	case *box:
-		_, dist, err := t.collidesWithBox(other, 0)
+		_, dist, err := other.toMesh().CollidesWith(t, 0)
 		if err != nil {
 			return math.Inf(1), err
 		}

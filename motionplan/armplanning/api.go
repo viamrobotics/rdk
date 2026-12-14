@@ -312,12 +312,38 @@ func PlanMotion(ctx context.Context, parentLogger logging.Logger, request *PlanR
 		return nil, meta, errors.New("must populate start state configuration")
 	}
 
-	sfPlanner, err := newPlanManager(ctx, logger, request, meta)
-	if err != nil {
-		return nil, meta, err
+	if trajOptEnabled() {
+		plan, err := planTrajOpt(ctx, logger, request)
+		if err == nil {
+			return plan, meta, nil
+		}
+		var goalErr *trajOptGoalErr
+		if errors.As(err, &goalErr) {
+			return nil, meta, goalErr.err
+		}
+		if !errors.Is(err, errTrajOptNotApplicable) {
+			logger.Infof("%v; planning with search instead", err)
+		}
 	}
 
-	trajAsInps, goalsProcessed, err := sfPlanner.planMultiWaypoint(ctx)
+	var trajAsInps []*referenceframe.LinearInputs
+	var goalsProcessed int
+	var err error
+	tracked := false
+	if trackEnabled() {
+		trajAsInps, goalsProcessed, err = planTrack(ctx, logger, request)
+		tracked = !errors.Is(err, errTrackNotApplicable)
+		if tracked {
+			logger.Infof("tracking: %d/%d goals, %d steps (err: %v)", goalsProcessed, len(request.Goals), len(trajAsInps)-1, err)
+		}
+	}
+	if !tracked {
+		sfPlanner, pmErr := newPlanManager(ctx, logger, request, meta)
+		if pmErr != nil {
+			return nil, meta, pmErr
+		}
+		trajAsInps, goalsProcessed, err = sfPlanner.planMultiWaypoint(ctx)
+	}
 	if err != nil {
 		if request.PlannerOptions.ReturnPartialPlan {
 			meta.Partial = true

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
 	"sync/atomic"
 
 	"github.com/pkg/errors"
@@ -793,10 +794,26 @@ func computeInitialCollisionsToIgnore(
 ) ([]Collision, error) {
 	// Geometries in collision at move start should thereafter be ignored
 	initialCollisions, _, err := checkCollisionsHinted(
-		group1, group2, nil, makeAllowedCollisionsLookup(collisionSpecifications), collisionBufferMM, true, nil, logger,
+		group1, group2, nil, makeAllowedCollisionsLookup(collisionSpecifications), startExemptionBuffer(collisionBufferMM), true, nil, logger,
 	)
 	if err != nil {
 		return nil, err
+	}
+	if os.Getenv("RDK_LOG_BUFFER_EXEMPT") == "1" && collisionBufferMM > 1e-6 {
+		touching, _, err := checkCollisionsHinted(
+			group1, group2, nil, makeAllowedCollisionsLookup(collisionSpecifications), defaultCollisionBufferMM, true, nil, logger,
+		)
+		if err == nil {
+			real := map[[2]string]bool{}
+			for _, c := range touching {
+				real[[2]string{c.name1, c.name2}], real[[2]string{c.name2, c.name1}] = true, true
+			}
+			for _, c := range initialCollisions {
+				if !real[[2]string{c.name1, c.name2}] {
+					fmt.Fprintf(os.Stderr, "buffer-only exemption (%.0f mm): %s | %s\n", collisionBufferMM, c.name1, c.name2)
+				}
+			}
+		}
 	}
 
 	// Add collision specifications
@@ -910,4 +927,12 @@ func jointStepSizeFromLimits(limits []referenceframe.Limit) float64 {
 		maxRange = max(maxRange, r)
 	}
 	return maxRange / 1000
+}
+
+// startExemptionBuffer: with RDK_START_OVERLAP_ONLY=1 only real overlap is exempted at the start of a plan.
+func startExemptionBuffer(collisionBufferMM float64) float64 {
+	if os.Getenv("RDK_START_OVERLAP_ONLY") == "1" {
+		return defaultCollisionBufferMM
+	}
+	return collisionBufferMM
 }

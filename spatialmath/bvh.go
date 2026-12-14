@@ -757,14 +757,23 @@ func bvhCollidesWithGeometryRec(
 		if allLeafTriangles(node.geoms) {
 			q := pc.q
 			trans := pc.trans
+			var otherBox *box
+			if triBoxSAT {
+				otherBox, _ = other.(*box)
+			}
 			for _, g := range node.geoms {
 				tri := g.(*Triangle)
-				worldT := Triangle{
-					p0:     TransformPoint(q, trans, tri.p0),
-					p1:     TransformPoint(q, trans, tri.p1),
-					p2:     TransformPoint(q, trans, tri.p2),
-					normal: transformDirection(q, tri.normal),
+				p0, p1, p2 := TransformPoint(q, trans, tri.p0), TransformPoint(q, trans, tri.p1), TransformPoint(q, trans, tri.p2)
+				if otherBox != nil {
+					// worldT below escapes to the heap; a separating axis settles most triangles without it.
+					if sep := pointsBoxSeparation(p0, p1, p2, otherBox); sep > buffer {
+						if sep < *best {
+							*best = sep
+						}
+						continue
+					}
 				}
+				worldT := Triangle{p0: p0, p1: p1, p2: p2, normal: transformDirection(q, tri.normal)}
 				collides, dist, err := worldT.CollidesWith(other, buffer)
 				if err != nil {
 					return false, err
