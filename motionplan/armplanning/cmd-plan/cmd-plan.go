@@ -151,7 +151,7 @@ func realMain() error {
 	quiet := flag.Bool("quiet", false, "quiet")
 	noViz := flag.Bool("no-viz", false, "skip rendering the plan; useful for benchmarking success rate and planning speed")
 	gripGap := flag.String("grip-gap", "",
-		"two comma-separated frame names, e.g. the grips of a shared tool: report the largest distance and angle between them along the plan")
+		"two comma-separated frame names, e.g. the grips of a shared tool: report how far the second strays from its start pose relative to the first along the plan")
 	chain := flag.Bool("chain", false,
 		"plan each request from the configuration the previous plan ended in, rather than from its own recorded start state")
 	fsOverrideFile := flag.String("fs-override", "",
@@ -1529,8 +1529,8 @@ func describeLimit(limit referenceframe.Limit) string {
 // between steps, so a gap can open between them.
 const gripGapSubsteps = 10
 
-// reportGripGap prints the largest distance and angle between two frames over the whole plan,
-// e.g. the two grips of a shared tool, which a correct linked move keeps at their start offset.
+// reportGripGap prints how far the second frame strays from its start pose relative to the first over
+// the whole plan, e.g. the two grips of a shared tool, which a correct linked move keeps fixed.
 func reportGripGap(req *armplanning.PlanRequest, plan motionplan.Plan, spec string, mylog *log.Logger) error {
 	frames := strings.Split(spec, ",")
 	if len(frames) != 2 {
@@ -1547,6 +1547,18 @@ func reportGripGap(req *armplanning.PlanRequest, plan motionplan.Plan, spec stri
 		}
 		return tf.(*referenceframe.PoseInFrame).Pose(), nil
 	}
+	base := req.StartState.LinearConfiguration()
+	startA, err := pose(base, frames[0])
+	if err != nil {
+		return err
+	}
+	startB, err := pose(base, frames[1])
+	if err != nil {
+		return err
+	}
+	offset := spatialmath.PoseBetween(startA, startB)
+	rot := spatialmath.QuatToR3AA(offset.Orientation().Quaternion()).Norm() * 180 / math.Pi
+	// gap is how far the second frame is from where its start offset puts it.
 	gap := func(li *referenceframe.LinearInputs) (mm, deg float64, err error) {
 		a, err := pose(li, frames[0])
 		if err != nil {
@@ -1556,16 +1568,10 @@ func reportGripGap(req *armplanning.PlanRequest, plan motionplan.Plan, spec stri
 		if err != nil {
 			return 0, 0, err
 		}
-		rot := spatialmath.QuatToR3AA(spatialmath.OrientationBetween(a.Orientation(), b.Orientation()).Quaternion()).Norm()
-		return a.Point().Distance(b.Point()), rot * 180 / math.Pi, nil
+		dev := spatialmath.PoseBetween(spatialmath.Compose(a, offset), b)
+		return dev.Point().Norm(), spatialmath.QuatToR3AA(dev.Orientation().Quaternion()).Norm() * 180 / math.Pi, nil
 	}
-
-	base := req.StartState.LinearConfiguration()
-	startMM, startDeg, err := gap(base)
-	if err != nil {
-		return err
-	}
-	maxMM, maxDeg, worstStep := startMM, startDeg, 0
+	maxMM, maxDeg, worstStep := 0.0, 0.0, 0
 	for i := 1; i < len(traj); i++ {
 		for s := 1; s <= gripGapSubsteps; s++ {
 			li := base.Copy()
@@ -1590,7 +1596,7 @@ func reportGripGap(req *armplanning.PlanRequest, plan motionplan.Plan, spec stri
 			maxDeg = math.Max(maxDeg, deg)
 		}
 	}
-	mylog.Printf("grip gap %s <-> %s: %.2f mm, %.2f deg at the start; worst along the plan %.2f mm (step %d of %d), %.2f deg",
-		frames[0], frames[1], startMM, startDeg, maxMM, worstStep, len(traj)-1, maxDeg)
+	mylog.Printf("grip gap %s <-> %s: offset %.2f mm, %.2f deg at the start; worst deviation from it %.2f mm (step %d of %d), %.2f deg",
+		frames[0], frames[1], offset.Point().Norm(), rot, maxMM, worstStep, len(traj)-1, maxDeg)
 	return nil
 }
