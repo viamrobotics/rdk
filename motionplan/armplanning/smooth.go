@@ -233,7 +233,7 @@ func smoothPath(
 	// `compact` is modified in place.
 	smoothMultiArms(ctx, psc, compact)
 
-	if false && psc.pc.request.myTestOptions.doNotCloseObstacles {
+	if psc.pc.request.myTestOptions.doNotCloseObstacles {
 		return compact, compact, nil
 	}
 	final, err = addCloseObstacleWaypoints(ctx, psc, compact)
@@ -300,7 +300,7 @@ func findCloseObstacleWaypoints(
 		return nil, false, nil
 	}
 
-	closeThreshold := max(.1, 10*psc.pc.request.PlannerOptions.CollisionBufferMM)
+	closeThreshold := max(.1, 10*psc.pc.planOpts.CollisionBufferMM)
 
 	var closeWaypoints []*referenceframe.LinearInputs
 

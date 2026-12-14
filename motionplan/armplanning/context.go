@@ -20,7 +20,8 @@ import (
 
 // PlanContext wraps a bunch of variables related to performing a single `PlanMotion` API call.
 type PlanContext struct {
-	fs *referenceframe.FrameSystem
+	fs  *referenceframe.FrameSystem
+	lis *referenceframe.LinearInputsSchema
 
 	movableFrames []string
 
@@ -41,11 +42,6 @@ type PlanContext struct {
 	// One cache per plan; lives for the plan's lifetime so witnesses + edge
 	// memoization accumulate.
 	collisionCache *motionplan.CollisionCache
-
-	// BatchRequest stuff
-	lis  *referenceframe.LinearInputsSchema
-	req  *BatchRequest
-	pscs []*PlanSegmentContext
 }
 
 // NewPlanContext creates a new PlanContext.

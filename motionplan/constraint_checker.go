@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"slices"
 	"sync/atomic"
 
 	"github.com/pkg/errors"
@@ -371,12 +370,6 @@ func (c *ConstraintChecker) CheckStateConstraintsAcrossSegmentFS(
 	resolution float64,
 	checkFinal bool,
 ) (*SegmentFS, error) {
-	debug := slices.Equal(ci.StartConfiguration.GetLinearizedInputs(), []float64{2.146, 0.866, -1.92, 1.347, 1.943, -2.13}) &&
-		slices.Equal(ci.EndConfiguration.GetLinearizedInputs(), []float64{0.098, 0.7, -1.165, -2.358, 1.23, 2.82})
-	if debug {
-		fmt.Println("debugging collision violation:", ci.StartConfiguration.ToFrameSystemInputs(), "->", ci.EndConfiguration.ToFrameSystemInputs())
-	}
-
 	interpolatedConfigurations, err := InterpolateSegmentFS(ci, resolution)
 	if err != nil {
 		return nil, err

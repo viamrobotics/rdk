@@ -26,11 +26,6 @@ var bestPathTiming time.Duration
 
 type UnitOfWork func(context.Context)
 
-type BatchRequest struct {
-	StartState referenceframe.FrameSystemInputs
-	Requests   []*PlanRequest
-}
-
 // generateRandomPositions generates a random set of positions within the limits of this solver.
 func generateRandomPositionsPackedLimits(randSeed *rand.Rand, bounds []referenceframe.Limit) []float64 {
 	pos := make([]float64, len(bounds))

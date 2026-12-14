@@ -269,9 +269,7 @@ func NewSolutionSolvingState(ctx context.Context, psc *PlanSegmentContext, logge
 }
 
 func (sss *SolutionSolvingState) computeGoodCost(goal referenceframe.FrameSystemPoses) ([]float64, float64, error) {
-	fs := sss.psc.pc.fs
-
-	rawRatios, err := computeJointSensitivities(sss.psc.motionChains, sss.psc.start, fs,
+	rawRatios, err := computeJointSensitivities(sss.psc.motionChains, sss.psc.start, sss.psc.pc.fs,
 		sss.psc.pc.planOpts.GetGoalMetric(goal), sss.logger)
 	if err != nil {
 		return nil, 1, err
@@ -305,7 +303,7 @@ func (sss *SolutionSolvingState) computeGoodCost(goal referenceframe.FrameSystem
 	stepArc := &motionplan.SegmentFS{
 		StartConfiguration: sss.psc.start,
 		EndConfiguration:   step,
-		FS:                 fs,
+		FS:                 sss.psc.pc.fs,
 	}
 
 	sss.goodCost = sss.psc.pc.ConfigurationDistanceFunc(stepArc)
@@ -672,15 +670,14 @@ func getSolutions(ctx context.Context, psc *PlanSegmentContext, logger logging.L
 	// (particularly with CPU arch emulation) such that this timeout can be problematic. If a user
 	// (read: test) specifies a _larger_ than five minute timeout, strictly obey it.
 	var ikTime time.Duration
-	if psc.pc.planOpts.Timeout > defaultTimeout {
-		ikTime = time.Duration(psc.pc.planOpts.Timeout * float64(time.Second))
+	if psc.pc.request.PlannerOptions.Timeout > defaultTimeout {
+		ikTime = time.Duration(psc.pc.request.PlannerOptions.Timeout * float64(time.Second))
 	} else {
 		ikTime = time.Second
 		if !solvingState.doingSmartSeeds {
 			ikTime = 100 * time.Millisecond
 		}
 	}
-	ikTime = time.Second
 
 	solver, err := ik.CreateCombinedIKSolver(logger.Sublogger("ik"), defaultNumThreads, psc.pc.planOpts.GoalThreshold, ikTime)
 	if err != nil {
