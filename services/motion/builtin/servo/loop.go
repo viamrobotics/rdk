@@ -648,18 +648,23 @@ func speedCapFraction(dq, step []float64, by Limited) float64 {
 	return math.Min(1, math.Sqrt(got/want))
 }
 
-// asked is how far, in mm + deg, this tick's control law asks the tool to move: the feed-forward plus gain
-// x the measured error, capped at the TCP speed limits and scaled by frac (the stop ramp times the share
-// the joint speed caps let through). A pointing task's roll is left out, as advance leaves it out of the
-// target.
+// asked is how far, in mm + deg, this tick's control law asks the tool to move: per axis group, the norm of
+// the feed-forward plus gain x the measured error (so a feed-forward the gain term cancels asks for nothing),
+// capped at the TCP speed limits and scaled by frac (the stop ramp times the share the joint speed caps let
+// through). A pointing task's roll is left out, as advance leaves it out of the target.
 func (l *Loop) asked(ms measured, ff [6]float64, frac float64) float64 {
 	lin := r3.Vector{X: ff[0], Y: ff[1], Z: ff[2]}.Add(ms.stall.tp.Sub(ms.stall.mp).Mul(l.cfg.Gain)).Norm()
 	va := r3.Vector{X: ff[3], Y: ff[4], Z: ff[5]}
+	ea := rotVec(ms.stall.tq, ms.stall.mq)
 	if l.cfg.Task == TaskPointing {
 		at := toolAxis(ms.stall.tq)
 		va = va.Sub(at.Mul(va.Dot(at)))
+		ea, _, _ = pointingError(toolAxis(ms.stall.mq), at)
+		if n := ea.Norm(); n > 0 {
+			ea = ea.Mul(ms.convDeg * math.Pi / 180 / n)
+		}
 	}
-	ang := va.Norm() + l.cfg.Gain*ms.convDeg*math.Pi/180
+	ang := va.Add(ea.Mul(l.cfg.Gain)).Norm()
 	return frac * l.dt * (math.Min(lin, l.limits.MaxLinear)*mmPerM + math.Min(ang, l.limits.MaxAngular)*180/math.Pi)
 }
 

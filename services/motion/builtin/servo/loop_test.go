@@ -862,3 +862,26 @@ func TestLoopRunLateExitSendsNoTail(t *testing.T) {
 	}
 	test.That(t, r.out.closed, test.ShouldEqual, 1)
 }
+
+// Fixed-orientation poses whose angular feed-forward disagrees with them: the loop settles where the
+// feed-forward and the gain term cancel, so the arm holds still in rotation and is not stalled.
+func TestLoopNotStalledOnCancelledAngularFeedForward(t *testing.T) {
+	r := newRig(t, rigOpts{read: delayedRead(1), cfg: func(c *LoopConfig) { c.Gain = 2 }})
+	ff := [6]float64{0.025, 0, 0, 0, 0, 30 * math.Pi / 180}
+	for i := 0; i < 400; i++ {
+		ts := float64(i) * testDT.Seconds()
+		r.l.SetTarget(offset(t, r.model, r3.Vector{X: 25 * ts}), ff)
+		r.ticks(t, 1)
+		test.That(t, r.l.Status().State, test.ShouldNotEqual, StateStalled)
+	}
+}
+
+// An arm that doesn't turn while the target rotates away is stalled.
+func TestLoopStalledWhenBlockedOnRotatingTarget(t *testing.T) {
+	r := newRig(t, rigOpts{read: blockedRead})
+	for i := 0; i < 100; i++ {
+		r.l.SetVelocity([6]float64{0, 0, 0, 0, 0, 0.5})
+		r.ticks(t, 1)
+	}
+	test.That(t, r.l.Status().State, test.ShouldEqual, StateStalled)
+}
