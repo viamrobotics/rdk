@@ -1,11 +1,15 @@
 package cli
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/urfave/cli/v3"
@@ -278,21 +282,70 @@ func parseMQL(mql, mqlFile string) ([][]byte, error) {
 	}
 
 	// Parse the MQL stages JSON (using JSON5 for unquoted keys + comments).
-	var mqlArray []bson.M
-	if err := json5.Unmarshal([]byte(mql), &mqlArray); err != nil {
+	var stages []orderedJSON5
+	if err := json5.Unmarshal([]byte(mql), &stages); err != nil {
 		return nil, fmt.Errorf("unable to parse MQL argument: %w", err)
 	}
 
-	var mqlBinary [][]byte
-	for _, stage := range mqlArray {
-		bytes, err := bson.Marshal(stage)
+	mqlBinary := make([][]byte, 0, len(stages))
+	for _, stage := range stages {
+		doc, isDoc := stage.value.(bson.D)
+		if !isDoc {
+			return nil, errors.New("unable to parse MQL argument: each stage must be an object")
+		}
+		stageBytes, err := bson.Marshal(doc)
 		if err != nil {
 			return nil, fmt.Errorf("error converting MQL stage to BSON: %w", err)
 		}
-		mqlBinary = append(mqlBinary, bytes)
+		mqlBinary = append(mqlBinary, stageBytes)
 	}
 
 	return mqlBinary, nil
+}
+
+// json5DecodeSeq numbers JSON5 values in the order the decoder visits them, which is source order.
+// The decoder only hands back an object's members as a Go map, so this is how their order is recovered.
+var json5DecodeSeq atomic.Uint64
+
+// orderedJSON5 decodes a JSON5 value with objects as bson.D in source key order. Key order carries
+// meaning in MQL: it is the priority of a multi-key $sort.
+type orderedJSON5 struct {
+	seq   uint64
+	value any
+}
+
+func (o *orderedJSON5) UnmarshalJSON(raw []byte) error {
+	o.seq = json5DecodeSeq.Add(1)
+	switch value := bytes.TrimSpace(raw); {
+	case len(value) > 0 && value[0] == '{':
+		var members map[string]orderedJSON5
+		if err := json5.Unmarshal(value, &members); err != nil {
+			return err
+		}
+		keys := make([]string, 0, len(members))
+		for key := range members {
+			keys = append(keys, key)
+		}
+		slices.SortFunc(keys, func(a, b string) int { return cmp.Compare(members[a].seq, members[b].seq) })
+		doc := make(bson.D, len(keys))
+		for i, key := range keys {
+			doc[i] = bson.E{Key: key, Value: members[key].value}
+		}
+		o.value = doc
+	case len(value) > 0 && value[0] == '[':
+		var items []orderedJSON5
+		if err := json5.Unmarshal(value, &items); err != nil {
+			return err
+		}
+		arr := make(bson.A, len(items))
+		for i, item := range items {
+			arr[i] = item.value
+		}
+		o.value = arr
+	default:
+		return json5.Unmarshal(value, &o.value)
+	}
+	return nil
 }
 
 // resolvePipelineIDByName looks up a data pipeline by name within the given org and returns its ID.
@@ -313,11 +366,12 @@ func (c *viamClient) resolvePipelineIDByName(ctx context.Context, orgID, name st
 }
 
 func mqlJSON(mql [][]byte) (string, error) {
-	var stages []bson.M
+	stages := make([]json.RawMessage, 0, len(mql))
 	for _, bsonBytes := range mql {
-		var stage bson.M
-		if err := bson.Unmarshal(bsonBytes, &stage); err != nil {
-			return "", fmt.Errorf("error unmarshaling BSON stage: %w", err)
+		// Extended JSON of the raw stage keeps its key order; encoding/json would sort a map's keys.
+		stage, err := bson.MarshalExtJSON(bson.Raw(bsonBytes), false, false)
+		if err != nil {
+			return "", fmt.Errorf("error converting BSON stage to JSON: %w", err)
 		}
 		stages = append(stages, stage)
 	}
