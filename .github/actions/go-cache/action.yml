@@ -2,6 +2,19 @@ name: Go module and build caches
 description: >-
   Restore and save the Go module cache and the Go build cache as separate entries.
   Run after checkout and after actions/setup-go with its built-in cache disabled.
+inputs:
+  save-modules:
+    description: >-
+      Set to 'false' to restore the module cache without saving it.
+    required: false
+    default: 'true'
+  save-build:
+    description: >-
+      Set to 'false' to restore the build cache without saving it. For jobs that
+      compile little or nothing: an entry they save would be nearly empty, and
+      later jobs would restore it as an exact hit and so never save a full one.
+    required: false
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -47,7 +60,7 @@ runs:
     # (cache-mode: read) to prevent cache poisoning; a save would compress the
     # whole cache and then be denied.
     - name: Go module cache
-      if: steps.info.outputs.restore_only != 'true'
+      if: steps.info.outputs.restore_only != 'true' && inputs.save-modules != 'false'
       uses: actions/cache@v6
       with:
         path: ${{ steps.info.outputs.gomodcache }}
@@ -55,7 +68,7 @@ runs:
         restore-keys: |
           gomod-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.month }}-
     - name: Go module cache (restore only)
-      if: steps.info.outputs.restore_only == 'true'
+      if: steps.info.outputs.restore_only == 'true' || inputs.save-modules == 'false'
       uses: actions/cache/restore@v6
       with:
         path: ${{ steps.info.outputs.gomodcache }}
@@ -67,7 +80,7 @@ runs:
     # so carrying an older entry forward does not accumulate. The Go version is
     # in the key because entries built by another compiler version are never reused.
     - name: Go build cache
-      if: steps.info.outputs.restore_only != 'true'
+      if: steps.info.outputs.restore_only != 'true' && inputs.save-build != 'false'
       uses: actions/cache@v6
       with:
         path: ${{ steps.info.outputs.gocache }}
@@ -75,7 +88,7 @@ runs:
         restore-keys: |
           gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.goversion }}-
     - name: Go build cache (restore only)
-      if: steps.info.outputs.restore_only == 'true'
+      if: steps.info.outputs.restore_only == 'true' || inputs.save-build == 'false'
       uses: actions/cache/restore@v6
       with:
         path: ${{ steps.info.outputs.gocache }}
