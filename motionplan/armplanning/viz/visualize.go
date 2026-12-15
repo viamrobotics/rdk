@@ -18,8 +18,9 @@ import (
 
 const defaultFramePeriod = 5 * time.Millisecond
 
-// Options tunes Visualize and DrawScene, which ignore the fields that only apply to a plan. The zero value draws the scene and animates the plan, without clearing
-// the visualizer first and with the visualizer's default colors.
+// Options tunes Visualize and DrawScene, which ignore the fields that only apply to a plan. The
+// zero value draws the scene and animates the plan, without clearing the visualizer first and with
+// the visualizer's default colors.
 type Options struct {
 	// ClearScene removes everything already in the visualizer before drawing. Leave it false to
 	// redraw in place when the same scene is already displayed.
