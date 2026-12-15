@@ -800,8 +800,7 @@ func promptSharedInputs(shared *sharedInputs) error {
 				Value(&shared.Visibility),
 			huh.NewInput().
 				Title("Namespace or Organization ID").
-				Description("Your organization's public namespace or its organization ID.\n"+
-					"Find both on your organization's settings page.").
+				Description("Find both on your organization's settings page.").
 				Value(&shared.Namespace).
 				Placeholder("my-namespace").
 				Validate(func(s string) error {
