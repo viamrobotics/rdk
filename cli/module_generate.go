@@ -799,7 +799,9 @@ func promptSharedInputs(shared *sharedInputs) error {
 				).
 				Value(&shared.Visibility),
 			huh.NewInput().
-				Title("Namespace/Organization ID").
+				Title("Namespace or Organization ID").
+				Description("Your organization's public namespace or its organization ID.\n"+
+					"Find both on your organization's Settings page on app.viam.com.").
 				Value(&shared.Namespace).
 				Placeholder("my-namespace").
 				Validate(func(s string) error {
@@ -994,7 +996,8 @@ func wrapResolveOrg(ctx context.Context, cmd *cli.Command, c *viamClient, newMod
 		newModule.OrgID = newModule.Namespace
 		newModule.Namespace = org.GetPublicNamespace()
 		if newModule.Namespace == "" {
-			return errors.New("cannot create module in an organization with no public namespace. Set a namespace for your organization")
+			return errors.New("cannot create module in an organization with no public namespace. " +
+				"Set a namespace on your organization's Settings page on app.viam.com")
 		}
 	}
 	return nil

@@ -4017,7 +4017,7 @@ Will create the module and a corresponding meta.json file in the current directo
 
 If your org has set a namespace in app.viam.com then your module name will be 'my-namespace:my-great-module' and
 you won't have to pass a namespace or org-id in future commands. Otherwise there will be no namespace
-and you will have to provide the org-id to future cli commands. You cannot make your module public until you claim an org-id.
+and you will have to provide the org-id to future cli commands. You cannot make your module public until you claim a namespace.
 
 After creation, use 'viam module update' to push your new module to app.viam.com.`,
 					UsageText: createUsageText("module create", []string{generalFlagName}, true, false),
@@ -4033,7 +4033,7 @@ After creation, use 'viam module update' to push your new module to app.viam.com
 						},
 						&cli.StringFlag{
 							Name:  generalFlagOrgID,
-							Usage: "id of the organization that will host the module",
+							Usage: "id of the organization that will host the module (alternative way of specifying the public namespace)",
 						},
 						&cli.BoolFlag{
 							Name:  moduleCreateLocalOnly,
@@ -4113,7 +4113,8 @@ Run this command from within the module directory.`,
 						&cli.StringFlag{
 							Name: moduleFlagPublicNamespace,
 							Usage: "namespace or organization ID of module. " +
-								"must be either a valid organization ID, or a namespace that exists within a user organization",
+								"must be either a valid organization ID, or a namespace that exists within a user organization. " +
+								"find both on your organization's Settings page on app.viam.com",
 						},
 						&cli.StringFlag{
 							Name: generalFlagResourceSubtype,
