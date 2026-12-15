@@ -29,11 +29,9 @@ type Options struct {
 	ShowShadows bool
 	// FramePeriod is the pause after drawing each animation frame. Defaults to 5ms.
 	FramePeriod time.Duration
-	// FrameColors colors frames of the frame system by name. Frames not in the map keep the
-	// visualizer's default.
-	FrameColors map[string]draw.Color
-	// ObstacleColors colors the request's obstacles, in the order the world state draws them.
-	ObstacleColors []draw.Color
+	// ColorByMotion colors frames and obstacles by what they are (see FrameColors and
+	// ObstacleColors). Leave it false for the visualizer's default colors.
+	ColorByMotion bool
 	// GoalPosesID and GoalPosesName identify the goal pose arrows in the visualizer. Reusing the
 	// same ID across calls updates the arrows in place instead of adding a new set.
 	GoalPosesID   string
@@ -52,6 +50,20 @@ func Visualize(
 	}
 
 	startInputs := req.StartState.Configuration()
+	var frameColors map[string]draw.Color
+	var obstacleColors []draw.Color
+	if opts.ColorByMotion {
+		var err error
+		frameColors, err = FrameColors(req, startInputs)
+		if err != nil {
+			return err
+		}
+		obstacleColors, err = ObstacleColors(req, startInputs)
+		if err != nil {
+			return err
+		}
+	}
+
 	if opts.ClearScene {
 		if _, err := vizapi.RemoveAll(); err != nil {
 			return err
@@ -61,14 +73,14 @@ func Visualize(
 		WorldState:  req.GetWorldState(),
 		FrameSystem: req.FrameSystem,
 		Inputs:      startInputs,
-		Colors:      opts.ObstacleColors,
+		Colors:      obstacleColors,
 	}); err != nil {
 		return err
 	}
 	if _, err := vizapi.DrawFrameSystem(vizapi.DrawFrameSystemOptions{
 		FrameSystem: req.FrameSystem,
 		Inputs:      startInputs,
-		Colors:      opts.FrameColors,
+		Colors:      frameColors,
 	}); err != nil {
 		return err
 	}
@@ -100,13 +112,13 @@ func Visualize(
 			}
 
 			for _, midPoint := range midPoints {
-				if err := drawFrame(ctx, req.FrameSystem, midPoint.ToFrameSystemInputs(), opts.FrameColors, framePeriod); err != nil {
+				if err := drawFrame(ctx, req.FrameSystem, midPoint.ToFrameSystemInputs(), frameColors, framePeriod); err != nil {
 					return err
 				}
 			}
 		}
 
-		if err := drawFrame(ctx, req.FrameSystem, trajectory[idx], opts.FrameColors, framePeriod); err != nil {
+		if err := drawFrame(ctx, req.FrameSystem, trajectory[idx], frameColors, framePeriod); err != nil {
 			return err
 		}
 		if idx == 0 {

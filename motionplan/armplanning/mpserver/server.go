@@ -1672,6 +1672,7 @@ func visualizeLinearTrajectory(
 
 	plan := motionplan.NewSimplePlan(nil, motionplan.TrajectoryFromLinearInputs(steps))
 	err := viz.Visualize(ctx, req, plan, viz.Options{
+		ColorByMotion: true,
 		FramePeriod:   renderFramePeriod,
 		GoalPosesID:   goalPosesEntityID,
 		GoalPosesName: "goal-poses",
