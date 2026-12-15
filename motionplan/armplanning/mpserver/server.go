@@ -52,8 +52,7 @@ const (
 	// rendering shadows along a straight-line path. We interpolate directly instead of going through
 	// InterpolateSegmentFS because that helper also enforces a per-joint step size (~range/1000)
 	// which produces hundreds-to-thousands of steps for typical arm motions.
-	shadowCount       = 10
-	shadowFramePeriod = 100 * time.Millisecond
+	shadowCount = 10
 )
 
 // ---- render coordination ----
@@ -1610,22 +1609,12 @@ func renderState(relPath, overridesParam string) error {
 	if err != nil {
 		return fmt.Errorf("applying overrides: %w", err)
 	}
-	startInputs := req.StartState.Configuration()
-	if _, err := vizapi.RemoveAll(); err != nil {
-		return fmt.Errorf("clearing visualizer: %w", err)
-	}
-	if _, err := vizapi.DrawWorldState(vizapi.DrawWorldStateOptions{
-		WorldState:  req.GetWorldState(),
-		FrameSystem: req.FrameSystem,
-		Inputs:      startInputs,
+	if err := viz.DrawScene(req.FrameSystem, req.GetWorldState(), req.StartState.Configuration(), viz.Options{
+		ClearScene:    true,
+		ColorByMotion: true,
+		Constraints:   req.Constraints,
 	}); err != nil {
-		return fmt.Errorf("drawing world state: %w", err)
-	}
-	if _, err := vizapi.DrawFrameSystem(vizapi.DrawFrameSystemOptions{
-		FrameSystem: req.FrameSystem,
-		Inputs:      startInputs,
-	}); err != nil {
-		return fmt.Errorf("drawing frame system: %w", err)
+		return fmt.Errorf("drawing scene: %w", err)
 	}
 	if err := drawGoalPoses(req); err != nil {
 		return fmt.Errorf("drawing goal poses: %w", err)
@@ -1652,7 +1641,8 @@ func drawCandidatePose(req *armplanning.PlanRequest, candidatePoses []spatialmat
 	return err
 }
 
-// visualizeLinearTrajectory renders a sequence of LinearInputs steps in the visualizer.
+// visualizeLinearTrajectory renders a sequence of LinearInputs steps in the visualizer, animated
+// through the steps. When shadows is true, each step also leaves a static shadow behind.
 // It bails out early (without error) if ctx is cancelled by a newer render.
 // visualizeLinearTrajectory assumes the file's world state and frame system are already
 // established in the visualizer (by an earlier renderState call) and only needs to move the
@@ -1661,7 +1651,7 @@ func drawCandidatePose(req *armplanning.PlanRequest, candidatePoses []spatialmat
 // redrawing the same file's scene updates those entities in place rather than requiring a full
 // clear-then-redraw, which would otherwise leave the scene empty for a beat every render.
 func visualizeLinearTrajectory(
-	ctx context.Context, req *armplanning.PlanRequest, steps []*referenceframe.LinearInputs, logger logging.Logger,
+	ctx context.Context, req *armplanning.PlanRequest, steps []*referenceframe.LinearInputs, shadows bool, logger logging.Logger,
 ) error {
 	trajectoryMu.Lock()
 	defer trajectoryMu.Unlock()
@@ -1673,6 +1663,7 @@ func visualizeLinearTrajectory(
 	plan := motionplan.NewSimplePlan(nil, motionplan.TrajectoryFromLinearInputs(steps))
 	err := viz.Visualize(ctx, req, plan, viz.Options{
 		ColorByMotion: true,
+		ShowShadows:   shadows,
 		FramePeriod:   renderFramePeriod,
 		GoalPosesID:   goalPosesEntityID,
 		GoalPosesName: "goal-poses",
@@ -2041,22 +2032,13 @@ func handleRenderSolution(logger logging.Logger) http.HandlerFunc {
 			return
 		}
 		beginRender()
-		startInputs := req.StartState.Configuration()
-		// No vizapi.RemoveAll here: the file's world state/frame system were already
-		// established by an earlier renderState call, so redrawing them (identity keyed by
-		// obstacle/frame name + parent) updates those entities in place instead of clearing the
-		// whole scene right before redrawing it.
-		if _, err := vizapi.DrawWorldState(vizapi.DrawWorldStateOptions{
-			WorldState:  req.GetWorldState(),
-			FrameSystem: req.FrameSystem,
-			Inputs:      startInputs,
-		}); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		if _, err := vizapi.DrawFrameSystem(vizapi.DrawFrameSystemOptions{
-			FrameSystem: req.FrameSystem,
-			Inputs:      li.ToFrameSystemInputs(),
+		// No ClearScene here: the file's world state/frame system were already established by an
+		// earlier renderState call, so redrawing them (identity keyed by obstacle/frame name +
+		// parent) updates those entities in place instead of clearing the whole scene right before
+		// redrawing it.
+		if err := viz.DrawScene(req.FrameSystem, req.GetWorldState(), li.ToFrameSystemInputs(), viz.Options{
+			ColorByMotion: true,
+			Constraints:   req.Constraints,
 		}); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -2090,36 +2072,12 @@ func handleRenderShadows(logger logging.Logger) http.HandlerFunc {
 			return
 		}
 		ctx := beginRender()
-		startInputs := req.StartState.Configuration()
-		start := startInputs.ToLinearInputs()
-
-		// No vizapi.RemoveAll here — see handleRenderSolution's comment: the file's world
-		// state/frame system are already established, so redrawing them updates in place.
-		if _, err := vizapi.DrawWorldState(vizapi.DrawWorldStateOptions{
-			WorldState:  req.GetWorldState(),
-			FrameSystem: req.FrameSystem,
-			Inputs:      startInputs,
-		}); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		if _, err := vizapi.DrawFrameSystem(vizapi.DrawFrameSystemOptions{
-			FrameSystem: req.FrameSystem,
-			Inputs:      startInputs,
-		}); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		if err := drawGoalPoses(req); err != nil {
-			logger.Warnf("drawing goal poses: %v", err)
-		}
-
-		midPoints, err := interpolateShadows(req.FrameSystem, start, end, shadowCount)
+		midPoints, err := interpolateShadows(req.FrameSystem, req.StartState.Configuration().ToLinearInputs(), end, shadowCount)
 		if err != nil {
 			http.Error(w, fmt.Sprintf("interpolating: %v", err), http.StatusInternalServerError)
 			return
 		}
-		if err := drawShadows(ctx, req.FrameSystem, midPoints); err != nil {
+		if err := visualizeLinearTrajectory(ctx, req, midPoints, true, logger); err != nil {
 			http.Error(w, fmt.Sprintf("drawing shadows: %v", err), http.StatusInternalServerError)
 			return
 		}
@@ -2149,62 +2107,6 @@ func interpolateShadows(
 		out = append(out, cfg)
 	}
 	return out, nil
-}
-
-// drawShadows draws each interpolated configuration as a static "shadow" so the user can see the
-// full straight-line path at once. Only frames with DoF (or descendants of moving frames) get
-// shadows. Colors alternate per step to make ordering visible.
-func drawShadows(ctx context.Context, fs *referenceframe.FrameSystem, configs []*referenceframe.LinearInputs) error {
-	isMovingFrame := func(frameName string) bool {
-		frame := fs.Frame(frameName)
-		if frame == nil {
-			return false
-		}
-		if len(frame.DoF()) > 0 {
-			return true
-		}
-		parent, err := fs.Parent(frame)
-		for parent != nil && err == nil {
-			if len(parent.DoF()) > 0 {
-				return true
-			}
-			parent, err = fs.Parent(parent)
-		}
-		return false
-	}
-
-	shadowColors := []string{"blue", "red"}
-	for idx, cfg := range configs {
-		if ctx.Err() != nil {
-			//nolint: nilerr
-			return nil
-		}
-		gifs, err := referenceframe.FrameSystemGeometries(fs, cfg.ToFrameSystemInputs())
-		if err != nil {
-			return err
-		}
-		shadowColor := shadowColors[idx%len(shadowColors)]
-		for frameName, gif := range gifs {
-			if !isMovingFrame(frameName) {
-				continue
-			}
-			shadowGeometries := make([]spatialmath.Geometry, len(gif.Geometries()))
-			for i, geom := range gif.Geometries() {
-				shadowGeom := geom.Transform(spatialmath.NewZeroPose())
-				shadowGeom.SetLabel(fmt.Sprintf("shadow_%d_%s_%d", idx, geom.Label(), i))
-				shadowGeometries[i] = shadowGeom
-			}
-			shadowGIF := referenceframe.NewGeometriesInFrame(gif.Parent(), shadowGeometries)
-			if _, err := vizapi.DrawGeometriesInFrame(vizapi.DrawGeometriesInFrameOptions{
-				Geometries: shadowGIF,
-				Colors:     []draw.Color{draw.ColorFromName(shadowColor)},
-			}); err != nil {
-				return err
-			}
-		}
-		time.Sleep(shadowFramePeriod)
-	}
-	return nil
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
@@ -2241,7 +2143,7 @@ func handleRenderPlan(logger logging.Logger) http.HandlerFunc {
 			steps[idx] = li
 		}
 		ctx := beginRender()
-		if err := visualizeLinearTrajectory(ctx, req, steps, logger); err != nil {
+		if err := visualizeLinearTrajectory(ctx, req, steps, false, logger); err != nil {
 			logger.Warnf("visualization failed (motion-tools server may not be running): %v", err)
 		}
 	}
@@ -2269,7 +2171,7 @@ func handleRenderExecutedPlan(logger logging.Logger) http.HandlerFunc {
 			return
 		}
 		ctx := beginRender()
-		if err := visualizeLinearTrajectory(ctx, req, steps, logger); err != nil {
+		if err := visualizeLinearTrajectory(ctx, req, steps, false, logger); err != nil {
 			logger.Warnf("visualization failed (motion-tools server may not be running): %v", err)
 		}
 	}

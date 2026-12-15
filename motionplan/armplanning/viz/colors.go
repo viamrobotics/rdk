@@ -8,7 +8,6 @@ import (
 	"github.com/viam-labs/motion-tools/draw"
 
 	"go.viam.com/rdk/motionplan"
-	"go.viam.com/rdk/motionplan/armplanning"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/spatialmath"
 )
@@ -171,15 +170,22 @@ func obstacleColors(
 	return colors, nil
 }
 
-// FrameColors assigns a color to every frame of req's frame system that carries geometry, by
-// whether it is static, moves on its own, or rides on something that does. Frames named in an
-// allowed-collision pair of req's constraints are drawn see-through.
-func FrameColors(req *armplanning.PlanRequest, inputs referenceframe.FrameSystemInputs) (map[string]draw.Color, error) {
-	return frameColors(req.FrameSystem, inputs, allowedCollisionNames(req.Constraints))
+// FrameColors assigns a color to every frame of fs that carries geometry, by whether it is static,
+// moves on its own, or rides on something that does. Frames named in an allowed-collision pair of
+// constraints (which may be nil) are drawn see-through.
+func FrameColors(
+	fs *referenceframe.FrameSystem, inputs referenceframe.FrameSystemInputs, constraints *motionplan.Constraints,
+) (map[string]draw.Color, error) {
+	return frameColors(fs, inputs, allowedCollisionNames(constraints))
 }
 
-// ObstacleColors returns one color per obstacle in req's world state, in the order the world state
-// draws them.
-func ObstacleColors(req *armplanning.PlanRequest, inputs referenceframe.FrameSystemInputs) ([]draw.Color, error) {
-	return obstacleColors(req.GetWorldState(), req.FrameSystem, inputs, allowedCollisionNames(req.Constraints))
+// ObstacleColors returns one color per obstacle in worldState, in the order the world state draws
+// them.
+func ObstacleColors(
+	worldState *referenceframe.WorldState,
+	fs *referenceframe.FrameSystem,
+	inputs referenceframe.FrameSystemInputs,
+	constraints *motionplan.Constraints,
+) ([]draw.Color, error) {
+	return obstacleColors(worldState, fs, inputs, allowedCollisionNames(constraints))
 }

@@ -18,20 +18,23 @@ import (
 
 const defaultFramePeriod = 5 * time.Millisecond
 
-// Options tunes Visualize. The zero value draws the scene and animates the plan, without clearing
+// Options tunes Visualize and DrawScene, which ignore the fields that only apply to a plan. The zero value draws the scene and animates the plan, without clearing
 // the visualizer first and with the visualizer's default colors.
 type Options struct {
 	// ClearScene removes everything already in the visualizer before drawing. Leave it false to
 	// redraw in place when the same scene is already displayed.
 	ClearScene bool
 	// ShowShadows leaves a static copy of every moving frame at each step of the plan, alternating
-	// colors to show ordering.
+	// colors to show ordering, as breadcrumbs for the animation.
 	ShowShadows bool
 	// FramePeriod is the pause after drawing each animation frame. Defaults to 5ms.
 	FramePeriod time.Duration
 	// ColorByMotion colors frames and obstacles by what they are (see FrameColors and
 	// ObstacleColors). Leave it false for the visualizer's default colors.
 	ColorByMotion bool
+	// Constraints names the geometry the planner is allowed to collide with, which ColorByMotion
+	// draws see-through. Visualize defaults it to the request's constraints.
+	Constraints *motionplan.Constraints
 	// GoalPosesID and GoalPosesName identify the goal pose arrows in the visualizer. Reusing the
 	// same ID across calls updates the arrows in place instead of adding a new set.
 	GoalPosesID   string
@@ -50,38 +53,14 @@ func Visualize(
 	}
 
 	startInputs := req.StartState.Configuration()
-	var frameColors map[string]draw.Color
-	var obstacleColors []draw.Color
-	if opts.ColorByMotion {
-		var err error
-		frameColors, err = FrameColors(req, startInputs)
-		if err != nil {
-			return err
-		}
-		obstacleColors, err = ObstacleColors(req, startInputs)
-		if err != nil {
-			return err
-		}
+	if opts.Constraints == nil {
+		opts.Constraints = req.Constraints
 	}
-
-	if opts.ClearScene {
-		if _, err := vizapi.RemoveAll(); err != nil {
-			return err
-		}
-	}
-	if _, err := vizapi.DrawWorldState(vizapi.DrawWorldStateOptions{
-		WorldState:  req.GetWorldState(),
-		FrameSystem: req.FrameSystem,
-		Inputs:      startInputs,
-		Colors:      obstacleColors,
-	}); err != nil {
+	frameColors, obstacleColors, err := sceneColors(req.FrameSystem, req.GetWorldState(), startInputs, opts)
+	if err != nil {
 		return err
 	}
-	if _, err := vizapi.DrawFrameSystem(vizapi.DrawFrameSystemOptions{
-		FrameSystem: req.FrameSystem,
-		Inputs:      startInputs,
-		Colors:      frameColors,
-	}); err != nil {
+	if err := drawScene(req.FrameSystem, req.GetWorldState(), startInputs, opts.ClearScene, frameColors, obstacleColors); err != nil {
 		return err
 	}
 	if err := drawGoalPoses(ctx, req, opts); err != nil {
@@ -127,6 +106,74 @@ func Visualize(
 	}
 
 	return nil
+}
+
+// DrawScene draws the obstacles of worldState and the frame system fs at inputs. Obstacles whose
+// parent frame moves with inputs are placed according to inputs, so callers decide what
+// configuration the scene reflects.
+func DrawScene(
+	fs *referenceframe.FrameSystem,
+	worldState *referenceframe.WorldState,
+	inputs referenceframe.FrameSystemInputs,
+	opts Options,
+) error {
+	frameColors, obstacleColors, err := sceneColors(fs, worldState, inputs, opts)
+	if err != nil {
+		return err
+	}
+
+	return drawScene(fs, worldState, inputs, opts.ClearScene, frameColors, obstacleColors)
+}
+
+func sceneColors(
+	fs *referenceframe.FrameSystem,
+	worldState *referenceframe.WorldState,
+	inputs referenceframe.FrameSystemInputs,
+	opts Options,
+) (map[string]draw.Color, []draw.Color, error) {
+	if !opts.ColorByMotion {
+		return nil, nil, nil
+	}
+
+	frameColors, err := FrameColors(fs, inputs, opts.Constraints)
+	if err != nil {
+		return nil, nil, err
+	}
+	obstacleColors, err := ObstacleColors(worldState, fs, inputs, opts.Constraints)
+	if err != nil {
+		return nil, nil, err
+	}
+	return frameColors, obstacleColors, nil
+}
+
+func drawScene(
+	fs *referenceframe.FrameSystem,
+	worldState *referenceframe.WorldState,
+	inputs referenceframe.FrameSystemInputs,
+	clearScene bool,
+	frameColors map[string]draw.Color,
+	obstacleColors []draw.Color,
+) error {
+	if clearScene {
+		if _, err := vizapi.RemoveAll(); err != nil {
+			return err
+		}
+	}
+	if _, err := vizapi.DrawWorldState(vizapi.DrawWorldStateOptions{
+		WorldState:  worldState,
+		FrameSystem: fs,
+		Inputs:      inputs,
+		Colors:      obstacleColors,
+	}); err != nil {
+		return err
+	}
+
+	_, err := vizapi.DrawFrameSystem(vizapi.DrawFrameSystemOptions{
+		FrameSystem: fs,
+		Inputs:      inputs,
+		Colors:      frameColors,
+	})
+	return err
 }
 
 func drawFrame(
@@ -183,26 +230,6 @@ func drawGoalPoses(ctx context.Context, req *armplanning.PlanRequest, opts Optio
 	return err
 }
 
-// isMovingFrame reports whether the frame, or any ancestor of it, has a degree of freedom.
-func isMovingFrame(fs *referenceframe.FrameSystem, name string) bool {
-	frame := fs.Frame(name)
-	if frame == nil {
-		return false
-	}
-	if len(frame.DoF()) > 0 {
-		return true
-	}
-
-	parent, err := fs.Parent(frame)
-	for parent != nil && err == nil {
-		if len(parent.DoF()) > 0 {
-			return true
-		}
-		parent, err = fs.Parent(parent)
-	}
-	return false
-}
-
 // drawShadows draws each trajectory step as a static copy of the moving frames' geometries.
 func drawShadows(ctx context.Context, fs *referenceframe.FrameSystem, trajectory motionplan.Trajectory) error {
 	shadowColors := []string{"blue", "red"}
@@ -218,7 +245,7 @@ func drawShadows(ctx context.Context, fs *referenceframe.FrameSystem, trajectory
 		shadowColor := draw.ColorFromName(shadowColors[idx%len(shadowColors)])
 
 		for frameName, gif := range gifs {
-			if !isMovingFrame(fs, frameName) {
+			if classifyFrame(fs, frameName) == frameStatic {
 				continue
 			}
 
