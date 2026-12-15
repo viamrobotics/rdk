@@ -120,8 +120,8 @@ func PoseBetweenInverse(a, b Pose) Pose {
 
 // RelativePoseDeviation is how far b is from a composed with offset, in mm and degrees.
 func RelativePoseDeviation(a, b, offset Pose) (distMM, angleDegs float64) {
-	want := Compose(a, offset)
-	return b.Point().Distance(want.Point()), math.Abs(utils.RadToDeg(QuatToR4AA(QuatBetween(want.Orientation(), b.Orientation())).Theta))
+	delta := PoseDelta(Compose(a, offset), b)
+	return delta.Point().Norm(), math.Abs(utils.RadToDeg(QuatToR4AA(delta.Orientation().Quaternion()).Theta))
 }
 
 // PoseDelta returns the difference between two dualQuaternion. Useful for measuring distances, NOT to be used for spatial transformations.
