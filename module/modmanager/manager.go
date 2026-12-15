@@ -1051,11 +1051,15 @@ func (mgr *Manager) newOnUnexpectedExitHandler(ctx context.Context, mod *module)
 // that the failed process is killed and will not be restarted by pexec or an
 // OUE handler.
 func (mgr *Manager) attemptRestart(ctx context.Context, mod *module) error {
-	var success, processRestarted bool
+	var success bool
+	// The process spawned by this attempt, if it failed. Stopped by the first-registered defer so
+	// it runs after close(blockRestart); stopping earlier can deadlock on its blocked OUE.
+	var failedProcess pexec.ManagedProcess
 	defer func() {
 		if !success {
-			if processRestarted {
-				if err := mod.stopProcess(); err != nil {
+			if failedProcess != nil {
+				// Not mod.stopProcess: that would cancel the OUE retry loop.
+				if err := stopManagedProcess(failedProcess); err != nil {
 					msg := "Error while stopping process of crashed module"
 					mgr.logger.Errorw(msg, "module", mod.cfg.Name, "error", err)
 				}
@@ -1101,7 +1105,10 @@ func (mgr *Manager) attemptRestart(ctx context.Context, mod *module) error {
 			// (the failed MPs are discarded).
 			mod.prevProcess = currentOUEManagedProcess
 		} else {
-			// if fail: restore module processes state. The failed managedProcess is dormant and will be GC'ed.
+			// if fail: restore module processes state.
+			if mod.process != currentOUEManagedProcess {
+				failedProcess = mod.process
+			}
 			mod.prevProcess = currentOUEPrevManagedProcess
 			mod.process = currentOUEManagedProcess
 		}
@@ -1112,7 +1119,6 @@ func (mgr *Manager) attemptRestart(ctx context.Context, mod *module) error {
 			"module", mod.cfg.Name, "error", err)
 		return err
 	}
-	processRestarted = true
 
 	if err := mod.dial(); err != nil {
 		mgr.logger.CErrorw(ctx, "Error while dialing restarted module",
@@ -1262,6 +1268,9 @@ func (mgr *Manager) setModuleState(moduleName string, state modulestatus.State, 
 	}
 	status.State = state
 	status.LastUpdated = time.Now()
+	if state != modulestatus.ModuleStateReady {
+		status.Version = ""
+	}
 	if state == modulestatus.ModuleStateUnhealthy {
 		status.Error = err
 		status.ConsecutiveFailures++

@@ -267,12 +267,17 @@ func (psc *PlanSegmentContext) CheckPath(
 	return err
 }
 
-// topoProjectionMetric returns a metric scoring how far a configuration's
-// orientations stray beyond the request's orientation-constraint band, used to
+// topoProjectionMetric returns a metric scoring how far a configuration strays
+// from the request's orientation-constraint band and relative poses, used to
 // gradient-descend configurations back onto the constraint manifold. Returns
-// nil when the request carries no orientation constraints.
+// nil when the request carries neither.
 func (psc *PlanSegmentContext) topoProjectionMetric() motionplan.StateFSMetric {
-	if psc.pc.request.Constraints == nil || len(psc.pc.request.Constraints.OrientationConstraint) == 0 {
+	var relPoses []motionplan.RelativePoseConstraint
+	if psc.pc.request.Constraints != nil {
+		relPoses = psc.pc.request.Constraints.RelativePoseConstraint
+	}
+	if psc.pc.request.Constraints == nil ||
+		(len(psc.pc.request.Constraints.OrientationConstraint) == 0 && len(relPoses) == 0) {
 		return nil
 	}
 	// Precompute per-frame evaluators - the endpoint orientation conversions
@@ -305,15 +310,36 @@ func (psc *PlanSegmentContext) topoProjectionMetric() motionplan.StateFSMetric {
 				score += e.Score(o)
 			}
 		}
+		// Only the excess over tolerance, so samples already within it aren't pulled further.
+		for _, rp := range relPoses {
+			poseA, err := state.FS.TransformToDQ(state.Configuration, rp.FrameA, referenceframe.World)
+			if err != nil {
+				panic(err)
+			}
+			poseB, err := state.FS.TransformToDQ(state.Configuration, rp.FrameB, referenceframe.World)
+			if err != nil {
+				panic(err)
+			}
+			distMM, angleDegs := spatialmath.RelativePoseDeviation(&poseA, &poseB, rp.Offset)
+			// dist^2 - tol^2 rather than (dist - tol)^2: the squared excess planned slower and less often in testing.
+			// Could revisit once this path sees more use.
+			if distMM > rp.PositionToleranceMM {
+				score += distMM*distMM - rp.PositionToleranceMM*rp.PositionToleranceMM
+			}
+			if angleDegs > rp.OrientationToleranceDegs {
+				delta := angleDegs - rp.OrientationToleranceDegs
+				score += delta * delta
+			}
+		}
 		return score
 	}
 }
 
-// projectToOrientationBand gradient-descends cfg back onto the orientation
-// constraint manifold using the given solver and metric (from
+// projectOntoConstraints gradient-descends cfg back onto the orientation and
+// relative-pose constraint manifold using the given solver and metric (from
 // topoProjectionMetric). Returns the projected configuration, or nil when the
 // descent fails.
-func (psc *PlanSegmentContext) projectToOrientationBand(
+func (psc *PlanSegmentContext) projectOntoConstraints(
 	ctx context.Context,
 	solver *ik.NloptIK,
 	metric motionplan.StateFSMetric,

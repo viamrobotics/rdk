@@ -152,6 +152,11 @@ type meshState struct {
 	// the SDF collision fast path. Built lazily; shared across Transform copies.
 	sphereCover     []SphereBound
 	sphereCoverOnce sync.Once
+
+	// ply is the PLY encoding ToProtobuf sends for a mesh loaded from another format. Built lazily;
+	// shared across Transform copies.
+	ply     []byte
+	plyOnce sync.Once
 }
 
 // distAnchor records the clearance measured by a full narrow-phase query at a
@@ -540,12 +545,22 @@ func (m *Mesh) ToProtobuf() *commonpb.Geometry {
 		Center: PoseToProtobuf(m.pose),
 		GeometryType: &commonpb.Geometry_Mesh{
 			Mesh: &commonpb.Mesh{
-				ContentType: "ply",
-				Mesh:        m.ensurePLYBytes(),
+				ContentType: string(plyType),
+				Mesh:        m.plyBytes(),
 			},
 		},
 		Label: m.label,
 	}
+}
+
+// plyBytes returns the mesh as PLY. A mesh loaded from STL keeps its STL bytes for config
+// round-trips, so it is converted here instead.
+func (m *Mesh) plyBytes() []byte {
+	if m.fileType == "" || m.fileType == plyType {
+		return m.ensurePLYBytes()
+	}
+	m.state.plyOnce.Do(func() { m.state.ply = m.TrianglesToPLYBytes(false) })
+	return m.state.ply
 }
 
 // Pose returns the pose of the mesh.

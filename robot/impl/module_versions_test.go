@@ -1,6 +1,8 @@
 package robotimpl
 
 import (
+	"context"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -10,8 +12,14 @@ import (
 	"go.viam.com/test"
 	"google.golang.org/protobuf/types/known/durationpb"
 
+	"go.viam.com/rdk/components/sensor"
 	"go.viam.com/rdk/config"
+	"go.viam.com/rdk/logging"
 	modulestatus "go.viam.com/rdk/module/status"
+	"go.viam.com/rdk/resource"
+	"go.viam.com/rdk/robot"
+	rtestutils "go.viam.com/rdk/testutils"
+	rutils "go.viam.com/rdk/utils"
 )
 
 func TestApplyModulePackageVersions(t *testing.T) {
@@ -221,4 +229,58 @@ func TestModuleVersionInfos(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestModuleStatusVersionRegistry(t *testing.T) {
+	ctx := context.Background()
+	origDotDir := rutils.ViamDotDir
+	rutils.ViamDotDir = t.TempDir()
+	t.Cleanup(func() { rutils.ViamDotDir = origDotDir })
+
+	exe, err := os.ReadFile(rtestutils.BuildTempModule(t, "module/testmodule"))
+	test.That(t, err, test.ShouldBeNil)
+	// The no-op package manager doesn't download, so stage each version's package directory.
+	pkg := func(version string) config.PackageConfig {
+		return config.PackageConfig{Name: "m_org_test", Package: "org/test", Version: version, Type: config.PackageTypeModule}
+	}
+	mod := func(version string) config.Module {
+		p := pkg(version)
+		exePath := filepath.Join(p.LocalDataDirectory(config.DefaultPackagesDir()), "bin", "run")
+		test.That(t, os.MkdirAll(filepath.Dir(exePath), 0o700), test.ShouldBeNil)
+		test.That(t, os.WriteFile(exePath, exe, 0o700), test.ShouldBeNil)
+		return config.Module{Name: "org_test", ModuleID: "org:test", Type: config.ModuleTypeRegistry, ExePath: exePath}
+	}
+
+	model, allowed := registerToggleMaintenanceSensor(t)
+	maintSensor := resource.Config{Name: "maint", API: sensor.API, Model: model}
+	cfg := func(version string) *config.Config {
+		return &config.Config{
+			Modules:           []config.Module{mod(version)},
+			Packages:          []config.PackageConfig{pkg(version)},
+			Components:        []resource.Config{maintSensor},
+			MaintenanceConfig: &config.MaintenanceConfig{SensorName: "rdk:component:sensor/maint", MaintenanceAllowedKey: "allowed"},
+		}
+	}
+	r := setupLocalRobot(t, ctx, cfg("1.0.0"), logging.NewTestLogger(t))
+	versionOf := func() string {
+		t.Helper()
+		mStatus, err := r.MachineStatus(ctx)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, mStatus.Modules, test.ShouldHaveLength, 1)
+		test.That(t, mStatus.Modules[0].State, test.ShouldEqual, modulestatus.ModuleStateReady)
+		return mStatus.Modules[0].Version
+	}
+
+	test.That(t, versionOf(), test.ShouldEqual, "1.0.0")
+
+	test.That(t, r.RestartModule(ctx, robot.RestartModuleRequest{ModuleName: "org_test"}), test.ShouldBeNil)
+	test.That(t, versionOf(), test.ShouldEqual, "1.0.0")
+
+	allowed.Store(false)
+	r.Reconfigure(ctx, cfg("2.0.0"))
+	test.That(t, versionOf(), test.ShouldEqual, "1.0.0")
+
+	allowed.Store(true)
+	r.Reconfigure(ctx, cfg("2.0.0"))
+	test.That(t, versionOf(), test.ShouldEqual, "2.0.0")
 }

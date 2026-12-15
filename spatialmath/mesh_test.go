@@ -1,6 +1,7 @@
 package spatialmath
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"math"
 	"testing"
@@ -71,6 +72,32 @@ func TestProtoConversion(t *testing.T) {
 	mesh2, err := NewMeshFromProto(NewZeroPose(), proto.GetMesh(), "")
 	test.That(t, err, test.ShouldBeNil)
 	assertMeshesNearlyEqual(t, mesh1, mesh2)
+}
+
+func TestProtoConversionFromSTL(t *testing.T) {
+	tris := makeSimpleTriangleMesh().(*Mesh).Triangles()
+	data := make([]byte, 84+50*len(tris))
+	binary.LittleEndian.PutUint32(data[80:], uint32(len(tris)))
+	for i, tri := range tris {
+		offset := 84 + 50*i + 12 // after the normal
+		for _, p := range tri.Points() {
+			for _, v := range []float64{p.X, p.Y, p.Z} {
+				binary.LittleEndian.PutUint32(data[offset:], math.Float32bits(float32(v/1000)))
+				offset += 4
+			}
+		}
+	}
+	mesh1, err := newMeshFromSTLBytes(NewZeroPose(), data, "")
+	test.That(t, err, test.ShouldBeNil)
+
+	proto := mesh1.ToProtobuf().GetMesh()
+	test.That(t, proto.ContentType, test.ShouldEqual, string(plyType))
+	mesh2, err := NewMeshFromProto(NewZeroPose(), proto, "")
+	test.That(t, err, test.ShouldBeNil)
+	assertMeshesNearlyEqual(t, mesh1, mesh2)
+
+	moved := mesh1.Transform(NewPoseFromPoint(r3.Vector{X: 10})).(*Mesh)
+	test.That(t, moved.ToProtobuf().GetMesh().Mesh, test.ShouldResemble, proto.Mesh)
 }
 
 func TestPLYConversion(t *testing.T) {

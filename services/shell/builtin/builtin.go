@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"runtime"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/charmbracelet/x/xpty"
@@ -171,7 +172,9 @@ func (svc *builtIn) Shell(clientCtx context.Context, extra map[string]interface{
 			}
 			n, err := f.Read(data[:])
 			if err != nil {
-				if !errors.Is(err, io.EOF) && !errors.Is(err, os.ErrClosed) {
+				if isExpectedPTYClose(jointClientAndServerCtx, err) {
+					svc.logger.CDebugw(jointClientAndServerCtx, "shell output closed", "error", err)
+				} else {
 					svc.logger.CErrorw(jointClientAndServerCtx, "error reading output", "error", err)
 				}
 				select {
@@ -200,18 +203,18 @@ func (svc *builtIn) Shell(clientCtx context.Context, extra map[string]interface{
 			case inputData, ok := <-input:
 				if ok {
 					if _, err := f.Write([]byte(inputData)); err != nil {
-						svc.logger.CErrorw(jointClientAndServerCtx, "error writing data", "error", err)
+						logPTYWriteErr(jointClientAndServerCtx, svc.logger, "error writing data", err)
 						return
 					}
 				} else {
 					if _, err := f.Write([]byte{4}); err != nil {
-						svc.logger.CErrorw(jointClientAndServerCtx, "error writing EOT", "error", err)
+						logPTYWriteErr(jointClientAndServerCtx, svc.logger, "error writing EOT", err)
 					}
 					return
 				}
 			case <-jointClientAndServerCtx.Done():
 				if _, err := f.Write([]byte{4}); err != nil {
-					svc.logger.CErrorw(jointClientAndServerCtx, "error writing EOT", "error", err)
+					logPTYWriteErr(jointClientAndServerCtx, svc.logger, "error writing EOT", err)
 				}
 				return
 			}
@@ -233,6 +236,24 @@ func (svc *builtIn) Shell(clientCtx context.Context, extra map[string]interface{
 	})
 
 	return input, oobInput, output, nil
+}
+
+// isExpectedPTYClose reports whether err is the normal result of a shell session ending: the
+// session context was canceled, the PTY was closed, or the child exited (Linux returns EIO
+// from the PTY master once the slave side has no open descriptors).
+func isExpectedPTYClose(ctx context.Context, err error) bool {
+	return ctx.Err() != nil ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, os.ErrClosed) ||
+		errors.Is(err, syscall.EIO)
+}
+
+func logPTYWriteErr(ctx context.Context, logger logging.Logger, msg string, err error) {
+	if isExpectedPTYClose(ctx, err) {
+		logger.CDebugw(ctx, msg, "error", err)
+		return
+	}
+	logger.CErrorw(ctx, msg, "error", err)
 }
 
 // CopyFilesToMachine places files from the returned FileCopier

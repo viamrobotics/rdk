@@ -21,6 +21,7 @@ import (
 	"go.viam.com/utils/pexec"
 	"go.viam.com/utils/rpc"
 
+	rdkgrpc "go.viam.com/rdk/grpc"
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/resource"
@@ -393,6 +394,10 @@ type Remote struct {
 	Secret string
 	Prefix string
 
+	// ForwardCaller is set by app when this machine's credential has member access on
+	// the remote, so calls proxied directly to the remote must carry the caller chain.
+	ForwardCaller bool
+
 	alreadyValidated bool
 	cachedErr        error
 }
@@ -410,8 +415,9 @@ type remoteData struct {
 	AssociatedResourceConfigs []resource.AssociatedResourceConfig `json:"service_configs"`
 
 	// Secret is a helper for a robot location secret.
-	Secret string `json:"secret"`
-	Prefix string `json:"prefix,omitempty"`
+	Secret        string `json:"secret"`
+	Prefix        string `json:"prefix,omitempty"`
+	ForwardCaller bool   `json:"forward_caller,omitempty"`
 }
 
 // Equals checks if the two configs are deeply equal to each other.
@@ -440,6 +446,7 @@ func (conf *Remote) UnmarshalJSON(data []byte) error {
 		AssociatedResourceConfigs: temp.AssociatedResourceConfigs,
 		Secret:                    temp.Secret,
 		Prefix:                    temp.Prefix,
+		ForwardCaller:             temp.ForwardCaller,
 	}
 	if temp.ConnectionCheckInterval != "" {
 		dur, err := time.ParseDuration(temp.ConnectionCheckInterval)
@@ -470,6 +477,7 @@ func (conf Remote) MarshalJSON() ([]byte, error) {
 		Insecure:                  conf.Insecure,
 		AssociatedResourceConfigs: conf.AssociatedResourceConfigs,
 		Secret:                    conf.Secret,
+		ForwardCaller:             conf.ForwardCaller,
 	}
 	if conf.Prefix != "" {
 		temp.Prefix = conf.Prefix
@@ -925,10 +933,10 @@ type AuthConfig struct {
 // The set of valid User types.
 const (
 	// UserTypeAPIKeyID identifies a user by the ID of the API key they authenticate with.
-	UserTypeAPIKeyID = "api-key-id"
+	UserTypeAPIKeyID = rdkgrpc.AuthTypeAPIKeyID
 	// UserTypeAppUserID identifies a user by their Viam app user ID (a stable, non-PII
 	// identifier carried in the "app_user_id" auth metadata claim).
-	UserTypeAppUserID = "app-user-id"
+	UserTypeAppUserID = rdkgrpc.AuthTypeAppUserID
 	// UserTypeDefault matches any authenticated user without a UserPermission of
 	// their own.
 	UserTypeDefault = "default"
