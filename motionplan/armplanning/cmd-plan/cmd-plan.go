@@ -16,13 +16,11 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log"
 	"maps"
 	"math"
@@ -36,8 +34,6 @@ import (
 	"strings"
 	"time"
 
-	vizapi "github.com/viam-labs/motion-tools/client/api"
-	"github.com/viam-labs/motion-tools/draw"
 	otelresource "go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.viam.com/utils"
@@ -54,7 +50,6 @@ import (
 	"go.viam.com/rdk/robot"
 	"go.viam.com/rdk/robot/client"
 	"go.viam.com/rdk/robot/framesystem"
-	"go.viam.com/rdk/spatialmath"
 )
 
 func main() {
@@ -72,7 +67,6 @@ type runOptions struct {
 	seed                    int
 	loop                    int
 	cpu                     string
-	interactive             bool
 	host                    string
 	forceMotion             bool
 	showPoses               bool
@@ -112,8 +106,7 @@ type step struct {
 }
 
 // stepResult is what one step produced, kept for the end-of-run summary and for chaining. A nil
-// plan means the step did not produce one, which only happens when interactive mode consumed a
-// planning failure.
+// plan means the step failed to produce one, and err says why.
 type stepResult struct {
 	file           string
 	goals          int
@@ -152,7 +145,6 @@ func realMain() error {
 	verbose := flag.Bool("v", false, "verbose")
 	loop := flag.Int("loop", 1, "loop")
 	cpu := flag.String("cpu", "", "cpu profiling")
-	interactive := flag.Bool("i", false, "interactive")
 	host := flag.String("host", "", "host to execute on")
 	forceMotion := flag.Bool("force-move", false, "")
 	waypointsFile := flag.String("output-waypoints", "", "json file to output waypoints")
@@ -294,7 +286,6 @@ func realMain() error {
 			seed:                    *seed,
 			loop:                    *loop,
 			cpu:                     *cpu,
-			interactive:             *interactive,
 			host:                    *host,
 			forceMotion:             *forceMotion,
 			showPoses:               *showPoses,
@@ -373,12 +364,6 @@ func realMain() error {
 		if res.err != nil {
 			failure = fmt.Errorf("plan %d/%d %s: %w", i+1, len(files), file, res.err)
 			notRun = files[i+1:]
-			break
-		}
-
-		if res.plan == nil {
-			// Interactive mode consumed a planning failure. There is no end state to chain from,
-			// and replaying the rest of a sequence past a failure isn't what the user asked for.
 			break
 		}
 
@@ -784,18 +769,6 @@ func (r *runner) finishStep(
 		res.div = compareToRecorded(s.origPlan, plan, s.recordedStart, req.StartState.Configuration())
 	}
 
-	if r.opts.interactive {
-		if err := doInteractive(ctx, req, plan, planErr, r.mylog, r.logger, r.opts.showPoses); err != nil {
-			r.logger.Fatal("Interactive mode failed:", err)
-		}
-		if planErr != nil {
-			// The user has already inspected the failure interactively, so exit cleanly rather
-			// than surfacing the planning error a second time.
-			res.plan = nil
-		}
-		return res, nil
-	}
-
 	if planErr != nil {
 		if plan != nil {
 			r.mylog.Printf("error but partial result of length: %d", len(plan.Trajectory()))
@@ -878,8 +851,8 @@ func (r *runner) reportManySeeds(ctx context.Context, req *armplanning.PlanReque
 }
 
 // planDistances is how far a plan travels in cartesian space and in joint space, summed over every
-// moving frame. Kept separate from reportPlan so that modes which skip the report, interactive
-// mode in particular, still have real numbers to put in the sequence summary.
+// moving frame. Kept separate from reportPlan so that modes which skip the report still have real
+// numbers to put in the sequence summary.
 func planDistances(plan motionplan.Plan) (totalCartesion, totalL2 float64, err error) {
 	for idx, p := range plan.Path() {
 		t := plan.Trajectory()[idx]
@@ -1118,34 +1091,6 @@ func sortedFrameNames(inputs referenceframe.FrameSystemInputs) []string {
 	return names
 }
 
-// drawScene clears the visualizer and draws the obstacles and the frame system at inputs.
-func drawScene(req *armplanning.PlanRequest, inputs referenceframe.FrameSystemInputs, colors map[string]draw.Color) error {
-	if _, err := vizapi.RemoveAll(); err != nil {
-		return err
-	}
-
-	worldState := req.GetWorldState()
-	obstacles, err := viz.ObstacleColors(req, inputs)
-	if err != nil {
-		return err
-	}
-	if _, err := vizapi.DrawWorldState(vizapi.DrawWorldStateOptions{
-		WorldState:  worldState,
-		FrameSystem: req.FrameSystem,
-		Inputs:      inputs,
-		Colors:      obstacles,
-	}); err != nil {
-		return err
-	}
-
-	_, err = vizapi.DrawFrameSystem(vizapi.DrawFrameSystemOptions{
-		FrameSystem: req.FrameSystem,
-		Inputs:      inputs,
-		Colors:      colors,
-	})
-	return err
-}
-
 // visualize renders the plan, colored by what each frame and obstacle is, in the motion-tools
 // visualizer.
 func visualize(
@@ -1156,185 +1101,6 @@ func visualize(
 		ShowShadows:   showPoses,
 		ColorByMotion: true,
 	}, logger)
-}
-
-func doInteractive(
-	ctx context.Context,
-	req *armplanning.PlanRequest,
-	plan motionplan.Plan,
-	planErr error,
-	logger *log.Logger,
-	vizLogger logging.Logger,
-	showPoses bool,
-) error {
-	var ikErr *armplanning.IkConstraintError
-	errors.As(planErr, &ikErr)
-	colors, err := viz.FrameColors(req, req.StartState.Configuration())
-	if err != nil {
-		return err
-	}
-	if err := drawScene(req, req.StartState.Configuration(), colors); err != nil {
-		return err
-	}
-
-	// ikIterOrder is a hack for helping index into individual failures. Such that an interactive
-	// user can deterministically reference errors.
-	var ikIterOrder []string
-	if ikErr != nil {
-		for key := range ikErr.FailuresByType {
-			ikIterOrder = append(ikIterOrder, key)
-		}
-
-		// We sort such that the failure index across runs of `cmd-plan` interactive mode will pull
-		// out the same error. This does not have to be sorted in string order. That's just a
-		// convenient stable comparison for now.
-		slices.Sort(ikIterOrder)
-	}
-
-	stdinReader := bufio.NewReader(os.Stdin)
-	render := true
-	for {
-		if render {
-			if planErr == nil {
-				if err := visualize(ctx, req, plan, vizLogger, showPoses); err != nil {
-					return err
-				}
-			} else {
-				if ikErr != nil {
-					logger.Println("Plan error:", ikErr.OutputString(true))
-				} else {
-					logger.Println("Plan error:", planErr)
-				}
-			}
-			render = false
-		}
-
-		//nolint: forbidigo
-		fmt.Print("$ ") // `logger.Print` seems to add a newline.
-		cmd, err := stdinReader.ReadString('\n')
-		cmd = strings.TrimSpace(cmd)
-		switch {
-		case err != nil && errors.Is(err, io.EOF):
-			logger.Println("\nExiting...")
-			return nil
-		case cmd == "quit":
-			logger.Println("Exiting...")
-			return nil
-		case cmd == "h" || cmd == "help":
-			logger.Println("r, render")
-			logger.Println("-  Rerender the selected motion plan.")
-			logger.Println()
-			logger.Println("le, list errors")
-			logger.Println("-  If there were no IK solutions that satisfied constraints,",
-				"this will list all of the failures grouped by error string.")
-			logger.Println()
-			logger.Println("de, detailed errors")
-			logger.Println("-  If there were no IK solutions that satisfied constraints,",
-				"this will list the configuration for each failed solution.")
-			logger.Println()
-			logger.Println("sg, show goals")
-			logger.Println("-  show the goals in viz tool")
-			logger.Println()
-			logger.Println("re, render error <number>")
-			logger.Println("-  Renders the configuration of a failed solution.")
-			logger.Println()
-			logger.Println("`quit` or Ctrl-d to exit")
-		case cmd == "render" || cmd == "r":
-			logger.Println("Rendering motion plan")
-			render = true
-		case cmd == "list errors" || cmd == "le":
-			if ikErr == nil {
-				logger.Println("The error was not an IK error. No further diagnostics.")
-				logger.Println("  Err:", planErr)
-				continue
-			}
-
-			logger.Println("Listing errors:")
-			for _, errStr := range ikIterOrder {
-				failedSolutions := ikErr.FailuresByType[errStr]
-				logger.Printf("  Err: %q Count: %v", errStr, len(failedSolutions))
-			}
-		case cmd == "detailed errors" || cmd == "de":
-			if ikErr == nil {
-				logger.Println("The error was not an IK error. No further diagnostics.")
-				logger.Println("  Err:", planErr)
-				continue
-			}
-
-			logger.Println("Listing errors:")
-			idxCounter := 1
-			for _, errStr := range ikIterOrder {
-				failedConfigurations := ikErr.FailuresByType[errStr]
-				logger.Printf("  Err: %q Count: %v", errStr, len(failedConfigurations))
-				for _, configuration := range failedConfigurations {
-					logger.Printf("    %d Inputs: %v", idxCounter, configuration)
-					idxCounter++
-				}
-			}
-		case cmd == "show goals" || cmd == "sg":
-			for gi, goalPlanState := range req.Goals {
-				poses, err := goalPlanState.ComputePoses(context.Background(), req.FrameSystem)
-				if err != nil {
-					return err
-				}
-				for pi, poseValue := range poses {
-					poseInWorldFrame := poseValue.Transform(
-						referenceframe.NewPoseInFrame(
-							req.FrameSystem.World().Name(),
-							spatialmath.NewZeroPose(),
-						),
-					).(*referenceframe.PoseInFrame)
-					sphere, err := spatialmath.NewSphere(poseInWorldFrame.Pose(), 10, fmt.Sprintf("goal-%d-%v", gi, pi))
-					if err != nil {
-						return err
-					}
-					if _, err := vizapi.DrawGeometry(vizapi.DrawGeometryOptions{
-						Geometry: sphere,
-						Color:    draw.ColorFromName("blue"),
-					}); err != nil {
-						return err
-					}
-				}
-			}
-
-		case strings.HasPrefix(cmd, "render error ") || strings.HasPrefix(cmd, "re "):
-			pieces := strings.Split(cmd, " ")
-			errorNumberStr := pieces[len(pieces)-1]
-			errorNumber, err := strconv.Atoi(errorNumberStr)
-			if err != nil {
-				logger.Printf("Failed to parse error number. Val: %v Err: %v", errorNumberStr, err)
-				logger.Println("Usage: `re <error number>`")
-			}
-
-			idxCounter := 1
-		searchLoop:
-			for _, errStr := range ikIterOrder {
-				failedConfigurations := ikErr.FailuresByType[errStr]
-				for _, configuration := range failedConfigurations {
-					if idxCounter != errorNumber {
-						idxCounter++
-						continue
-					}
-
-					logger.Println("Rendering failed solution")
-					logger.Println("  Err:", errStr)
-					logger.Println("  Inputs:", configuration)
-					if _, err := vizapi.DrawFrameSystem(vizapi.DrawFrameSystemOptions{
-						FrameSystem: req.FrameSystem,
-						Inputs:      configuration.ToFrameSystemInputs(),
-						Colors:      colors,
-					}); err != nil {
-						return err
-					}
-					break searchLoop
-				}
-			}
-
-		case len(cmd) == 0:
-		default:
-			logger.Println("Unknown command. Type `h` for help.")
-		}
-	}
 }
 
 func getFullTrajectoryByComponent(plan motionplan.Plan) map[string][][]referenceframe.Input {
