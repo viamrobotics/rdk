@@ -24,6 +24,7 @@ import (
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/motionplan"
 	"go.viam.com/rdk/motionplan/armplanning"
+	"go.viam.com/rdk/motionplan/armplanning/viz"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/spatialmath"
 )
@@ -74,17 +75,6 @@ var (
 // trajectoryMu serializes trajectory playback. beginRender only cancels the previous render; without
 // this the new render's first draws could interleave with the old one's last in-flight frame.
 var trajectoryMu sync.Mutex
-
-// sleepOrCancel waits for the frame period, returning early when ctx is cancelled.
-func sleepOrCancel(ctx context.Context, duration time.Duration) {
-	timer := time.NewTimer(duration)
-	defer timer.Stop()
-
-	select {
-	case <-ctx.Done():
-	case <-timer.C:
-	}
-}
 
 func beginRender() context.Context {
 	renderMu.Lock()
@@ -1666,11 +1656,13 @@ func drawCandidatePose(req *armplanning.PlanRequest, candidatePoses []spatialmat
 // It bails out early (without error) if ctx is cancelled by a newer render.
 // visualizeLinearTrajectory assumes the file's world state and frame system are already
 // established in the visualizer (by an earlier renderState call) and only needs to move the
-// frame system through steps — it deliberately does not call vizapi.RemoveAll first. DrawWorldState
+// frame system through steps — it deliberately does not clear the visualizer first. DrawWorldState
 // and DrawFrameSystem key each entity's identity by stable data (obstacle/frame name + parent), so
 // redrawing the same file's scene updates those entities in place rather than requiring a full
 // clear-then-redraw, which would otherwise leave the scene empty for a beat every render.
-func visualizeLinearTrajectory(ctx context.Context, req *armplanning.PlanRequest, steps []*referenceframe.LinearInputs) error {
+func visualizeLinearTrajectory(
+	ctx context.Context, req *armplanning.PlanRequest, steps []*referenceframe.LinearInputs, logger logging.Logger,
+) error {
 	trajectoryMu.Lock()
 	defer trajectoryMu.Unlock()
 
@@ -1678,63 +1670,16 @@ func visualizeLinearTrajectory(ctx context.Context, req *armplanning.PlanRequest
 		return nil
 	}
 
-	startInputs := req.StartState.Configuration()
-	if _, err := vizapi.DrawWorldState(vizapi.DrawWorldStateOptions{
-		WorldState:  req.GetWorldState(),
-		FrameSystem: req.FrameSystem,
-		Inputs:      startInputs,
-	}); err != nil {
-		return err
+	plan := motionplan.NewSimplePlan(nil, motionplan.TrajectoryFromLinearInputs(steps))
+	err := viz.Visualize(ctx, req, plan, viz.Options{
+		FramePeriod:   renderFramePeriod,
+		GoalPosesID:   goalPosesEntityID,
+		GoalPosesName: "goal-poses",
+	}, logger)
+	if ctx.Err() != nil {
+		return nil
 	}
-	if _, err := vizapi.DrawFrameSystem(vizapi.DrawFrameSystemOptions{
-		FrameSystem: req.FrameSystem,
-		Inputs:      startInputs,
-	}); err != nil {
-		return err
-	}
-	if err := drawGoalPoses(req); err != nil {
-		return err
-	}
-	for idx, step := range steps {
-		if ctx.Err() != nil {
-			return nil
-		}
-		if idx > 0 {
-			midPoints, err := motionplan.InterpolateSegmentFS(
-				&motionplan.SegmentFS{
-					StartConfiguration: steps[idx-1],
-					EndConfiguration:   step,
-					FS:                 req.FrameSystem,
-				}, 2,
-			)
-			if err != nil {
-				return err
-			}
-			for _, mp := range midPoints {
-				if ctx.Err() != nil {
-					return nil
-				}
-				if _, err := vizapi.DrawFrameSystem(vizapi.DrawFrameSystemOptions{
-					FrameSystem: req.FrameSystem,
-					Inputs:      mp.ToFrameSystemInputs(),
-				}); err != nil {
-					return err
-				}
-				sleepOrCancel(ctx, renderFramePeriod)
-			}
-		}
-		if ctx.Err() != nil {
-			return nil
-		}
-		if _, err := vizapi.DrawFrameSystem(vizapi.DrawFrameSystemOptions{
-			FrameSystem: req.FrameSystem,
-			Inputs:      step.ToFrameSystemInputs(),
-		}); err != nil {
-			return err
-		}
-		sleepOrCancel(ctx, renderFramePeriod)
-	}
-	return nil
+	return err
 }
 
 // executedTrajectory returns the recorded plan's trajectory as visualizer-ready configurations,
@@ -2295,7 +2240,7 @@ func handleRenderPlan(logger logging.Logger) http.HandlerFunc {
 			steps[idx] = li
 		}
 		ctx := beginRender()
-		if err := visualizeLinearTrajectory(ctx, req, steps); err != nil {
+		if err := visualizeLinearTrajectory(ctx, req, steps, logger); err != nil {
 			logger.Warnf("visualization failed (motion-tools server may not be running): %v", err)
 		}
 	}
@@ -2323,7 +2268,7 @@ func handleRenderExecutedPlan(logger logging.Logger) http.HandlerFunc {
 			return
 		}
 		ctx := beginRender()
-		if err := visualizeLinearTrajectory(ctx, req, steps); err != nil {
+		if err := visualizeLinearTrajectory(ctx, req, steps, logger); err != nil {
 			logger.Warnf("visualization failed (motion-tools server may not be running): %v", err)
 		}
 	}

@@ -36,7 +36,7 @@ import (
 	"strings"
 	"time"
 
-	viz "github.com/viam-labs/motion-tools/client/api"
+	vizapi "github.com/viam-labs/motion-tools/client/api"
 	"github.com/viam-labs/motion-tools/draw"
 	otelresource "go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -49,6 +49,7 @@ import (
 	"go.viam.com/rdk/motionplan"
 	"go.viam.com/rdk/motionplan/armplanning"
 	"go.viam.com/rdk/motionplan/armplanning/mpserver"
+	"go.viam.com/rdk/motionplan/armplanning/viz"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/robot"
 	"go.viam.com/rdk/robot/client"
@@ -784,7 +785,7 @@ func (r *runner) finishStep(
 	}
 
 	if r.opts.interactive {
-		if err := doInteractive(req, plan, planErr, r.mylog, r.opts.showPoses); err != nil {
+		if err := doInteractive(ctx, req, plan, planErr, r.mylog, r.logger, r.opts.showPoses); err != nil {
 			r.logger.Fatal("Interactive mode failed:", err)
 		}
 		if planErr != nil {
@@ -829,7 +830,7 @@ func (r *runner) finishStep(
 	r.reportPlan(req, plan, meta, s.origPlan, res)
 
 	for i := 0; !r.opts.noViz && i < r.opts.loop; i++ {
-		if err := visualize(req, plan, r.mylog, r.opts.showPoses); err != nil {
+		if err := visualize(ctx, req, plan, r.logger, r.opts.showPoses); err != nil {
 			r.mylog.Println("Couldn't visualize motion plan. Motion-tools server is probably not running. Skipping. Err:", err)
 			break
 		}
@@ -1277,7 +1278,7 @@ func obstacleColors(
 
 // drawScene clears the visualizer and draws the obstacles and the frame system at inputs.
 func drawScene(req *armplanning.PlanRequest, inputs referenceframe.FrameSystemInputs, colors map[string]draw.Color) error {
-	if _, err := viz.RemoveAll(); err != nil {
+	if _, err := vizapi.RemoveAll(); err != nil {
 		return err
 	}
 
@@ -1286,7 +1287,7 @@ func drawScene(req *armplanning.PlanRequest, inputs referenceframe.FrameSystemIn
 	if err != nil {
 		return err
 	}
-	if _, err := viz.DrawWorldState(viz.DrawWorldStateOptions{
+	if _, err := vizapi.DrawWorldState(vizapi.DrawWorldStateOptions{
 		WorldState:  worldState,
 		FrameSystem: req.FrameSystem,
 		Inputs:      inputs,
@@ -1295,7 +1296,7 @@ func drawScene(req *armplanning.PlanRequest, inputs referenceframe.FrameSystemIn
 		return err
 	}
 
-	_, err = viz.DrawFrameSystem(viz.DrawFrameSystemOptions{
+	_, err = vizapi.DrawFrameSystem(vizapi.DrawFrameSystemOptions{
 		FrameSystem: req.FrameSystem,
 		Inputs:      inputs,
 		Colors:      colors,
@@ -1303,146 +1304,39 @@ func drawScene(req *armplanning.PlanRequest, inputs referenceframe.FrameSystemIn
 	return err
 }
 
-func visualize(req *armplanning.PlanRequest, plan motionplan.Plan, mylog *log.Logger, showPoses bool) error {
-	renderFramePeriod := 5 * time.Millisecond
-
+// visualize renders the plan, colored by what each frame and obstacle is, in the motion-tools
+// visualizer.
+func visualize(
+	ctx context.Context, req *armplanning.PlanRequest, plan motionplan.Plan, logger logging.Logger, showPoses bool,
+) error {
 	startInputs := req.StartState.Configuration()
-	colors, err := frameColors(req.FrameSystem, startInputs, allowedCollisionNames(req.Constraints))
+	allowed := allowedCollisionNames(req.Constraints)
+	frameColorsByName, err := frameColors(req.FrameSystem, startInputs, allowed)
 	if err != nil {
 		return err
 	}
-	if err := drawScene(req, startInputs, colors); err != nil {
+	obstacles, err := obstacleColors(req.GetWorldState(), req.FrameSystem, startInputs, allowed)
+	if err != nil {
 		return err
 	}
 
-	if err := drawGoalPoses(req); err != nil {
-		return err
-	}
-
-	if showPoses {
-		isMovingFrame := func(frameName string) bool {
-			return classifyFrame(req.FrameSystem, frameName) != frameStatic
-		}
-
-		// Draw shadows for path positions - moving components and their descendants
-		// Alternate colors to distinguish different path positions
-		shadowColors := []string{"blue", "red"}
-		for idx := range plan.Path() {
-			gifs, err := referenceframe.FrameSystemGeometries(req.FrameSystem, plan.Trajectory()[idx])
-			if err != nil {
-				return err
-			}
-			// Pick color for this path position (alternating)
-			shadowColor := shadowColors[idx%len(shadowColors)]
-
-			// Draw shadows only for moving frames and their descendants
-			for frameName, gif := range gifs {
-				// Skip if this frame and all ancestors are static
-				if !isMovingFrame(frameName) {
-					continue
-				}
-
-				// Create copies with unique labels to not interfere with animation
-				shadowGeometries := make([]spatialmath.Geometry, len(gif.Geometries()))
-				for i, geom := range gif.Geometries() {
-					// Copy geometry without additional transformation (identity transform)
-					shadowGeom := geom.Transform(spatialmath.NewZeroPose())
-					shadowGeom.SetLabel(fmt.Sprintf("shadow_%d_%s_%d", idx, geom.Label(), i))
-					shadowGeometries[i] = shadowGeom
-				}
-				// Use the original parent frame from gif
-				shadowGIF := referenceframe.NewGeometriesInFrame(gif.Parent(), shadowGeometries)
-				colors := make([]draw.Color, len(shadowGeometries))
-				for i := range colors {
-					colors[i] = draw.ColorFromName(shadowColor)
-				}
-				if _, err := viz.DrawGeometriesInFrame(viz.DrawGeometriesInFrameOptions{
-					Geometries: shadowGIF,
-					Colors:     colors,
-				}); err != nil {
-					return err
-				}
-			}
-		}
-	}
-
-	// Now animate through the path
-	for idx := range plan.Path() {
-		if idx > 0 {
-			midPoints, err := motionplan.InterpolateSegmentFS(
-				&motionplan.SegmentFS{
-					StartConfiguration: plan.Trajectory()[idx-1].ToLinearInputs(),
-					EndConfiguration:   plan.Trajectory()[idx].ToLinearInputs(),
-					FS:                 req.FrameSystem,
-				}, 2,
-			)
-			if err != nil {
-				return err
-			}
-
-			for _, mp := range midPoints {
-				if _, err := viz.DrawFrameSystem(viz.DrawFrameSystemOptions{
-					FrameSystem: req.FrameSystem,
-					Inputs:      mp.ToFrameSystemInputs(),
-					Colors:      colors,
-				}); err != nil {
-					return err
-				}
-
-				time.Sleep(renderFramePeriod)
-			}
-		}
-
-		if _, err := viz.DrawFrameSystem(viz.DrawFrameSystemOptions{
-			FrameSystem: req.FrameSystem,
-			Inputs:      plan.Trajectory()[idx],
-			Colors:      colors,
-		}); err != nil {
-			return err
-		}
-
-		if idx == 0 {
-			mylog.Println("Rendering motion plan. Num steps:", len(plan.Path()))
-		}
-
-		time.Sleep(renderFramePeriod)
-	}
-
-	return nil
+	return viz.Visualize(ctx, req, plan, viz.Options{
+		ClearScene:     true,
+		ShowShadows:    showPoses,
+		FrameColors:    frameColorsByName,
+		ObstacleColors: obstacles,
+	}, logger)
 }
 
-func drawGoalPoses(req *armplanning.PlanRequest) error {
-	var goalPoses []spatialmath.Pose
-	for _, goalPlanState := range req.Goals {
-		poses, err := goalPlanState.ComputePoses(context.Background(), req.FrameSystem)
-		if err != nil {
-			return err
-		}
-
-		for _, poseValue := range poses {
-			// Dan: This is my guess on how to assure the goal pose is in the world reference
-			// frame.
-			poseInWorldFrame := poseValue.Transform(
-				referenceframe.NewPoseInFrame(
-					req.FrameSystem.World().Name(),
-					spatialmath.NewZeroPose(),
-				),
-			).(*referenceframe.PoseInFrame)
-			goalPoses = append(goalPoses, poseInWorldFrame.Pose())
-		}
-	}
-
-	if _, err := viz.DrawPosesAsArrows(viz.DrawPosesAsArrowsOptions{
-		Poses:  goalPoses,
-		Colors: []draw.Color{draw.ColorFromName("blue")},
-	}); err != nil {
-		return err
-	}
-
-	return nil
-}
-
-func doInteractive(req *armplanning.PlanRequest, plan motionplan.Plan, planErr error, logger *log.Logger, showPoses bool) error {
+func doInteractive(
+	ctx context.Context,
+	req *armplanning.PlanRequest,
+	plan motionplan.Plan,
+	planErr error,
+	logger *log.Logger,
+	vizLogger logging.Logger,
+	showPoses bool,
+) error {
 	var ikErr *armplanning.IkConstraintError
 	errors.As(planErr, &ikErr)
 	colors, err := frameColors(req.FrameSystem, req.StartState.Configuration(), allowedCollisionNames(req.Constraints))
@@ -1472,7 +1366,7 @@ func doInteractive(req *armplanning.PlanRequest, plan motionplan.Plan, planErr e
 	for {
 		if render {
 			if planErr == nil {
-				if err := visualize(req, plan, logger, showPoses); err != nil {
+				if err := visualize(ctx, req, plan, vizLogger, showPoses); err != nil {
 					return err
 				}
 			} else {
@@ -1564,7 +1458,7 @@ func doInteractive(req *armplanning.PlanRequest, plan motionplan.Plan, planErr e
 					if err != nil {
 						return err
 					}
-					if _, err := viz.DrawGeometry(viz.DrawGeometryOptions{
+					if _, err := vizapi.DrawGeometry(vizapi.DrawGeometryOptions{
 						Geometry: sphere,
 						Color:    draw.ColorFromName("blue"),
 					}); err != nil {
@@ -1595,7 +1489,7 @@ func doInteractive(req *armplanning.PlanRequest, plan motionplan.Plan, planErr e
 					logger.Println("Rendering failed solution")
 					logger.Println("  Err:", errStr)
 					logger.Println("  Inputs:", configuration)
-					if _, err := viz.DrawFrameSystem(viz.DrawFrameSystemOptions{
+					if _, err := vizapi.DrawFrameSystem(vizapi.DrawFrameSystemOptions{
 						FrameSystem: req.FrameSystem,
 						Inputs:      configuration.ToFrameSystemInputs(),
 						Colors:      colors,
