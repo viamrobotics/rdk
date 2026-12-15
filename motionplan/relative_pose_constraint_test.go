@@ -43,7 +43,7 @@ func TestRelativePoseConstraintSurvivesTopoSetup(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			constraints := NewEmptyConstraints()
 			constraints.RelativePoseConstraint = []RelativePoseConstraint{{
-				FrameA: "a", FrameB: "b", PositionToleranceMM: 1, OrientationToleranceDegs: 1,
+				FrameA: "a", FrameB: "b", Offset: spatial.NewZeroPose(), PositionToleranceMM: 1, OrientationToleranceDegs: 1,
 			}}
 			if tc.orientation {
 				constraints.AddOrientationConstraint(OrientationConstraint{OrientationToleranceDegs: 5})
@@ -63,39 +63,15 @@ func TestRelativePoseConstraintSurvivesTopoSetup(t *testing.T) {
 	}
 }
 
-func TestRelativePoseDefaultOffsetIsTheStartOffset(t *testing.T) {
-	ctx := context.Background()
-	fs, cfg := twoSliders(t)
-	poses := referenceframe.FrameSystemPoses{"a": referenceframe.NewPoseInFrame(referenceframe.World, spatial.NewZeroPose())}
-	constraints := NewEmptyConstraints()
-	constraints.RelativePoseConstraint = []RelativePoseConstraint{{
-		FrameA: "a", FrameB: "b", PositionToleranceMM: 1, OrientationToleranceDegs: 1,
-	}}
-
-	c, err := NewConstraintChecker(
-		1.0, constraints, poses, poses, fs,
-		[]spatial.Geometry{}, []spatial.Geometry{}, nil, cfg(0, 40), nil, logging.NewTestLogger(t), nil,
-	)
-	test.That(t, err, test.ShouldBeNil)
-	_, err = c.CheckStateFSConstraints(ctx, &StateFS{Configuration: cfg(10, 50.5), FS: fs})
-	test.That(t, err, test.ShouldBeNil)
-	// The frames coincide here, which is wrong: the 40 mm gap from the start is what has to hold.
-	_, err = c.CheckStateFSConstraints(ctx, &StateFS{Configuration: cfg(10, 10), FS: fs})
-	test.That(t, errors.Is(err, ErrRelativePoseConstraintViolated), test.ShouldBeTrue)
-}
-
-func TestRelativePoseGivenOffsetMustHoldAtTheStart(t *testing.T) {
+func TestRelativePoseCheckAt(t *testing.T) {
 	fs, cfg := twoSliders(t)
 	rp := RelativePoseConstraint{
 		FrameA: "a", FrameB: "b", Offset: spatial.NewPoseFromPoint(r3.Vector{X: 40}),
 		PositionToleranceMM: 1, OrientationToleranceDegs: 1,
 	}
-	_, err := rp.AnchorAt(fs, cfg(0, 40.5))
-	test.That(t, err, test.ShouldBeNil)
-
-	_, err = rp.AnchorAt(fs, cfg(0, 0))
-	test.That(t, errors.Is(err, ErrRelativePoseConstraintViolated), test.ShouldBeTrue)
-	test.That(t, err.Error(), test.ShouldContainSubstring, "at the start")
+	test.That(t, rp.CheckAt(fs, cfg(10, 50.5)), test.ShouldBeNil)
+	// The frames coincide here, which is wrong: the 40 mm offset is what has to hold.
+	test.That(t, errors.Is(rp.CheckAt(fs, cfg(10, 10)), ErrRelativePoseConstraintViolated), test.ShouldBeTrue)
 }
 
 func TestRelativePoseJSON(t *testing.T) {
@@ -117,15 +93,23 @@ func TestRelativePoseJSON(t *testing.T) {
 	test.That(t, out.RelativePoseConstraint[1].Offset, test.ShouldBeNil)
 }
 
-func TestRelativePoseCheckerRequiresTolerances(t *testing.T) {
+func TestRelativePoseCheckerValidates(t *testing.T) {
 	fs, cfg := twoSliders(t)
 	poses := referenceframe.FrameSystemPoses{"a": referenceframe.NewPoseInFrame(referenceframe.World, spatial.NewZeroPose())}
-	constraints := NewEmptyConstraints()
-	constraints.RelativePoseConstraint = []RelativePoseConstraint{{FrameA: "a", FrameB: "b", PositionToleranceMM: 1}}
-	_, err := NewConstraintChecker(
-		1.0, constraints, poses, poses, fs,
-		[]spatial.Geometry{}, []spatial.Geometry{}, nil, cfg(0, 0), nil, logging.NewTestLogger(t), nil,
-	)
-	test.That(t, err, test.ShouldNotBeNil)
-	test.That(t, err.Error(), test.ShouldContainSubstring, "have to be positive")
+	for _, tc := range []struct {
+		rp   RelativePoseConstraint
+		want string
+	}{
+		{RelativePoseConstraint{FrameA: "a", FrameB: "b", PositionToleranceMM: 1, OrientationToleranceDegs: 1}, "offset is required"},
+		{RelativePoseConstraint{FrameA: "a", FrameB: "b", Offset: spatial.NewZeroPose(), PositionToleranceMM: 1}, "have to be positive"},
+	} {
+		constraints := NewEmptyConstraints()
+		constraints.RelativePoseConstraint = []RelativePoseConstraint{tc.rp}
+		_, err := NewConstraintChecker(
+			1.0, constraints, poses, poses, fs,
+			[]spatial.Geometry{}, []spatial.Geometry{}, nil, cfg(0, 0), nil, logging.NewTestLogger(t), nil,
+		)
+		test.That(t, err, test.ShouldNotBeNil)
+		test.That(t, err.Error(), test.ShouldContainSubstring, tc.want)
+	}
 }

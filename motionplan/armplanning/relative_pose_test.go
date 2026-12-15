@@ -25,7 +25,7 @@ func readTwoArmRequest(t *testing.T) *PlanRequest {
 	return req
 }
 
-// relativePoseDrift is the furthest rp.FrameB strays from its start offset on rp.FrameA along the plan,
+// relativePoseDrift is the furthest rp.FrameB strays from rp.Offset on rp.FrameA along the plan,
 // sampled between steps too since the arms move in joint space there.
 func relativePoseDrift(
 	t *testing.T, req *PlanRequest, plan motionplan.Plan, rp motionplan.RelativePoseConstraint,
@@ -37,8 +37,6 @@ func relativePoseDrift(
 		test.That(t, err, test.ShouldBeNil)
 		return tf.(*frame.PoseInFrame).Pose()
 	}
-	start := req.StartState.LinearConfiguration()
-	offset := spatialmath.PoseBetween(pose(start, rp.FrameA), pose(start, rp.FrameB))
 
 	const substeps = 10
 	traj := plan.Trajectory()
@@ -53,7 +51,7 @@ func relativePoseDrift(
 				}
 				in.Put(name, v)
 			}
-			stepDistMM, stepAngleDegs := spatialmath.RelativePoseDeviation(pose(in, rp.FrameA), pose(in, rp.FrameB), offset)
+			stepDistMM, stepAngleDegs := spatialmath.RelativePoseDeviation(pose(in, rp.FrameA), pose(in, rp.FrameB), rp.Offset)
 			distMM, angleDegs = math.Max(distMM, stepDistMM), math.Max(angleDegs, stepAngleDegs)
 		}
 	}
@@ -105,7 +103,15 @@ func TestRelativePoseIsEnforced(t *testing.T) {
 	offsetOff.Constraints.RelativePoseConstraint[0].Offset = spatialmath.NewPoseFromPoint(r3.Vector{X: 100})
 	_, _, err = PlanMotion(ctx, logger, offsetOff)
 	test.That(t, errors.Is(err, motionplan.ErrRelativePoseConstraintViolated), test.ShouldBeTrue)
-	test.That(t, err.Error(), test.ShouldContainSubstring, "at the start")
+	test.That(t, err.Error(), test.ShouldContainSubstring, "start state")
+}
+
+func TestRelativePoseRequiresOffset(t *testing.T) {
+	req := readTwoArmRequest(t)
+	req.Constraints.RelativePoseConstraint[0].Offset = nil
+	_, _, err := PlanMotion(context.Background(), logging.NewTestLogger(t), req)
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldContainSubstring, "offset is required")
 }
 
 func TestRelativePoseRequiresTolerances(t *testing.T) {
@@ -124,6 +130,6 @@ func TestRelativePoseRequiresKnownFrames(t *testing.T) {
 		req := readTwoArmRequest(t)
 		edit(&req.Constraints.RelativePoseConstraint[0])
 		_, _, err := PlanMotion(context.Background(), logging.NewTestLogger(t), req)
-		test.That(t, err, test.ShouldBeError, frame.NewFrameMissingError("missing"))
+		test.That(t, err.Error(), test.ShouldContainSubstring, frame.NewFrameMissingError("missing").Error())
 	}
 }

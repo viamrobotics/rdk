@@ -294,12 +294,6 @@ func (psc *PlanSegmentContext) topoProjectionMetric() motionplan.StateFSMetric {
 		}
 	}
 
-	for _, rp := range relPoses {
-		if rp.Offset == nil {
-			panic(fmt.Errorf("relative-pose constraint between %s and %s reached the planner unanchored", rp.FrameA, rp.FrameB))
-		}
-	}
-
 	return func(state *motionplan.StateFS) float64 {
 		score := 0.0
 		for f := range psc.goalInWorld {

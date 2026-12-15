@@ -21,8 +21,7 @@ type RelativePoseConstraint struct {
 	FrameA string
 	FrameB string
 
-	// Offset is FrameB's pose in FrameA. Nil takes the offset at the start of each move; set it to hold one exact
-	// offset across moves.
+	// Offset is FrameB's pose in FrameA.
 	Offset spatialmath.Pose
 
 	// PositionToleranceMM and OrientationToleranceDegs have to be positive: with zero, no state would pass.
@@ -30,8 +29,11 @@ type RelativePoseConstraint struct {
 	OrientationToleranceDegs float64
 }
 
-// Validate checks that both tolerances are positive.
+// Validate checks that the offset is set and both tolerances are positive.
 func (c RelativePoseConstraint) Validate() error {
+	if c.Offset == nil {
+		return fmt.Errorf("relative pose constraint between %s and %s: offset is required", c.FrameA, c.FrameB)
+	}
 	if c.PositionToleranceMM <= 0 || c.OrientationToleranceDegs <= 0 {
 		return fmt.Errorf("relative pose constraint between %s and %s: position_tolerance_mm and orientation_tolerance_degs have to be positive",
 			c.FrameA, c.FrameB)
@@ -83,52 +85,31 @@ func (c *RelativePoseConstraint) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// AnchorAt sets Offset, when the request didn't set one, to the pose FrameB has relative to FrameA at startConf.
-// An Offset set in the request is kept, and startConf has to be within tolerance of it.
-func (c RelativePoseConstraint) AnchorAt(
-	fs *referenceframe.FrameSystem, startConf *referenceframe.LinearInputs,
-) (RelativePoseConstraint, error) {
-	poseA, err := fs.TransformToDQ(startConf, c.FrameA, referenceframe.World)
+// CheckAt returns an error if FrameB isn't within tolerance of Offset from FrameA at conf.
+func (c RelativePoseConstraint) CheckAt(fs *referenceframe.FrameSystem, conf *referenceframe.LinearInputs) error {
+	poseA, err := fs.TransformToDQ(conf, c.FrameA, referenceframe.World)
 	if err != nil {
-		return c, err
+		return err
 	}
-	poseB, err := fs.TransformToDQ(startConf, c.FrameB, referenceframe.World)
+	poseB, err := fs.TransformToDQ(conf, c.FrameB, referenceframe.World)
 	if err != nil {
-		return c, err
-	}
-	if c.Offset == nil {
-		c.Offset = spatialmath.PoseBetween(&poseA, &poseB)
-		return c, nil
+		return err
 	}
 	distMM, angleDegs := spatialmath.RelativePoseDeviation(&poseA, &poseB, c.Offset)
 	if distMM > c.PositionToleranceMM || angleDegs > c.OrientationToleranceDegs {
-		return c, fmt.Errorf("%w at the start: %s is %.2fmm / %.2f° from its offset on %s (tol %.2fmm / %.2f°)",
+		return fmt.Errorf("%w: %s is %.2fmm / %.2f° from its offset on %s (tolerance %.2fmm / %.2f°)",
 			ErrRelativePoseConstraintViolated, c.FrameB, distMM, angleDegs, c.FrameA, c.PositionToleranceMM, c.OrientationToleranceDegs)
 	}
-	return c, nil
+	return nil
 }
 
-// addRelativePoseConstraint chains an anchored relative-pose check ahead of the checker's topological
+// addRelativePoseConstraint chains a relative-pose check ahead of the checker's topological
 // constraints. Call it after addTopoConstraints, which replaces topoConstraint outright.
 func (c *ConstraintChecker) addRelativePoseConstraint(rp RelativePoseConstraint) {
 	prev := c.topoConstraint
 	c.topoConstraint = func(state *StateFS) error {
-		poseA, err := state.FS.TransformToDQ(state.Configuration, rp.FrameA, referenceframe.World)
-		if err != nil {
+		if err := rp.CheckAt(state.FS, state.Configuration); err != nil {
 			return err
-		}
-		poseB, err := state.FS.TransformToDQ(state.Configuration, rp.FrameB, referenceframe.World)
-		if err != nil {
-			return err
-		}
-		distMM, angleDegs := spatialmath.RelativePoseDeviation(&poseA, &poseB, rp.Offset)
-		if distMM > rp.PositionToleranceMM {
-			return fmt.Errorf("%w: %s and %s pos %.2fmm > tol %.2fmm",
-				ErrRelativePoseConstraintViolated, rp.FrameA, rp.FrameB, distMM, rp.PositionToleranceMM)
-		}
-		if angleDegs > rp.OrientationToleranceDegs {
-			return fmt.Errorf("%w: %s and %s ori %.2f° > tol %.2f°",
-				ErrRelativePoseConstraintViolated, rp.FrameA, rp.FrameB, angleDegs, rp.OrientationToleranceDegs)
 		}
 		if prev != nil {
 			return prev(state)
