@@ -4114,7 +4114,7 @@ Run this command from within the module directory.`,
 							Name: moduleFlagPublicNamespace,
 							Usage: "namespace or organization ID of module. " +
 								"must be either a valid organization ID, or a namespace that exists within a user organization. " +
-								"find both on your organization's Settings page on app.viam.com",
+								"find both on your organization's settings page",
 						},
 						&cli.StringFlag{
 							Name: generalFlagResourceSubtype,
