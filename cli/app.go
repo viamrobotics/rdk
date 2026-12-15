@@ -4033,7 +4033,7 @@ After creation, use 'viam module update' to push your new module to app.viam.com
 						},
 						&cli.StringFlag{
 							Name:  generalFlagOrgID,
-							Usage: "id of the organization that will host the module (alternative way of specifying the public namespace)",
+							Usage: "id of the organization that will host the module",
 						},
 						&cli.BoolFlag{
 							Name:  moduleCreateLocalOnly,
