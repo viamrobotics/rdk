@@ -2598,6 +2598,23 @@ func TestMachineStatus(t *testing.T) {
 			0,
 		},
 		{
+			"ready module with version",
+			robot.MachineStatus{
+				Config:    config.Revision{Revision: "rev1"},
+				Resources: []resource.Status{},
+				Modules: []modulestatus.Status{
+					{
+						Name:        "mod",
+						State:       modulestatus.ModuleStateReady,
+						LastUpdated: time.Unix(1700000000, 0).UTC(),
+						Version:     "1.2.3",
+					},
+				},
+				State: robot.StateRunning,
+			},
+			0,
+		},
+		{
 			"package statuses",
 			robot.MachineStatus{
 				Config:    config.Revision{Revision: "rev1"},

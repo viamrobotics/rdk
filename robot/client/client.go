@@ -1584,6 +1584,7 @@ func (rc *RobotClient) MachineStatus(ctx context.Context) (robot.MachineStatus, 
 				Name:                pbModStatus.GetModuleName(),
 				LastUpdated:         pbModStatus.GetLastUpdated().AsTime(),
 				ConsecutiveFailures: uint(pbModStatus.GetConsecutiveFailures()),
+				Version:             pbModStatus.GetVersion(),
 			}
 
 			switch pbModStatus.GetState() {
