@@ -230,7 +230,8 @@ func (svc *webService) UpdateUserPermissions(userPerms []config.UserPermission) 
 			if newAuth == nil {
 				return true
 			}
-			return newAuth.allowed(caller, addStreamMethod, name)
+			return newAuth.allowed(caller, addStreamMethod, name) &&
+				svc.authorizeForwardCallerStream(newAuth, caller.Identity, name) == nil
 		})
 	}
 }
