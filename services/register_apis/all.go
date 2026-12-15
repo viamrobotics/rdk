@@ -5,6 +5,7 @@ package registerapis
 import (
 	// Register services.
 	_ "go.viam.com/rdk/services/baseremotecontrol"
+	_ "go.viam.com/rdk/services/chatmodel"
 	_ "go.viam.com/rdk/services/datamanager"
 	_ "go.viam.com/rdk/services/discovery"
 	_ "go.viam.com/rdk/services/generic"

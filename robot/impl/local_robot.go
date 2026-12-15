@@ -238,6 +238,17 @@ func (r *localRobot) FindBySimpleNameAndAPI(name string, api resource.API) (reso
 	return resource.SubresourceForAPI(res, api), nil
 }
 
+// RemoteBySimpleName returns the configured remote serving the resource that owns name
+// machine-wide, or "" for a local resource. A resource of a nested remote belongs to the remote it
+// was reached through, since remote resources are recorded under the directly connected remote only.
+func (r *localRobot) RemoteBySimpleName(name string) (string, error) {
+	owner, err := r.manager.resources.FindBySimpleName(name)
+	if err != nil {
+		return "", err
+	}
+	return owner.Remote, nil
+}
+
 // ResourceByName returns a resource by name. It routes an api-specific name to FindBySimpleNameAndAPI
 // and a simple, API-less name to resourceBySimpleName. It is only called internally, for some
 // dependency calculation and session code.
@@ -665,6 +676,7 @@ func newWithResources(
 	r.webSvc = web.New(r, logger, rOpts.webOptions...)
 	if r.ftdc != nil {
 		r.ftdc.Add("web", r.webSvc.RequestCounter())
+		r.ftdc.Add("proxy_callers", r.webSvc.ProxyCallerStats())
 		r.ftdc.Add("large_messages", rprotoutils.LargeMessageStatser{})
 		r.ftdc.Add("remote_connections", remoteConnStatser{r.manager})
 	}
@@ -1754,7 +1766,11 @@ func dialRobotClient(
 	logger logging.Logger,
 	dialOpts ...rpc.DialOption,
 ) (*client.RobotClient, error) {
-	rOpts := []client.RobotClientOption{client.WithDialOptions(dialOpts...), client.WithRemoteName(config.Name)}
+	rOpts := []client.RobotClientOption{
+		client.WithDialOptions(dialOpts...),
+		client.WithRemoteName(config.Name),
+		client.WithForwardCaller(config.ForwardCaller),
+	}
 
 	if config.ConnectionCheckInterval != 0 {
 		rOpts = append(rOpts, client.WithCheckConnectedEvery(config.ConnectionCheckInterval))

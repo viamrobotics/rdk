@@ -47,7 +47,12 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      # This job only runs go list and finishes first, so its saved entries
+      # would be near-empty ones that the real builds then hit exactly.
       - uses: viamrobotics/rdk/.github/actions/go-cache@main
+        with:
+          save-modules: 'false'
+          save-build: 'false'
 
       - name: Determine which test suites can be skipped
         id: check
@@ -688,8 +693,10 @@ jobs:
       # Saves are skipped when:
       #   - the run is for a tag: the entry could not be restored by other refs
       #     but would still count against the repository cache quota.
-      #   - the run is for a pull request: those runs only get read access to
-      #     the cache, so the save is denied after compressing the whole entry.
+      #   - the run is for pull_request_target: it runs in the default branch's
+      #     cache scope while executing PR code, so GitHub gives it a read-only
+      #     cache token (cache-mode: read) and the save is denied after
+      #     compressing the whole entry.
       #   - the job was cancelled: the runner stops the docker CLI but not the
       #     container, which may still be writing into the cache dirs.
       # Failed test runs still save, since the build and module caches are valid.
@@ -697,7 +704,7 @@ jobs:
         if: >-
           !cancelled()
           && github.ref_type != 'tag'
-          && !startsWith(github.event_name, 'pull_request')
+          && github.event_name != 'pull_request_target'
           && steps.gocache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
@@ -709,7 +716,7 @@ jobs:
         if: >-
           !cancelled()
           && github.ref_type != 'tag'
-          && !startsWith(github.event_name, 'pull_request')
+          && github.event_name != 'pull_request_target'
           && steps.misecache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:

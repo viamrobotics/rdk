@@ -50,15 +50,15 @@ func TestRemoveUnauthorizedStreams(t *testing.T) {
 		logger: logger,
 		activePeerStreams: map[*webrtc.PeerConnection]map[string]*peerState{
 			pc: {
-				"cam-keep": {streamState: newClosedState(), senders: []*webrtc.RTPSender{keepSender}, authIdentity: keepID},
-				"cam-drop": {streamState: newClosedState(), senders: []*webrtc.RTPSender{dropSender}, authIdentity: dropID},
+				"cam-keep": {streamState: newClosedState(), senders: []*webrtc.RTPSender{keepSender}, authCaller: rdkgrpc.Caller{Identity: keepID}},
+				"cam-drop": {streamState: newClosedState(), senders: []*webrtc.RTPSender{dropSender}, authCaller: rdkgrpc.Caller{Identity: dropID}},
 			},
 		},
 	}
 
 	// Simulate a user_permissions change under which only keepID still has access.
-	server.RemoveUnauthorizedStreams(func(id rdkgrpc.Identity, _ string) bool {
-		return id == keepID
+	server.RemoveUnauthorizedStreams(func(caller rdkgrpc.Caller, _ string) bool {
+		return caller.Identity == keepID
 	})
 
 	remaining := server.activePeerStreams[pc]
