@@ -4,8 +4,8 @@ FROM ubuntu:focal
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PATH=/usr/local/go/bin:$PATH
 
-COPY etc/ensure-focal-deps.sh /tmp/ensure-focal-deps.sh
-RUN /tmp/ensure-focal-deps.sh && rm /tmp/ensure-focal-deps.sh
+COPY go.mod etc/ensure-focal-deps.sh /tmp/
+RUN /tmp/ensure-focal-deps.sh && rm /tmp/ensure-focal-deps.sh /tmp/go.mod
 
 # Unprivileged build user (uid/gid 1000) with passwordless sudo.
 RUN groupadd -g 1000 testbot \
