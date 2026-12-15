@@ -13,6 +13,8 @@ import (
 	commonpb "go.viam.com/api/common/v1"
 	"gonum.org/v1/gonum/num/dualquat"
 	"gonum.org/v1/gonum/num/quat"
+
+	"go.viam.com/rdk/utils"
 )
 
 // defaultDistanceEpsilon represents the acceptable discrepancy between two floats
@@ -114,6 +116,12 @@ func PoseBetween(a, b Pose) Pose {
 func PoseBetweenInverse(a, b Pose) Pose {
 	result := &DualQuaternion{DualQuaternionFromPose(b).Transformation(dualquat.ConjQuat(DualQuaternionFromPose(a).Number))}
 	return result
+}
+
+// RelativePoseDeviation is how far b is from a composed with offset, in mm and degrees.
+func RelativePoseDeviation(a, b, offset Pose) (distMM, angleDegs float64) {
+	delta := PoseDelta(Compose(a, offset), b)
+	return delta.Point().Norm(), math.Abs(utils.RadToDeg(QuatToR4AA(delta.Orientation().Quaternion()).Theta))
 }
 
 // PoseDelta returns the difference between two dualQuaternion. Useful for measuring distances, NOT to be used for spatial transformations.
