@@ -866,3 +866,44 @@ func TestBasicOctreePointsWithinRadius(t *testing.T) {
 		test.That(t, found, test.ShouldBeTrue)
 	}
 }
+
+func TestOctreePointRadiusCatchesAMeshPassingBetweenPoints(t *testing.T) {
+	// A sheet of points 1 mm apart, cutting through a closed mesh shaped like a 100x60x80 mm box.
+	pc := NewBasicPointCloud(0)
+	for x := -150.0; x <= 150; x++ {
+		for y := -150.0; y <= 150; y++ {
+			test.That(t, pc.Set(r3.Vector{X: x + 0.5, Y: y + 0.5, Z: 0.37}, NewBasicData()), test.ShouldBeNil)
+		}
+	}
+	octree, err := ToBasicOctree(pc, 0)
+	test.That(t, err, test.ShouldBeNil)
+
+	h := r3.Vector{X: 50, Y: 30, Z: 40}
+	c := func(sx, sy, sz float64) r3.Vector { return r3.Vector{X: sx * h.X, Y: sy * h.Y, Z: sz * h.Z} }
+	v := []r3.Vector{c(-1, -1, -1), c(1, -1, -1), c(1, 1, -1), c(-1, 1, -1), c(-1, -1, 1), c(1, -1, 1), c(1, 1, 1), c(-1, 1, 1)}
+	faces := [][3]int{{0, 1, 2}, {0, 2, 3}, {4, 6, 5}, {4, 7, 6}, {0, 4, 5}, {0, 5, 1}, {1, 5, 6}, {1, 6, 2}, {2, 6, 7}, {2, 7, 3}, {3, 7, 4}, {3, 4, 0}}
+	var tris []*spatialmath.Triangle
+	for _, f := range faces {
+		tris = append(tris, spatialmath.NewTriangle(v[f[0]], v[f[1]], v[f[2]]))
+	}
+	link := spatialmath.NewMesh(spatialmath.NewZeroPose(), tris, "link")
+
+	// Meshes are surfaces, so the points inside it don't touch it.
+	collides, _, err := octree.CollidesWith(link, 1e-8)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, collides, test.ShouldBeFalse)
+
+	octree.SetPointRadius(0.75)
+	collides, _, err = octree.CollidesWith(link, 1e-8)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, collides, test.ShouldBeTrue)
+	test.That(t, len(octree.PointsCollidingWith([]spatialmath.Geometry{link}, 1e-8)), test.ShouldBeGreaterThan, 0)
+
+	// Clearance is measured to the point's surface.
+	far, err := spatialmath.NewSphere(spatialmath.NewPoseFromPoint(r3.Vector{X: 0.5, Y: 0.5, Z: 10.37}), 1, "")
+	test.That(t, err, test.ShouldBeNil)
+	collides, dist, err := octree.CollidesWith(far, 1e-8)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, collides, test.ShouldBeFalse)
+	test.That(t, dist, test.ShouldAlmostEqual, 10-1-0.75, 1e-6)
+}

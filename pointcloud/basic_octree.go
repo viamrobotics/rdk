@@ -63,6 +63,9 @@ type BasicOctree struct {
 	toStore PointCloud // this is temporary when building when sideLength == -1
 
 	boxCache atomic.Pointer[spatialmath.Geometry]
+
+	// pointRadius gives every point this radius when colliding; see SetPointRadius.
+	pointRadius float64
 }
 
 // basicOctreeNode is a struct comprised of the type of node, children nodes (should they exist) and the pointcloud's
@@ -296,6 +299,17 @@ func (octree *BasicOctree) ToProtobuf() *commonpb.Geometry {
 // distance between the octree and input geometry. If there is a collision, a negative number is
 // returned.
 func (octree *BasicOctree) CollidesWith(geom spatialmath.Geometry, collisionBufferMM float64) (bool, float64, error) {
+	if octree.pointRadius <= 0 {
+		return octree.collidesWith(geom, collisionBufferMM)
+	}
+	collides, dist, err := octree.collidesWith(geom, collisionBufferMM+octree.pointRadius)
+	if err == nil && !collides {
+		dist -= octree.pointRadius
+	}
+	return collides, dist, err
+}
+
+func (octree *BasicOctree) collidesWith(geom spatialmath.Geometry, collisionBufferMM float64) (bool, float64, error) {
 	if octree.MaxVal() < octree.confidenceThreshold {
 		return false, collisionBufferMM, nil
 	}
@@ -331,7 +345,7 @@ func (octree *BasicOctree) CollidesWith(geom spatialmath.Geometry, collisionBuff
 		}
 		minDist := 1000000.0
 		for _, child := range octree.node.children {
-			collide, dist, err = child.CollidesWith(geom, collisionBufferMM)
+			collide, dist, err = child.collidesWith(geom, collisionBufferMM)
 			if err != nil {
 				return false, collisionBufferMM, err
 			}
@@ -457,8 +471,15 @@ func (octree *BasicOctree) PointsCollidingWith(geometries []spatialmath.Geometry
 	// them together, we pass an accumulator in, which greatly reduces the number of copies of data
 	// created.
 	results := []r3.Vector{}
-	octree.accumulatePointsCollidingWith(geometries, collisionBufferMM, &results)
+	octree.accumulatePointsCollidingWith(geometries, collisionBufferMM+max(octree.pointRadius, 0), &results)
 	return results
+}
+
+// SetPointRadius gives every point a radius when colliding. A geometry treated as a surface, such
+// as a mesh, can otherwise pass between the points of a cloud without coming within the collision
+// buffer of any of them; set the radius to about half the spacing between points.
+func (octree *BasicOctree) SetPointRadius(radiusMM float64) {
+	octree.pointRadius = radiusMM
 }
 
 // accumulatePointsCollidingWith is a helper function internal to PointsCollidingWith. It takes an
