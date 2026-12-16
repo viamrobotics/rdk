@@ -19,10 +19,13 @@ import (
 	"go.viam.com/rdk/spatialmath"
 )
 
-// fakeArm plays a streamed trajectory back in real time, so the monitor sees it move.
+// fakeArm plays a streamed trajectory back in real time, so the monitor sees it move. Like a
+// controller, its position follows the clock, not how promptly its goroutine is scheduled.
 type fakeArm struct {
 	mu        sync.Mutex
 	pos       []referenceframe.Input
+	playing   []arm.TrajectoryPoint
+	start     time.Time
 	received  []arm.TrajectoryPoint
 	streamErr error
 	// driftMM is added to the reported joint once the arm starts moving, to fake a grip slipping.
@@ -51,28 +54,59 @@ func (f *fakeArm) MoveThroughJointPositionsStreamed(
 	f.received = append(f.received, traj...)
 	f.extra = extra
 	f.moving = true
-	f.mu.Unlock()
 	if f.streamErr != nil {
+		f.mu.Unlock()
 		return f.streamErr
 	}
-	start := time.Now()
-	for _, p := range traj {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(p.Time - time.Since(start)):
-		}
-		f.mu.Lock()
-		f.pos = p.Positions
-		f.mu.Unlock()
+	// Play on the shared clock, as a driver that honors the start time does.
+	f.start = time.Now()
+	if us, ok := extra[StartAtExtraKey].(int64); ok {
+		f.start = time.UnixMicro(us)
 	}
-	return nil
+	f.playing = traj
+	end := f.start.Add(traj[len(traj)-1].Time)
+	f.mu.Unlock()
+
+	select {
+	case <-ctx.Done():
+		f.hold()
+		return ctx.Err()
+	case <-time.After(time.Until(end)):
+		f.hold()
+		return nil
+	}
+}
+
+// hold stops playback where the trajectory is now.
+func (f *fakeArm) hold() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pos = f.positionLocked()
+	f.playing = nil
+}
+
+func (f *fakeArm) positionLocked() []referenceframe.Input {
+	if f.playing == nil {
+		return f.pos
+	}
+	t := time.Since(f.start)
+	traj := f.playing
+	if t <= 0 {
+		return traj[0].Positions
+	}
+	for k := 1; k < len(traj); k++ {
+		if t <= traj[k].Time {
+			frac := float64(t-traj[k-1].Time) / float64(traj[k].Time-traj[k-1].Time)
+			return lerp(traj[k-1].Positions, traj[k].Positions, frac)
+		}
+	}
+	return traj[len(traj)-1].Positions
 }
 
 func (f *fakeArm) JointPositions(context.Context, map[string]interface{}) ([]referenceframe.Input, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := append([]referenceframe.Input{}, f.pos...)
+	out := append([]referenceframe.Input{}, f.positionLocked()...)
 	if f.moving {
 		out[0] += f.driftMM
 	}
@@ -290,4 +324,35 @@ func TestMoveUsesTheConfiguredStartLead(t *testing.T) {
 	_, err := Move(context.Background(), logger, fs, arms, cfg, testTrajectories(0, 0, 50, 100)...)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, a.extra[StartAtExtraKey].(int64), test.ShouldBeGreaterThanOrEqualTo, before+cfg.StartLead.Microseconds())
+}
+
+// worstJointAcc is the largest per-joint acceleration across any point of tp, from the joint
+// velocities over the segments on either side of it.
+func worstJointAcc(tp timedPath) float64 {
+	worst := 0.0
+	for k := 1; k+1 < len(tp.points); k++ {
+		dtIn := (tp.times[k] - tp.times[k-1]).Seconds()
+		dtOut := (tp.times[k+1] - tp.times[k]).Seconds()
+		for j := range tp.points[k] {
+			vIn := (tp.points[k][j] - tp.points[k-1][j]) / dtIn
+			vOut := (tp.points[k+1][j] - tp.points[k][j]) / dtOut
+			worst = math.Max(worst, math.Abs(vOut-vIn)/((dtIn+dtOut)/2))
+		}
+	}
+	return worst
+}
+
+// A joint that reverses, or a path that turns a corner, has to slow down there. Without a corner
+// limit both of these commanded about 80x the acceleration limit at the turn.
+func TestTimeSharedPathSlowsIntoCorners(t *testing.T) {
+	const maxAcc = 1.0
+	for _, path := range [][][]float64{
+		{{0}, {0.1}, {0}},
+		{{0, 0}, {0.2, 0}, {0.2, 0.2}},
+		{{0, 0}, {0.3, 0.1}},
+	} {
+		tp, err := timeSharedPath(path, 1, maxAcc)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, worstJointAcc(tp), test.ShouldBeLessThanOrEqualTo, maxAcc*1.01)
+	}
 }
