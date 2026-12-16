@@ -132,6 +132,7 @@ func periodTimeTrajectory(
 		if idx > 0 {
 			midPoints, err := motionplan.InterpolateSegmentFS(
 				&motionplan.SegmentFS{
+					//nolint:gosec
 					StartConfiguration: trajectory[idx-1].ToLinearInputs(),
 					EndConfiguration:   waypoint.ToLinearInputs(),
 					FS:                 fs,

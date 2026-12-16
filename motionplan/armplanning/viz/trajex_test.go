@@ -67,15 +67,15 @@ func TestResolveLimits(t *testing.T) {
 		"unknown": {Velocity: []float64{9}},
 	}
 
-	velocities, accelerations, err := limits.resolve([]string{"left", "right"}, []int{2, 1})
+	velocities, accelerations, err := limits.resolve(frameLayout{{name: "left", dofs: 2}, {name: "right", dofs: 1}})
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, velocities, test.ShouldResemble, []float64{2, 3, DefaultVelocityLimit})
 	test.That(t, accelerations, test.ShouldResemble, []float64{1, 1, 1})
 
 	limits.PerFrame["left"] = JointLimits{Velocity: []float64{2}}
-	_, _, err = limits.resolve([]string{"left"}, []int{2})
+	_, _, err = limits.resolve(frameLayout{{name: "left", dofs: 2}})
 	test.That(t, err, test.ShouldNotBeNil)
 
-	_, _, err = TrajexLimits{PathTolerance: 1}.resolve([]string{"left"}, []int{2})
+	_, _, err = TrajexLimits{PathTolerance: 1}.resolve(frameLayout{{name: "left", dofs: 2}})
 	test.That(t, err, test.ShouldNotBeNil)
 }

@@ -60,32 +60,26 @@ func trajexTimeTrajectory(waypoints []referenceframe.FrameSystemInputs, limits T
 		return nil, errors.New("no waypoints")
 	}
 
-	// Frames are flattened in sorted name order so samples can be mapped back.
-	frameNames := slices.Sorted(maps.Keys(waypoints[0]))
-	frameDoFs := make([]int, len(frameNames))
-	for idx, name := range frameNames {
-		frameDoFs[idx] = len(waypoints[0][name])
-	}
-
-	velLimits, accelLimits, err := limits.resolve(frameNames, frameDoFs)
+	layout := newFrameLayout(waypoints[0])
+	velLimits, accelLimits, err := limits.resolve(layout)
 	if err != nil {
 		return nil, err
 	}
 
 	flatWaypoints := make([][]float64, len(waypoints))
 	for waypointIdx, waypoint := range waypoints {
-		for _, name := range frameNames {
-			flatWaypoints[waypointIdx] = append(flatWaypoints[waypointIdx], waypoint[name]...)
+		for _, frame := range layout {
+			flatWaypoints[waypointIdx] = append(flatWaypoints[waypointIdx], waypoint[frame.name]...)
 		}
 	}
 
 	var timed []pvat
 	timeOffset := 0.0
 	for pieceIdx, piece := range splitAtCusps(flatWaypoints) {
-		pieceTimed, err := timePiece(piece, frameNames, frameDoFs, velLimits, accelLimits, limits.PathTolerance)
+		pieceTimed, err := timePiece(piece, layout, velLimits, accelLimits, limits.PathTolerance)
 		for fractionIdx := 0; err != nil && fractionIdx < len(simplifyFractions); fractionIdx++ {
 			simplified := simplifyPath(piece, simplifyFractions[fractionIdx]*limits.PathTolerance)
-			pieceTimed, err = timePiece(simplified, frameNames, frameDoFs, velLimits, accelLimits, limits.PathTolerance)
+			pieceTimed, err = timePiece(simplified, layout, velLimits, accelLimits, limits.PathTolerance)
 		}
 		if err != nil {
 			return nil, err
@@ -108,26 +102,45 @@ func trajexTimeTrajectory(waypoints []referenceframe.FrameSystemInputs, limits T
 	return timed, nil
 }
 
-// resolve expands the limits to one velocity and one acceleration per degree of freedom, laid out
-// frame after frame in the order of frameNames. frameDoFs is each frame's degrees of freedom.
-func (limits TrajexLimits) resolve(frameNames []string, frameDoFs []int) (velocities, accelerations []float64, err error) {
+// frameDoFs is how many degrees of freedom a frame has.
+type frameDoFs struct {
+	name string
+	dofs int
+}
+
+// frameLayout is how a configuration of the whole frame system is flattened for trajex: frame after
+// frame, in sorted name order.
+type frameLayout []frameDoFs
+
+func newFrameLayout(inputs referenceframe.FrameSystemInputs) frameLayout {
+	var layout frameLayout
+	for _, name := range slices.Sorted(maps.Keys(inputs)) {
+		layout = append(layout, frameDoFs{name: name, dofs: len(inputs[name])})
+	}
+
+	return layout
+}
+
+// resolve expands the limits to one velocity and one acceleration per degree of freedom, in the
+// order of layout.
+func (limits TrajexLimits) resolve(layout frameLayout) (velocities, accelerations []float64, err error) {
 	if limits.PathTolerance <= 0 {
 		return nil, nil, errors.New("trajex path tolerance must be positive")
 	}
 
-	for frameIdx, name := range frameNames {
-		perFrame := limits.PerFrame[name]
+	for _, frame := range layout {
+		perFrame := limits.PerFrame[frame.name]
 		for _, check := range []struct {
 			kind     string
 			override []float64
 		}{{"velocity", perFrame.Velocity}, {"acceleration", perFrame.Acceleration}} {
-			if check.override != nil && len(check.override) != frameDoFs[frameIdx] {
+			if check.override != nil && len(check.override) != frame.dofs {
 				return nil, nil, fmt.Errorf("frame %q has %d degrees of freedom but %d %s limits",
-					name, frameDoFs[frameIdx], len(check.override), check.kind)
+					frame.name, frame.dofs, len(check.override), check.kind)
 			}
 		}
 
-		for dofIdx := 0; dofIdx < frameDoFs[frameIdx]; dofIdx++ {
+		for dofIdx := 0; dofIdx < frame.dofs; dofIdx++ {
 			velocity, acceleration := limits.Velocity, limits.Acceleration
 			if perFrame.Velocity != nil {
 				velocity = perFrame.Velocity[dofIdx]
@@ -137,7 +150,7 @@ func (limits TrajexLimits) resolve(frameNames []string, frameDoFs []int) (veloci
 			}
 			if velocity <= 0 || acceleration <= 0 {
 				return nil, nil, fmt.Errorf("frame %q joint %d needs positive limits, have velocity %v and acceleration %v",
-					name, dofIdx, velocity, acceleration)
+					frame.name, dofIdx, velocity, acceleration)
 			}
 
 			velocities = append(velocities, velocity)
@@ -236,7 +249,7 @@ func maxAbsDiff(left, right []float64) float64 {
 // timePiece runs a single cusp-free piece of the path through trajex. The limits hold one entry per
 // degree of freedom, frame after frame.
 func timePiece(
-	piece [][]float64, frameNames []string, frameDoFs []int, velLimits, accelLimits []float64, pathTolerance float64,
+	piece [][]float64, layout frameLayout, velLimits, accelLimits []float64, pathTolerance float64,
 ) ([]pvat, error) {
 	numDoF := len(piece[0])
 
@@ -286,9 +299,9 @@ func timePiece(
 		for kindIdx := range states {
 			states[kindIdx] = referenceframe.FrameSystemInputs{}
 			offset := sampleIdx * numDoF
-			for nameIdx, name := range frameNames {
-				states[kindIdx][name] = slices.Clone(perDoF[kindIdx][offset : offset+frameDoFs[nameIdx]])
-				offset += frameDoFs[nameIdx]
+			for _, frame := range layout {
+				states[kindIdx][frame.name] = slices.Clone(perDoF[kindIdx][offset : offset+frame.dofs])
+				offset += frame.dofs
 			}
 		}
 		timed[sampleIdx].Position, timed[sampleIdx].Velocity, timed[sampleIdx].Acceleration = states[0], states[1], states[2]
