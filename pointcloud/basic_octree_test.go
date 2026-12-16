@@ -881,7 +881,10 @@ func TestOctreePointRadiusCatchesAMeshPassingBetweenPoints(t *testing.T) {
 	h := r3.Vector{X: 50, Y: 30, Z: 40}
 	c := func(sx, sy, sz float64) r3.Vector { return r3.Vector{X: sx * h.X, Y: sy * h.Y, Z: sz * h.Z} }
 	v := []r3.Vector{c(-1, -1, -1), c(1, -1, -1), c(1, 1, -1), c(-1, 1, -1), c(-1, -1, 1), c(1, -1, 1), c(1, 1, 1), c(-1, 1, 1)}
-	faces := [][3]int{{0, 1, 2}, {0, 2, 3}, {4, 6, 5}, {4, 7, 6}, {0, 4, 5}, {0, 5, 1}, {1, 5, 6}, {1, 6, 2}, {2, 6, 7}, {2, 7, 3}, {3, 7, 4}, {3, 4, 0}}
+	faces := [][3]int{
+		{0, 1, 2}, {0, 2, 3}, {4, 6, 5}, {4, 7, 6}, {0, 4, 5}, {0, 5, 1},
+		{1, 5, 6}, {1, 6, 2}, {2, 6, 7}, {2, 7, 3}, {3, 7, 4}, {3, 4, 0},
+	}
 	var tris []*spatialmath.Triangle
 	for _, f := range faces {
 		tris = append(tris, spatialmath.NewTriangle(v[f[0]], v[f[1]], v[f[2]]))
