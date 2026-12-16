@@ -47,10 +47,10 @@ type op struct {
 	trajectory []arm.TrajectoryPoint
 }
 
-// fire releases every op at once with one shared start time and returns when all finish, the
-// first error, or a timeout. slack is how long past the last trajectory point to wait before
-// calling an arm wedged.
-func fire(ctx context.Context, ops []op, slack time.Duration) error {
+// fire releases every op at once with one shared start time, lead from now (startLead when zero),
+// and returns when all finish, the first error, or a timeout. slack is how long past the last
+// trajectory point to wait before calling an arm wedged.
+func fire(ctx context.Context, ops []op, lead, slack time.Duration) error {
 	if len(ops) == 0 {
 		return errNoOps
 	}
@@ -62,7 +62,10 @@ func fire(ctx context.Context, ops []op, slack time.Duration) error {
 	for _, o := range ops {
 		points = max(points, len(o.trajectory))
 	}
-	startAt := time.Now().Add(startLead(points))
+	if lead <= 0 {
+		lead = startLead(points)
+	}
+	startAt := time.Now().Add(lead)
 
 	signal := make(chan struct{})
 	var firstErr error

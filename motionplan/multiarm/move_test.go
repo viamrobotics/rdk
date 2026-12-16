@@ -278,3 +278,16 @@ func TestTimeSharedPathRespectsLimitsAndRestsAtEnds(t *testing.T) {
 	test.That(t, times[1]-times[0], test.ShouldEqual, 10*time.Millisecond)
 	test.That(t, math.IsNaN(configs[len(configs)/2][0]), test.ShouldBeFalse)
 }
+
+func TestMoveUsesTheConfiguredStartLead(t *testing.T) {
+	logger := logging.NewTestLogger(t)
+	a, b := newFakeArm(0), newFakeArm(0)
+	fs, arms := testScene(t, a, b)
+	cfg := fastConfig()
+	cfg.StartLead = 300 * time.Millisecond
+
+	before := time.Now().UnixMicro()
+	_, err := Move(context.Background(), logger, fs, arms, cfg, testTrajectories(0, 0, 50, 100)...)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, a.extra[StartAtExtraKey].(int64), test.ShouldBeGreaterThanOrEqualTo, before+cfg.StartLead.Microseconds())
+}
