@@ -792,7 +792,6 @@ func (ms *builtIn) execute(
 							changed = name
 						}
 						if changed != name {
-							// If the current step moves different components than the previous step, reset the batch
 							reset = true
 						}
 					}

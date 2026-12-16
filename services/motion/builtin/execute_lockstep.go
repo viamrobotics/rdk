@@ -143,9 +143,7 @@ func stopActuator(ctx context.Context, ie framesystem.InputEnabled) {
 }
 
 // movesFrom reports whether any input of any of waypoints is more than defaultExecuteEpsilon away
-// from its value in from. Smaller differences, such as a goal rounded differently from the component's measured
-// inputs, are not motion: treating them as motion makes a component that should hold still move in
-// lockstep with one that travels.
+// from its value in from.
 func movesFrom(from []referenceframe.Input, waypoints [][]referenceframe.Input) bool {
 	for _, wp := range waypoints {
 		if len(wp) != len(from) || referenceframe.InputsLinfDistance(from, wp) > defaultExecuteEpsilon {
