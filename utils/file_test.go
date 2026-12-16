@@ -6,11 +6,30 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/pkg/errors"
 	"go.viam.com/test"
 )
+
+func TestAtomicStoreCleanup(t *testing.T) {
+	dir := t.TempDir()
+
+	// Force AtomicStore's final rename to fail by making the destination an existing directory.
+	// On both POSIX and Windows, rename-over-a-directory is refused.
+	dest := filepath.Join(dir, "dest")
+	test.That(t, os.Mkdir(dest, 0o755), test.ShouldBeNil)
+
+	err := AtomicStoreCleanup(dest, strings.NewReader("hello"), "testhash")
+	test.That(t, err, test.ShouldNotBeNil)
+
+	// Only the pre-existing `dest` directory should remain; the temp file must have been removed.
+	entries, err := os.ReadDir(dir)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, entries, test.ShouldHaveLength, 1)
+	test.That(t, entries[0].Name(), test.ShouldEqual, "dest")
+}
 
 func TestResolveFile(t *testing.T) {
 	sentinel := "great"
