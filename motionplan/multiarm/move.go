@@ -51,6 +51,10 @@ type Config struct {
 	Links []motionplan.RelativePoseConstraint
 	// MonitorInterval is how often the arms are read to check the links.
 	MonitorInterval time.Duration
+	// StartLead is how far ahead of the call the shared start is set, so every arm has taken in its
+	// trajectory by then. Zero uses 20 ms plus 8 µs per point, enough for a Fairino FR20; raise it
+	// for arms that take longer to get ready.
+	StartLead time.Duration
 	// FireSlack is how long past the last trajectory point to wait before calling an arm wedged.
 	// Raise it for simulators slower than realtime.
 	FireSlack time.Duration
@@ -182,7 +186,7 @@ func Move(
 	for i, a := range arms {
 		ops[i] = op{arm: a.Arm, trajectory: perArm[i]}
 	}
-	fireErr := fire(moveCtx, ops, cfg.FireSlack)
+	fireErr := fire(moveCtx, ops, cfg.StartLead, cfg.FireSlack)
 	stopWatching()
 	wg.Wait()
 	result.WorstDeviationMM, result.WorstDeviationDeg = worst.mm, worst.deg
