@@ -345,6 +345,11 @@ func (psc *PlanSegmentContext) projectOntoConstraints(
 	metric motionplan.StateFSMetric,
 	cfg *referenceframe.LinearInputs,
 ) *referenceframe.LinearInputs {
+	if c := psc.pc.request.Constraints; c != nil && len(c.OrientationConstraint) == 0 && len(c.RelativePoseConstraint) > 0 {
+		// The general descent below gives up early on relative poses most of the time; least squares
+		// on their error doesn't.
+		return psc.projectOntoRelativePoses(cfg, c.RelativePoseConstraint)
+	}
 	linearSeed := cfg.GetLinearizedInputs()
 	// SolveOnce, not DoSolve: this runs on nearly every constrained-extend
 	// step, and DoSolve's goroutine-per-call was a measurable fraction of
