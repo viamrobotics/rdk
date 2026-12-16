@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"go.viam.com/utils"
-	"go.viam.com/utils/artifact"
 	"go.viam.com/utils/grpchelpers"
 	"go.viam.com/utils/rpc"
 	"google.golang.org/grpc/connectivity"
@@ -142,7 +141,7 @@ func jwtCacheWrite(partID, host, jwt string) error {
 	// until the next lifetime of viam-server. This could leave us without a JWT token if
 	// app's authentication system is down at the same time. This is an edge we are willing
 	// to accept.
-	return artifact.AtomicStore(jwtPath, strings.NewReader(jwt), "*.jwt.tmp")
+	return rutils.AtomicStoreCleanup(jwtPath, strings.NewReader(jwt), "*.jwt.tmp")
 }
 
 func jwtCacheRead(partID, host string) (string, error) {
