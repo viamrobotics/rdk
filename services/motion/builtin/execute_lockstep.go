@@ -142,16 +142,12 @@ func stopActuator(ctx context.Context, ie framesystem.InputEnabled) {
 	}
 }
 
-// movesFrom reports whether any of waypoints differs from from.
+// movesFrom reports whether any input of any of waypoints is more than defaultExecuteEpsilon away
+// from its value in from.
 func movesFrom(from []referenceframe.Input, waypoints [][]referenceframe.Input) bool {
 	for _, wp := range waypoints {
-		if len(wp) != len(from) {
+		if len(wp) != len(from) || referenceframe.InputsLinfDistance(from, wp) > defaultExecuteEpsilon {
 			return true
-		}
-		for i := range wp {
-			if wp[i] != from[i] {
-				return true
-			}
 		}
 	}
 	return false
