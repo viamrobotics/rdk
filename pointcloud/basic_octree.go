@@ -81,7 +81,7 @@ func (b *basicOctreeNode) pointGeometry() spatialmath.Geometry {
 	return b.pointGeo
 }
 
-// NewFromMesh returns an octree representation of the Mesh geometry.
+// NewFromMesh returns an octree of points tiling the Mesh's surface about 2 mm apart (see Mesh.ToPoints).
 func NewFromMesh(mesh *spatialmath.Mesh) (*BasicOctree, error) {
 	meshPts := mesh.ToPoints(0)
 	pc := NewBasicPointCloud(len(meshPts))

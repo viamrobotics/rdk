@@ -1083,13 +1083,12 @@ func (m *Mesh) Label() string {
 	return m.label
 }
 
-// ToPoints returns a vector of points that together represent a point cloud of the Mesh.
-// This method takes one argument which  determines how many points to place per square mm.
-// If the argument is set to 0. we automatically substitute the value with defaultPointDensity.
+// ToPoints returns a vector of points that together represent a point cloud of the Mesh, tiling
+// each triangle with points at most 1/density mm apart. A density of 0 uses defaultPointDensity
+// (0.5, so points about 2 mm apart), which turns a large mesh into a very large point cloud.
 func (m *Mesh) ToPoints(density float64) []r3.Vector {
 	if density == 0 {
-		density = defaultPointDensity // defaultPointDensity is currently 0, so this isn't doing anything
-		// But this is consistent with the use of density/resolution in other geometries (see box.go)
+		density = defaultPointDensity
 	}
 
 	// Use map to deduplicate vertices
@@ -1115,7 +1114,7 @@ func (m *Mesh) ToPoints(density float64) []r3.Vector {
 		// If we have density points per mm^2, we have 1 point per 1/density mm^2
 		// We achieve this by tiling each mesh triangle with mini similar triangles whose edge lengths are <= 1/density
 		// We choose a miniBaseCount such that we have side length <= 1/density and can fit an integer # of tiles
-		// If density = 0, we just take the triangle vertices
+		// A triangle whose longest edge is at most 1/density mm is just its vertices
 		miniBaseCount := max(int(math.Ceil(baseLen*density)), 1)
 		rowVec := vertex.Sub(baseP0).Mul(1.0 / float64(miniBaseCount)) // runs in column direction towards vertex
 		colVec := baseP1.Sub(baseP0).Mul(1.0 / float64(miniBaseCount)) // runs in row direction towards baseP1
