@@ -3,6 +3,7 @@
 package inlinegen
 
 import (
+	_ "embed" // for the shell templates
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -23,86 +24,14 @@ type Section struct {
 	Methods string `json:"methods"`
 }
 
-// GoCompositeMainModels fills the ${inline_main_models} slot of the main.go
-// shell for a composite. The ${inline_main_imports} slot stays empty.
-const GoCompositeMainModels = "resource.ExpandModel(${inline_module_name_lower}.${inline_model_name_pascal})..."
+// GoCompositeMain is cmd/module/main.go for a composite. It replaces the
+// catalog shell's main.go, which registers a single API.
+//
+//go:embed shell/main.go.tmpl
+var GoCompositeMain string
 
-const compositeGoShell = `package ${inline_module_name_lower}
-
-import (
-${inline_imports}
-)
-
-// Do not rename the model triplet, the structs, or the constructor.
-// The platform identifies the module by them.
-var (
-	${inline_model_name_pascal} = resource.NewModel("${inline_namespace}", "${inline_module_name}", "${inline_model_name}")
-	errUnimplemented            = errors.New("unimplemented")
-)
-
-func init() {
-	resource.RegisterMultiAPI(
-		[]resource.API{${inline_apis}},
-		${inline_model_name_pascal},
-		resource.Registration[resource.Resource, Config]{
-			Constructor: new${inline_module_name_pascal}${inline_model_name_pascal},
-		},
-	)
-}
-
-type Config struct {
-}
-
-// Validate returns the names of the resources this model depends on.
-func (cfg Config) Validate(path string) (deps, optionalDeps []string, err error) {
-	return
-}
-
-// ${inline_module_name_camel}${inline_model_name_pascal}Core holds the state and the methods every API shares.
-type ${inline_module_name_camel}${inline_model_name_pascal}Core struct {
-	resource.AlwaysRebuild
-	resource.Named
-
-	logger logging.Logger
-	cfg    Config
-
-	cancelCtx  context.Context
-	cancelFunc func()
-}
-
-// Close runs once per facade, so it must be safe to call more than once.
-func (s *${inline_module_name_camel}${inline_model_name_pascal}Core) Close(context.Context) error {
-	s.cancelFunc()
-	return nil
-}
-
-${inline_core_decls}
-${inline_facades}
-func new${inline_module_name_pascal}${inline_model_name_pascal}(
-	_ context.Context,
-	_ resource.Dependencies,
-	rawConf resource.Config,
-	logger logging.Logger,
-) (resource.Resource, error) {
-	conf, err := resource.NativeConfig[Config](rawConf)
-	if err != nil {
-		return nil, err
-	}
-
-	cancelCtx, cancelFunc := context.WithCancel(context.Background())
-	core := &${inline_module_name_camel}${inline_model_name_pascal}Core{
-		Named:      rawConf.ResourceName().AsNamed(),
-		logger:     logger,
-		cfg:        conf,
-		cancelCtx:  cancelCtx,
-		cancelFunc: cancelFunc,
-	}
-
-	return resource.Compose(
-${inline_compose_subs}
-	)
-}
-`
+//go:embed shell/module.go.tmpl
+var compositeGoShell string
 
 const (
 	catalogReceiver = "${inline_module_name_camel}${inline_model_name_pascal}"
@@ -174,7 +103,7 @@ func AssembleGoComposite(sections []Section) (string, error) {
 			composeSubs = append(composeSubs, fmt.Sprintf("\t\t%s.AsSub(core),", stub.apiPackage))
 			continue
 		}
-		facades = append(facades, fmt.Sprintf("type %s struct {\n\t*%s\n}\n\n%s\n",
+		facades = append(facades, fmt.Sprintf("type %s struct {\n\t*%s\n}\n\n%s\n\n",
 			facade, coreType, strings.Join(facadeMethods, "\n\n")))
 		composeSubs = append(composeSubs,
 			fmt.Sprintf("\t\t%s.AsSub(&%s{%s: core}),", stub.apiPackage, facade, coreType))
@@ -184,7 +113,7 @@ func AssembleGoComposite(sections []Section) (string, error) {
 		"${inline_imports}", imports.block(),
 		"${inline_apis}", strings.Join(apiList, ", "),
 		"${inline_core_decls}", strings.Join(coreDecls, "\n\n"),
-		"${inline_facades}", strings.Join(facades, "\n"),
+		"${inline_facades}", strings.Join(facades, ""),
 		"${inline_compose_subs}", strings.Join(composeSubs, "\n"),
 	).Replace(compositeGoShell), nil
 }

@@ -1,0 +1,105 @@
+package ${inline_module_name_lower}
+
+import (
+${inline_imports}
+)
+
+// IMPORTANT: Do not change the model name triplet, the struct names, or the public function names below.
+// The platform uses these auto-generated values to identify your module.
+// Changing them will break your inline module.
+var (
+	${inline_model_name_pascal} = resource.NewModel("${inline_namespace}", "${inline_module_name}", "${inline_model_name}")
+	errUnimplemented = errors.New("unimplemented")
+)
+
+func init() {
+	resource.RegisterMultiAPI(
+		[]resource.API{${inline_apis}},
+		${inline_model_name_pascal},
+		resource.Registration[resource.Resource, Config]{
+			Constructor: new${inline_module_name_pascal}${inline_model_name_pascal},
+		},
+	)
+}
+
+type Config struct {
+	/*
+	Put config attributes here. There should be public/exported fields
+	with a `json` parameter at the end of each attribute.
+
+	Example config struct:
+		type Config struct {
+			Pin   string `json:"pin"`
+			Board string `json:"board"`
+			MinDeg *float64 `json:"min_angle_deg,omitempty"`
+		}
+
+	If your model does not need a config, replace Config in the init
+	function with resource.NoNativeConfig
+	*/
+}
+
+// Validate ensures all parts of the config are valid and important fields exist.
+// Returns three values:
+//   1. Required dependencies: other resources that must exist for this resource to work.
+//   2. Optional dependencies: other resources that may exist but are not required.
+//   3. An error if any Config fields are missing or invalid.
+//
+// The `path` parameter indicates
+// where this resource appears in the machine's JSON configuration
+// (for example, "components.0"). You can use it in error messages
+// to indicate which resource has a problem.
+//
+// Note: Validate receives a copy of the config; mutations to it will do
+// nothing. Fill in any default values in your resource's constructor function
+// instead.
+func (cfg Config) Validate(path string) ([]string, []string, error) {
+	// Add config validation code here
+	return nil, nil, nil
+}
+
+// ${inline_module_name_camel}${inline_model_name_pascal}Core holds the state and the methods every API shares.
+// A method whose signature differs between APIs lives on that API's facade instead.
+type ${inline_module_name_camel}${inline_model_name_pascal}Core struct {
+	resource.AlwaysRebuild
+	resource.Named
+
+	logger logging.Logger
+	cfg    Config
+
+	cancelCtx  context.Context
+	cancelFunc func()
+}
+
+func new${inline_module_name_pascal}${inline_model_name_pascal}(ctx context.Context, deps resource.Dependencies, rawConf resource.Config, logger logging.Logger) (resource.Resource, error) {
+	conf, err := resource.NativeConfig[Config](rawConf)
+	if err != nil {
+		return nil, err
+	}
+
+	return New${inline_model_name_pascal}(ctx, deps, rawConf.ResourceName(), conf, logger)
+}
+
+func New${inline_model_name_pascal}(ctx context.Context, deps resource.Dependencies, name resource.Name, conf Config, logger logging.Logger) (resource.Resource, error) {
+	cancelCtx, cancelFunc := context.WithCancel(context.Background())
+
+	core := &${inline_module_name_camel}${inline_model_name_pascal}Core{
+		Named:      name.AsNamed(),
+		logger:     logger,
+		cfg:        conf,
+		cancelCtx:  cancelCtx,
+		cancelFunc: cancelFunc,
+	}
+
+	return resource.Compose(
+${inline_compose_subs}
+	)
+}
+
+${inline_core_decls}
+
+${inline_facades}func (s *${inline_module_name_camel}${inline_model_name_pascal}Core) Close(context.Context) error {
+	// Put close code here. Close runs once per facade, so it must be safe to call more than once.
+	s.cancelFunc()
+	return nil
+}

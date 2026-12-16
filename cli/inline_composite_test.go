@@ -122,16 +122,45 @@ func TestCompositeGoModulesBuild(t *testing.T) {
 	})
 
 	t.Run("main.go", func(t *testing.T) {
-		mainGo := bundle.Shell["cmd/module/main.go"]
-		test.That(t, mainGo, test.ShouldContainSubstring, "${inline_main_imports}")
-		test.That(t, mainGo, test.ShouldContainSubstring, "${inline_main_models}")
-		mainGo = strings.Replace(mainGo, "${inline_main_imports}", "", 1)
-		mainGo = strings.Replace(mainGo, "${inline_main_models}", inlinegen.GoCompositeMainModels, 1)
-
 		dir := t.TempDir()
 		writeFile(t, filepath.Join(dir, "module.go"), assemble(t, everyAPIWith("rdk:component:arm")))
-		writeFile(t, filepath.Join(dir, "cmd", "module", "main.go"), restoreGeneratorNames(mainGo, pairs))
+		writeFile(t, filepath.Join(dir, "cmd", "module", "main.go"), restoreGeneratorNames(inlinegen.GoCompositeMain, pairs))
+		// The catalog shell's CLI entrypoint calls the exported constructor.
+		writeFile(t, filepath.Join(dir, "cmd", "cli", "main.go"), restoreGeneratorNames(bundle.Shell["cmd/cli/main.go"], pairs))
 		build(t, dir, restoreGeneratorNames("${inline_module_name_lower}", pairs))
+	})
+
+	t.Run("comments match the single-API shell", func(t *testing.T) {
+		composite, err := inlinegen.AssembleGoComposite([]inlinegen.Section{
+			sections["rdk:component:sensor"], sections["rdk:component:button"],
+		})
+		test.That(t, err, test.ShouldBeNil)
+		commentLines := func(source string) []string {
+			var lines []string
+			inBlock := false
+			for _, line := range strings.Split(source, "\n") {
+				line = strings.TrimSpace(line)
+				switch {
+				case strings.HasPrefix(line, "/*"):
+					inBlock = !strings.Contains(line, "*/")
+				case strings.HasPrefix(line, "*/"):
+					inBlock = false
+				case line != "" && (inBlock || strings.HasPrefix(line, "//")):
+					lines = append(lines, line)
+				}
+			}
+			return lines
+		}
+		compositeComments := commentLines(composite)
+		for _, line := range commentLines(bundle.Shell["module.go"]) {
+			// Example regions are filled only for the single-API generic example.
+			if strings.Contains(line, "inline-example:") {
+				continue
+			}
+			if !slices.ContainsFunc(compositeComments, func(c string) bool { return strings.HasPrefix(c, line) }) {
+				t.Errorf("composite shell is missing the single-API shell comment %q", line)
+			}
+		}
 	})
 }
 
