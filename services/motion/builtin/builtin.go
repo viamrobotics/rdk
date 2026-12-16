@@ -787,16 +787,13 @@ func (ms *builtIn) execute(
 					continue
 				}
 				if priorInputs, ok := currStep[name]; ok {
-					for i, input := range inputs {
-						if input != priorInputs[len(priorInputs)-1][i] {
-							if changed == "" {
-								changed = name
-							}
-							if changed != "" && changed != name {
-								// If the current step moves different components than the previous step, reset the batch
-								reset = true
-								break
-							}
+					if movesFrom(priorInputs[len(priorInputs)-1], [][]referenceframe.Input{inputs}) {
+						if changed == "" {
+							changed = name
+						}
+						if changed != name {
+							// If the current step moves different components than the previous step, reset the batch
+							reset = true
 						}
 					}
 				} else {
