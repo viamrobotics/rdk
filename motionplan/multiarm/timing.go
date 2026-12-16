@@ -54,11 +54,34 @@ func timeSharedPath(path [][]float64, maxVel, maxAcc float64) (timedPath, error)
 		seg[k] = linf(points[k], points[k+1])
 	}
 
+	// Where the path turns, a joint's velocity changes in the time it takes to cross the point, so
+	// cap the speed there: at speed v over segments averaging span, the joint whose share of the
+	// motion changes most by turn accelerates at v^2 * turn / span. A reversal comes near rest.
+	limit := make([]float64, len(points))
+	for k := range limit {
+		limit[k] = maxVel
+	}
+	for k := 1; k < len(points)-1; k++ {
+		turn := 0.0
+		for j := range points[k] {
+			in := (points[k][j] - points[k-1][j]) / seg[k-1]
+			out := (points[k+1][j] - points[k][j]) / seg[k]
+			turn = math.Max(turn, math.Abs(out-in))
+		}
+		if turn > 0 {
+			// The segments on either side are crossed at their average speed, so cap their ends too.
+			v := math.Sqrt(maxAcc * (seg[k-1] + seg[k]) / 2 / turn)
+			for _, i := range []int{k - 1, k, k + 1} {
+				limit[i] = math.Min(limit[i], v)
+			}
+		}
+	}
+
 	// Path speed at each point, the fastest joint's speed there: forward pass for acceleration,
 	// backward pass for deceleration, both from rest.
 	speed := make([]float64, len(points))
 	for i := 1; i < len(points); i++ {
-		speed[i] = math.Min(maxVel, math.Sqrt(speed[i-1]*speed[i-1]+2*maxAcc*seg[i-1]))
+		speed[i] = math.Min(limit[i], math.Sqrt(speed[i-1]*speed[i-1]+2*maxAcc*seg[i-1]))
 	}
 	speed[len(speed)-1] = 0
 	for i := len(points) - 2; i >= 0; i-- {
