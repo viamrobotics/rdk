@@ -305,11 +305,48 @@ func (t *Triangle) collidesWithSphere(s *sphere, collisionBufferMM float64) (boo
 	return false, dist
 }
 
-// collidesWithBox checks if triangle collides with a box.
+// collidesWithBox checks if triangle collides with a box, treating the box as solid. When they
+// don't collide the distance returned is a lower bound, as for box against box.
 func (t *Triangle) collidesWithBox(b *box, collisionBufferMM float64) (bool, float64, error) {
-	// Convert box to mesh and check collision
-	boxMesh := b.toMesh()
-	return boxMesh.CollidesWith(t, collisionBufferMM)
+	gap := triangleBoxGap(t, b)
+	if gap <= collisionBufferMM {
+		return true, -1, nil
+	}
+	return false, gap, nil
+}
+
+// triangleBoxGap is the largest gap between t and b along the separating axes of a triangle and a
+// box: the box's 3 face normals, the triangle's normal, and the 9 cross products of their edges. A
+// positive gap is a lower bound on their distance; at zero or below they intersect.
+func triangleBoxGap(t *Triangle, b *box) float64 {
+	rm := b.rotationMatrix()
+	ax := [3]r3.Vector{rm.Row(0), rm.Row(1), rm.Row(2)}
+	var v [3]r3.Vector
+	for i, p := range [3]r3.Vector{t.p0, t.p1, t.p2} {
+		d := p.Sub(b.centerPt)
+		v[i] = r3.Vector{X: d.Dot(ax[0]), Y: d.Dot(ax[1]), Z: d.Dot(ax[2])}
+	}
+	h := b.halfSize
+	gapAlong := func(a r3.Vector) float64 {
+		n := a.Norm()
+		if n < 1e-12 {
+			return math.Inf(-1)
+		}
+		p0, p1, p2 := a.Dot(v[0]), a.Dot(v[1]), a.Dot(v[2])
+		lo, hi := math.Min(p0, math.Min(p1, p2)), math.Max(p0, math.Max(p1, p2))
+		r := h[0]*math.Abs(a.X) + h[1]*math.Abs(a.Y) + h[2]*math.Abs(a.Z)
+		return math.Max(lo-r, -r-hi) / n
+	}
+	boxAxes := [3]r3.Vector{{X: 1}, {Y: 1}, {Z: 1}}
+	edges := [3]r3.Vector{v[1].Sub(v[0]), v[2].Sub(v[1]), v[0].Sub(v[2])}
+	gap := gapAlong(edges[0].Cross(edges[1]))
+	for _, a := range boxAxes {
+		gap = math.Max(gap, gapAlong(a))
+		for _, e := range edges {
+			gap = math.Max(gap, gapAlong(a.Cross(e)))
+		}
+	}
+	return gap
 }
 
 // collidesWithCapsule checks if triangle collides with a capsule.
