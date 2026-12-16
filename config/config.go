@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/pkg/errors"
-	"go.viam.com/utils/artifact"
 	"go.viam.com/utils/jwks"
 	"go.viam.com/utils/pexec"
 	"go.viam.com/utils/rpc"
@@ -284,7 +283,7 @@ func (c *Config) StoreToCache() error {
 		existingInfo = info
 	}
 
-	if err := artifact.AtomicStore(path, reader, c.Cloud.ID); err != nil {
+	if err := rutils.AtomicStoreCleanup(path, reader, c.Cloud.ID); err != nil {
 		return err
 	}
 	if existingInfo != nil && existingInfo.Mode().Perm() != 0o600 {
