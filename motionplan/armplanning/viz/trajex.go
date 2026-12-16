@@ -248,13 +248,17 @@ func timePiece(
 	service := trajexrdk.NewService(resource.NewName(mlmodel.API, ""))
 	outputs, err := service.Infer(context.Background(), map[string]*tensor.Dense{
 		totg.KeyWaypointsRads: tensor.New(
-			tensor.WithShape(len(piece), numDoF), tensor.WithBacking(flatPiece)),
+			tensor.WithShape(len(piece), numDoF), tensor.WithBacking(flatPiece),
+		),
 		totg.KeyVelocityLimitsRadsPerSec: tensor.New(
-			tensor.WithShape(numDoF), tensor.WithBacking(velLimits)),
+			tensor.WithShape(numDoF), tensor.WithBacking(velLimits),
+		),
 		totg.KeyAccelerationLimitsRadsPerSec2: tensor.New(
-			tensor.WithShape(numDoF), tensor.WithBacking(accelLimits)),
+			tensor.WithShape(numDoF), tensor.WithBacking(accelLimits),
+		),
 		totg.KeyPathToleranceDeltaRads: tensor.New(
-			tensor.WithShape(1), tensor.WithBacking([]float64{pathTolerance})),
+			tensor.WithShape(1), tensor.WithBacking([]float64{pathTolerance}),
+		),
 	})
 	if err != nil {
 		return nil, err
