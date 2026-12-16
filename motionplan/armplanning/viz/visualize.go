@@ -16,11 +16,9 @@ import (
 	"go.viam.com/rdk/spatialmath"
 )
 
-const defaultFramePeriod = 5 * time.Millisecond
-
 // Options tunes Visualize and DrawScene, which ignore the fields that only apply to a plan. The
-// zero value draws the scene and animates the plan, without clearing the visualizer first and with
-// the visualizer's default colors.
+// zero value draws the scene and animates the plan, without clearing the visualizer first, with the
+// visualizer's default colors and paced by FramePeriod. NewDefaultOptions has different defaults.
 type Options struct {
 	// ClearScene removes everything already in the visualizer before drawing. Leave it false to
 	// redraw in place when the same scene is already displayed.
@@ -28,7 +26,14 @@ type Options struct {
 	// ShowShadows leaves a static copy of every moving frame at each step of the plan, alternating
 	// colors to show ordering, as breadcrumbs for the animation.
 	ShowShadows bool
-	// FramePeriod is the pause after drawing each animation frame. Defaults to 5ms.
+	// TrajexTiming plays the plan back at the speed trajex would execute it, within Limits. Without
+	// it, or if trajex can't time the plan, or in builds without cgo, playback is paced by
+	// FramePeriod.
+	TrajexTiming bool
+	// Limits bound the motion when TrajexTiming is set.
+	Limits TrajexLimits
+	// FramePeriod is the pause after drawing each animation frame when playback isn't retimed by
+	// trajex. Defaults to 5ms.
 	FramePeriod time.Duration
 	// ColorByMotion colors frames and obstacles by what they are (see FrameColors and
 	// ObstacleColors). Leave it false for the visualizer's default colors.
@@ -42,15 +47,27 @@ type Options struct {
 	GoalPosesName string
 }
 
+// NewDefaultOptions returns Options that clear the visualizer first, color by motion, and retime the
+// plan with trajex at DefaultTrajexLimits, falling back to FramePeriod pacing where trajex is
+// unavailable. Turn TrajexTiming off to always pace by FramePeriod.
+func NewDefaultOptions() Options {
+	return Options{
+		ClearScene:    true,
+		ColorByMotion: true,
+		TrajexTiming:  true,
+		Limits:        DefaultTrajexLimits(),
+		FramePeriod:   defaultFramePeriod,
+	}
+}
+
 // Visualize draws req's world state, its frame system at the start configuration and its goal
 // poses, then animates the frame system along plan's trajectory. A nil plan draws only the static
 // scene. If ctx is cancelled, drawing stops and ctx's error is returned.
 func Visualize(
 	ctx context.Context, req *armplanning.PlanRequest, plan motionplan.Plan, opts Options, logger logging.Logger,
 ) error {
-	framePeriod := opts.FramePeriod
-	if framePeriod == 0 {
-		framePeriod = defaultFramePeriod
+	if opts.FramePeriod == 0 {
+		opts.FramePeriod = defaultFramePeriod
 	}
 
 	startInputs := req.StartState.Configuration()
@@ -78,31 +95,22 @@ func Visualize(
 		}
 	}
 
-	for idx := range trajectory {
-		if idx > 0 {
-			midPoints, err := motionplan.InterpolateSegmentFS(
-				&motionplan.SegmentFS{
-					StartConfiguration: trajectory[idx-1].ToLinearInputs(),
-					EndConfiguration:   trajectory[idx].ToLinearInputs(),
-					FS:                 req.FrameSystem,
-				}, 2,
-			)
-			if err != nil {
-				return err
-			}
+	timed, err := timeTrajectory(req.FrameSystem, trajectory, opts, logger)
+	if err != nil {
+		return err
+	}
+	if len(timed) == 0 {
+		return nil
+	}
 
-			for _, midPoint := range midPoints {
-				if err := drawFrame(ctx, req.FrameSystem, midPoint.ToFrameSystemInputs(), frameColors, framePeriod); err != nil {
-					return err
-				}
-			}
-		}
-
-		if err := drawFrame(ctx, req.FrameSystem, trajectory[idx], frameColors, framePeriod); err != nil {
+	logger.Infof("Rendering motion plan. Num steps: %d Frames: %d Duration: %.2fs",
+		len(trajectory), len(timed), timed[len(timed)-1].Time)
+	playbackStart := time.Now()
+	for _, state := range timed {
+		// Wait to an absolute deadline so draw latency doesn't stretch the playback.
+		deadline := playbackStart.Add(time.Duration(state.Time * float64(time.Second)))
+		if err := drawFrame(ctx, req.FrameSystem, state.Position, frameColors, deadline); err != nil {
 			return err
-		}
-		if idx == 0 {
-			logger.Infof("Rendering motion plan. Num steps: %d", len(trajectory))
 		}
 	}
 
@@ -177,33 +185,29 @@ func drawScene(
 	return err
 }
 
+// drawFrame waits until deadline, then draws the frame system at inputs.
 func drawFrame(
 	ctx context.Context,
 	fs *referenceframe.FrameSystem,
 	inputs referenceframe.FrameSystemInputs,
 	colors map[string]draw.Color,
-	framePeriod time.Duration,
+	deadline time.Time,
 ) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if _, err := vizapi.DrawFrameSystem(vizapi.DrawFrameSystemOptions{
-		FrameSystem: fs,
-		Inputs:      inputs,
-		Colors:      colors,
-	}); err != nil {
-		return err
-	}
-
-	timer := time.NewTimer(framePeriod)
+	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-timer.C:
-		return nil
 	}
+
+	_, err := vizapi.DrawFrameSystem(vizapi.DrawFrameSystemOptions{
+		FrameSystem: fs,
+		Inputs:      inputs,
+		Colors:      colors,
+	})
+	return err
 }
 
 func drawGoalPoses(ctx context.Context, req *armplanning.PlanRequest, opts Options) error {
