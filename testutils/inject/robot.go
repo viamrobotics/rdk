@@ -35,6 +35,7 @@ type Robot struct {
 	ResourceNamesFunc          func() []resource.Name
 	ResourceRPCAPIsFunc        func() []resource.RPCAPI
 	FindBySimpleNameAndAPIFunc func(string, resource.API) (resource.Resource, error)
+	RemoteBySimpleNameFunc     func(string) (string, error)
 	ProcessManagerFunc         func() pexec.ProcessManager
 	ConfigFunc                 func() *config.Config
 	LoggerFunc                 func() logging.Logger
@@ -180,6 +181,16 @@ func (r *Robot) FindBySimpleNameAndAPI(name string, api resource.API) (resource.
 		return r.LocalRobot.FindBySimpleNameAndAPI(name, api)
 	}
 	return r.FindBySimpleNameAndAPIFunc(name, api)
+}
+
+// RemoteBySimpleName calls the injected RemoteBySimpleName or the real version.
+func (r *Robot) RemoteBySimpleName(name string) (string, error) {
+	r.Mu.RLock()
+	defer r.Mu.RUnlock()
+	if r.RemoteBySimpleNameFunc == nil {
+		return r.LocalRobot.RemoteBySimpleName(name)
+	}
+	return r.RemoteBySimpleNameFunc(name)
 }
 
 // OperationManager calls the injected OperationManager or the real version.

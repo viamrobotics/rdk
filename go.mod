@@ -105,9 +105,9 @@ require (
 	go.uber.org/goleak v1.3.0
 	go.uber.org/multierr v1.11.0
 	go.uber.org/zap v1.28.0
-	go.viam.com/api v0.1.618
+	go.viam.com/api v0.1.623
 	go.viam.com/test v1.2.4
-	go.viam.com/utils v0.17.0
+	go.viam.com/utils v0.18.0
 	goji.io v2.0.2+incompatible
 	golang.org/x/image v0.41.0
 	golang.org/x/net v0.60.0

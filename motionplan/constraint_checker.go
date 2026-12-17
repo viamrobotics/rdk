@@ -138,6 +138,14 @@ func NewConstraintChecker(
 
 	handler.addTopoConstraints(startPoses, goalPoses, constraints)
 
+	// addTopoConstraints overwrites topoConstraint, so these have to be added after it.
+	for _, rp := range constraints.RelativePoseConstraint {
+		if err := rp.Validate(); err != nil {
+			return nil, err
+		}
+		handler.addRelativePoseConstraint(rp)
+	}
+
 	return handler, nil
 }
 
