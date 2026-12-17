@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -20,6 +19,7 @@ import (
 
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/motionplan"
+	"go.viam.com/rdk/motionplan/armplanning/viz"
 	"go.viam.com/rdk/motionplan/ik"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/spatialmath"
@@ -868,7 +868,5 @@ func TestOptimizedSequencePlanning(t *testing.T) {
 	test.That(t, err, test.ShouldBeNil)
 	fmt.Println("Planning time:", time.Since(startTime))
 
-	if err = visualize(reqs[0], plan, log.Default(), false); err != nil {
-		panic(err)
-	}
+	test.That(t, viz.Visualize(ctx, reqs[0].ToVizScene(ctx), plan, viz.NewDefaultOptions(), logger), test.ShouldBeNil)
 }
