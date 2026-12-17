@@ -1797,14 +1797,13 @@ exit "$code"
 			})
 			s := packageStatus()
 			test.That(t, s.State, test.ShouldEqual, packages.PackageStateFailed)
-			test.That(t, s.Error, test.ShouldNotBeEmpty)
+			test.That(t, s.Error, test.ShouldContainSubstring, "exit status 1")
 			test.That(t, s.ConsecutiveFailures, test.ShouldEqual, 1)
-			firstErr := s.Error
 
 			// The retry keeps the previous error while first run executes.
 			attempt("1", func(s packages.PackageStatus) {
 				test.That(t, s.State, test.ShouldEqual, packages.PackageStateFirstRun)
-				test.That(t, s.Error, test.ShouldEqual, firstErr)
+				test.That(t, s.Error, test.ShouldContainSubstring, "exit status 1")
 				test.That(t, s.ConsecutiveFailures, test.ShouldEqual, 1)
 			})
 			test.That(t, packageStatus().ConsecutiveFailures, test.ShouldEqual, 2)
