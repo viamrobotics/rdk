@@ -22,14 +22,15 @@ func TestPackageStatusProtoRoundTrip(t *testing.T) {
 		PackageStateFailed,
 	} {
 		status := PackageStatus{
-			Name:            "package",
-			Type:            config.PackageTypeModule,
-			State:           state,
-			Error:           "error",
-			LastUpdated:     time.Unix(1700000000, 123).UTC(),
-			Version:         "1.2.3",
-			BytesDownloaded: 1024,
-			TotalBytes:      4096,
+			Name:                "package",
+			Type:                config.PackageTypeModule,
+			State:               state,
+			Error:               "error",
+			LastUpdated:         time.Unix(1700000000, 123).UTC(),
+			Version:             "1.2.3",
+			BytesDownloaded:     1024,
+			TotalBytes:          4096,
+			ConsecutiveFailures: 2,
 		}
 
 		protoStatus, err := PackageStatusToProto(status)
@@ -84,4 +85,20 @@ func TestPackageStatusToProtoInvalidValues(t *testing.T) {
 	test.That(t, protoStatus.GetType(), test.ShouldEqual, packagespb.PackageType_PACKAGE_TYPE_UNSPECIFIED)
 	test.That(t, protoStatus.GetState(), test.ShouldEqual, robotpb.PackageStatus_STATE_UNSPECIFIED)
 	test.That(t, protoStatus.GetLastUpdated().CheckValid(), test.ShouldNotBeNil)
+}
+
+func TestNewPackageStatusCarriesFailuresPerVersion(t *testing.T) {
+	v1 := config.PackageConfig{Name: "package", Type: config.PackageTypeModule, Version: "v1"}
+	failed := newPackageStatus(v1, PackageStateFirstRun, "", nil)
+	failed.setFirstRunState(PackageStateFailed, "boom")
+
+	same := newPackageStatus(v1, PackageStateLoading, "", failed)
+	test.That(t, same.Error, test.ShouldEqual, "boom")
+	test.That(t, same.ConsecutiveFailures, test.ShouldEqual, 1)
+
+	v2 := v1
+	v2.Version = "v2"
+	fresh := newPackageStatus(v2, PackageStateDownloading, "", failed)
+	test.That(t, fresh.Error, test.ShouldBeEmpty)
+	test.That(t, fresh.ConsecutiveFailures, test.ShouldEqual, 0)
 }
