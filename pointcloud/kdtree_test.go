@@ -3,10 +3,12 @@ package pointcloud
 import (
 	"errors"
 	"math"
+	"math/rand"
 	"testing"
 
 	"github.com/golang/geo/r3"
 	"go.viam.com/test"
+	"gonum.org/v1/gonum/spatial/kdtree"
 )
 
 func makePointCloud(t *testing.T) PointCloud {
@@ -34,28 +36,41 @@ func makePointCloud(t *testing.T) PointCloud {
 
 func TestLessThan(t *testing.T) {
 	vs := kdValues{
-		treeComparableR3Vector{r3.Vector{0, 0, 0}},
-		treeComparableR3Vector{r3.Vector{1, 1, 1}},
-		treeComparableR3Vector{r3.Vector{-1.1, -1.1, -1.1}},
-		treeComparableR3Vector{r3.Vector{2, 2, 2}},
-		treeComparableR3Vector{r3.Vector{-2.2, -2.2, -2.2}},
-		treeComparableR3Vector{r3.Vector{3, 3, 3}},
-		treeComparableR3Vector{r3.Vector{-3.2, -3.2, -3.2}},
+		treeComparableR3Vector{r3.Vector{1, -5, 9}},
+		treeComparableR3Vector{r3.Vector{2, -6, 8}},
 	}
+	for dim, firstIsLess := range []bool{true, false, false} {
+		slicer := kdValuesSlicer{vs: vs, dim: kdtree.Dim(dim)}
+		test.That(t, slicer.Less(0, 1), test.ShouldEqual, firstIsLess)
+		test.That(t, slicer.Less(1, 0), test.ShouldEqual, !firstIsLess)
+	}
+}
 
-	slicer := kdValuesSlicer{vs: vs}
-	test.That(t, slicer.Less(0, 1), test.ShouldBeTrue)
-	test.That(t, slicer.Less(1, 0), test.ShouldBeFalse)
-	test.That(t, slicer.Less(1, 2), test.ShouldBeTrue)
-	test.That(t, slicer.Less(2, 1), test.ShouldBeFalse)
-	test.That(t, slicer.Less(2, 3), test.ShouldBeTrue)
-	test.That(t, slicer.Less(3, 2), test.ShouldBeFalse)
-	test.That(t, slicer.Less(3, 4), test.ShouldBeTrue)
-	test.That(t, slicer.Less(4, 3), test.ShouldBeFalse)
-	test.That(t, slicer.Less(4, 5), test.ShouldBeTrue)
-	test.That(t, slicer.Less(5, 4), test.ShouldBeFalse)
-	test.That(t, slicer.Less(5, 6), test.ShouldBeTrue)
-	test.That(t, slicer.Less(6, 5), test.ShouldBeFalse)
+func TestToKDTreeMatchesBruteForce(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
+	cloud := NewBasicPointCloud(0)
+	for range 5000 {
+		p := r3.Vector{X: rng.Float64() * 1000, Y: rng.Float64() * 100, Z: rng.Float64() * 10}
+		test.That(t, cloud.Set(p, nil), test.ShouldBeNil)
+	}
+	kd := ToKDTree(cloud)
+
+	for range 200 {
+		q := r3.Vector{X: rng.Float64()*1400 - 200, Y: rng.Float64()*400 - 150, Z: rng.Float64()*300 - 150}
+		want := math.Inf(1)
+		cloud.Iterate(0, 0, func(p r3.Vector, _ Data) bool {
+			want = math.Min(want, p.Distance(q))
+			return true
+		})
+		_, _, got, ok := kd.NearestNeighbor(q)
+		test.That(t, ok, test.ShouldBeTrue)
+		test.That(t, got, test.ShouldAlmostEqual, want)
+	}
+}
+
+func TestToKDTreeCentroid(t *testing.T) {
+	cloud := makePointCloud(t)
+	test.That(t, CloudCentroid(ToKDTree(cloud)), test.ShouldResemble, CloudCentroid(cloud))
 }
 
 func TestKDTreeNeighborFinding(t *testing.T) {
