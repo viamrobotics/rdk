@@ -595,3 +595,56 @@ func TestUpdateUserPermissionsRevokesProxyCallerStreams(t *testing.T) {
 	svc.UpdateUserPermissions(perms("cam2"))
 	test.That(t, ss.revoked.Load(), test.ShouldBeTrue)
 }
+
+func TestUserPermsAuthorizerFullAccess(t *testing.T) {
+	apiKey := func(id string) config.User { return config.User{Type: config.UserTypeAPIKeyID, ID: id} }
+	appUser := func(id string) config.User { return config.User{Type: config.UserTypeAppUserID, ID: id} }
+	everything := []config.Permission{
+		{Resources: []string{"_machine"}, AllowedMethods: []string{resourceNames, listStreams}},
+		{Resources: []string{"cam", "cam2"}, AllowedMethods: []string{getImages, addStream}},
+	}
+
+	// Rendered the way app renders an access policy: owners and operators share one entry granting
+	// everything, and each Member has an entry of its own.
+	ra := newUserPermsAuthorizer([]config.UserPermission{
+		{Users: []config.User{apiKey("owner-key"), appUser("operator-user")}, Permissions: everything},
+		{User: apiKey("member"), Permissions: []config.Permission{
+			{Resources: []string{"_machine"}, AllowedMethods: []string{resourceNames}},
+			{Resources: []string{"cam"}, AllowedMethods: []string{addStream}},
+		}},
+		{User: apiKey("member-with-everything"), Permissions: everything},
+	}, logging.NewTestLogger(t))
+
+	owner := rdkgrpc.Identity{Entity: "owner-key"}
+	operator := rdkgrpc.Identity{Entity: "fusionauth-id", AppUserID: "operator-user"}
+	member := rdkgrpc.Identity{Entity: "member"}
+
+	test.That(t, ra.hasFullAccess(owner), test.ShouldBeTrue)
+	test.That(t, ra.hasFullAccess(operator), test.ShouldBeTrue)
+	test.That(t, ra.hasFullAccess(member), test.ShouldBeFalse)
+	test.That(t, ra.hasFullAccess(rdkgrpc.Identity{Entity: "member-with-everything"}), test.ShouldBeTrue)
+	test.That(t, ra.hasFullAccess(rdkgrpc.Identity{Entity: "unlisted"}), test.ShouldBeFalse)
+	test.That(t, ra.hasFullAccess(rdkgrpc.Identity{}), test.ShouldBeFalse)
+
+	t.Run("default user", func(t *testing.T) {
+		withDefault := func(perms []config.Permission) *userPermsAuthorizer {
+			return newUserPermsAuthorizer([]config.UserPermission{
+				{User: apiKey("owner-key"), Permissions: everything},
+				{User: config.User{Type: config.UserTypeDefault}, Permissions: perms},
+			}, logging.NewTestLogger(t))
+		}
+		unlisted := rdkgrpc.Identity{Entity: "unlisted"}
+		test.That(t, withDefault(everything).hasFullAccess(unlisted), test.ShouldBeTrue)
+		test.That(t, withDefault(everything[:1]).hasFullAccess(unlisted), test.ShouldBeFalse)
+	})
+
+	t.Run("a collision leaves the user without full access", func(t *testing.T) {
+		collided := newUserPermsAuthorizer([]config.UserPermission{
+			{User: apiKey("owner-key"), Permissions: everything},
+			{User: apiKey("owner-key"), Permissions: everything},
+			{User: apiKey("other-owner"), Permissions: everything},
+		}, logging.NewTestLogger(t))
+		test.That(t, collided.hasFullAccess(owner), test.ShouldBeFalse)
+		test.That(t, collided.hasFullAccess(rdkgrpc.Identity{Entity: "other-owner"}), test.ShouldBeTrue)
+	})
+}

@@ -60,7 +60,11 @@ type userPermsAuthorizer struct {
 	// probe both shapes for a connected client's identity.
 	identityPerms map[rdkgrpc.Identity]permSet
 	defaultPerms  permSet // permissions of the "default" user; nil if none
-	logger        logging.Logger
+	// fullAccess holds the identityPerms keys whose permissions cover every permission any user
+	// holds; defaultFullAccess is the same for the default user. See markFullAccess.
+	fullAccess        map[rdkgrpc.Identity]bool
+	defaultFullAccess bool
+	logger            logging.Logger
 }
 
 // newUserPermsAuthorizer returns an authorizer for the given user permissions, or nil
@@ -109,7 +113,48 @@ func newUserPermsAuthorizer(userPerms []config.UserPermission, logger logging.Lo
 			ra.assign(user, perms)
 		}
 	}
+	ra.markFullAccess()
 	return ra
+}
+
+// markFullAccess records which users hold every permission any user holds. app renders owners and
+// operators as one entry granting every method on every resource, and each Member as a subset of
+// that, so this tells an owner or operator from a Member without app naming roles. A Member granted
+// everything is indistinguishable from an operator, and is treated as one.
+func (ra *userPermsAuthorizer) markFullAccess() {
+	union := permSet{}
+	add := func(perms permSet) {
+		for method, resources := range perms {
+			if union[method] == nil {
+				union[method] = map[string]bool{}
+			}
+			for res := range resources {
+				union[method][res] = true
+			}
+		}
+	}
+	for _, perms := range ra.identityPerms {
+		add(perms)
+	}
+	add(ra.defaultPerms)
+
+	covers := func(perms permSet) bool {
+		for method, resources := range union {
+			for res := range resources {
+				if !perms[method][res] {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	ra.fullAccess = map[rdkgrpc.Identity]bool{}
+	for key, perms := range ra.identityPerms {
+		if covers(perms) {
+			ra.fullAccess[key] = true
+		}
+	}
+	ra.defaultFullAccess = ra.defaultPerms != nil && covers(ra.defaultPerms)
 }
 
 // assign grants perms to one user. A user may be named by only one entry, so a user
@@ -156,17 +201,39 @@ func (ra *userPermsAuthorizer) permsFor(id rdkgrpc.Identity) permSet {
 		// Unauthenticated (insecure connection): fully restrict.
 		return nil
 	}
-	if perms, ok := ra.identityPerms[rdkgrpc.Identity{Entity: id.Entity}]; ok {
-		return perms
+	if key, ok := ra.entryFor(id); ok {
+		return ra.identityPerms[key]
+	}
+	return ra.defaultPerms
+}
+
+// entryFor returns the identityPerms key of an authenticated identity's own entry, or false if it
+// has none and falls back to the default user.
+func (ra *userPermsAuthorizer) entryFor(id rdkgrpc.Identity) (rdkgrpc.Identity, bool) {
+	key := rdkgrpc.Identity{Entity: id.Entity}
+	if _, ok := ra.identityPerms[key]; ok {
+		return key, true
 	}
 	// The auth entity is an API key ID or a FusionAuth user ID, never an app user ID;
 	// app user IDs are matched via the token's auth metadata claim.
 	if id.AppUserID != "" {
-		if perms, ok := ra.identityPerms[rdkgrpc.Identity{AppUserID: id.AppUserID}]; ok {
-			return perms
+		key = rdkgrpc.Identity{AppUserID: id.AppUserID}
+		if _, ok := ra.identityPerms[key]; ok {
+			return key, true
 		}
 	}
-	return ra.defaultPerms
+	return rdkgrpc.Identity{}, false
+}
+
+// hasFullAccess reports whether an authenticated identity holds full access (see markFullAccess).
+func (ra *userPermsAuthorizer) hasFullAccess(id rdkgrpc.Identity) bool {
+	if !id.Authenticated() {
+		return false
+	}
+	if key, ok := ra.entryFor(id); ok {
+		return ra.fullAccess[key]
+	}
+	return ra.defaultFullAccess
 }
 
 // ownPermsFor returns the permissions of a caller labeled in viam-proxy-caller metadata:
@@ -353,12 +420,53 @@ func (svc *webService) userPermsUnaryInterceptor(
 ) (interface{}, error) {
 	if ra := svc.userPermsAuth.Load(); ra != nil && !isExemptMethod(info.FullMethod) {
 		caller, resourceName, err := ra.authorizeCaller(ctx, info.FullMethod, req)
+		if err == nil && info.FullMethod == addStreamMethod {
+			err = svc.authorizeForwardCallerStream(ra, caller.Identity, resourceName)
+		}
 		svc.recordProxyCall(ctx, ra, caller, resourceName, err == nil)
 		if err != nil {
 			return nil, err
 		}
 	}
 	return handler(ctx, req)
+}
+
+// authorizeForwardCallerStream returns nil if id may watch the named camera's video, given that it
+// may AddStream the camera on this machine. Video of a camera on a forward_caller remote is sourced
+// under this machine's key and shared by every viewer, so the remote never checks the viewer. Until
+// it can, only callers with full access here (owners and operators) may watch it. Only the
+// connection identity is checked: AddStream is never forwarded with a caller chain, so each machine
+// decides for the one directly in front of it.
+func (svc *webService) authorizeForwardCallerStream(ra *userPermsAuthorizer, id rdkgrpc.Identity, name string) error {
+	remote := svc.forwardCallerRemoteServing(name)
+	if remote == "" || ra.hasFullAccess(id) {
+		return nil
+	}
+	ra.logger.Warnw("unauthorized video stream: video from a forward_caller remote requires full access",
+		"resource", name, "remote", remote, "auth_type", id.AuthType(), "auth_id", id.AuthID())
+	return status.Errorf(codes.PermissionDenied,
+		"user is not authorized to stream %q: video from remote %q requires full access to this machine", name, remote)
+}
+
+// forwardCallerRemoteServing returns the forward_caller remote serving the named resource, or "" if
+// a local resource, a remote without forward_caller, or nothing serves it. A remote whose
+// connection can't be found counts as forward_caller, so the gate fails closed.
+func (svc *webService) forwardCallerRemoteServing(name string) string {
+	if svc.r == nil || name == "" {
+		return ""
+	}
+	remote, err := svc.r.RemoteBySimpleName(name)
+	if err != nil || remote == "" {
+		return ""
+	}
+	rr, ok := svc.r.RemoteByName(remote)
+	if !ok {
+		return remote
+	}
+	if fc, ok := rr.(interface{ ForwardCaller() bool }); ok && fc.ForwardCaller() {
+		return remote
+	}
+	return ""
 }
 
 // userPermsStreamInterceptor enforces the web service's current user_permissions on
