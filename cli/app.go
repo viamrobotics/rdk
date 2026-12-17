@@ -32,7 +32,6 @@ const (
 	// TODO: RSDK-6683.
 	quietFlag = "quiet"
 
-	logsFlagFormat     = "format"
 	logsFlagOutputFile = "output"
 	logsFlagKeyword    = "keyword"
 	logsFlagLevels     = "levels"
@@ -91,6 +90,7 @@ const (
 	generalFlagAliasResource     = "resource"
 	generalFlagAddress           = "address"
 	generalFlagLatest            = "latest"
+	generalFlagFormat            = "format"
 
 	moduleFlagLanguage        = "language"
 	moduleFlagPublicNamespace = "public-namespace"
@@ -199,6 +199,7 @@ const (
 	kinematicsFlagInputFile   = "input-file"
 	kinematicsFlagOutputFile  = "output-file"
 	kinematicsFlagPackageRoot = "package-root"
+	kinematicsFlagOutputFrame = "output-frame"
 	kinematicsFlagDecimate    = "decimate"
 
 	// Printing every revision of a frequently-edited part takes minutes and scrolls past anything
@@ -964,8 +965,9 @@ Note: There is no progress meter while copying is in progress.
 				{
 					Name:      "list",
 					Usage:     "list organizations for the current user",
-					UsageText: createUsageText("organizations list", nil, false, false),
-					Action:    createActionCommandWithT[emptyArgs](ListOrganizationsAction),
+					UsageText: createUsageText("organizations list", nil, true, false),
+					Flags:     []cli.Flag{outputFormatFlag()},
+					Action:    createActionCommandWithT[listOrganizationsArgs](ListOrganizationsAction),
 				},
 				{
 					Name:            "logo",
@@ -1215,7 +1217,7 @@ Note: There is no progress meter while copying is in progress.
 					Name:  "list",
 					Usage: "list locations for the current user",
 					// use custom usage text to show default organization flag usage even if it isn't required
-					UsageText: "viam [global options] locations list [--organization=<organization>]",
+					UsageText: "viam [global options] locations list [--organization=<organization>] [--format=<text|json>]",
 					Flags: []cli.Flag{
 						&AliasStringFlag{
 							cli.StringFlag{
@@ -1224,6 +1226,7 @@ Note: There is no progress meter while copying is in progress.
 								DefaultText: "the org set by `viam defaults set-org` if it exists, else the first one alphabetically",
 							},
 						},
+						outputFormatFlag(),
 					},
 					Action: createActionCommandWithT[listLocationsArgs](ListLocationsAction),
 				},
@@ -2849,6 +2852,7 @@ Note: There is no progress meter while copying is in progress.
 							Name:  flagAll,
 							Usage: "list all machines in the organization. overrides location flag",
 						},
+						outputFormatFlag(),
 					},
 					Action: createActionCommandWithT[listRobotsActionArgs](ListRobotsAction),
 				},
@@ -2925,6 +2929,7 @@ Note: There is no progress meter while copying is in progress.
 								DefaultText: "default-location value if set, else the first location alphabetically",
 							},
 						},
+						outputFormatFlag(),
 					},
 					Action: createActionCommandWithT[robotsStatusArgs](RobotsStatusAction),
 				},
@@ -2960,7 +2965,7 @@ Note: There is no progress meter while copying is in progress.
 							Usage: "path to output file",
 						},
 						&cli.StringFlag{
-							Name:  logsFlagFormat,
+							Name:  generalFlagFormat,
 							Usage: "file format (text or json)",
 						},
 						&cli.StringFlag{
@@ -3442,6 +3447,7 @@ Organization and location are required flags if the machine/part name are not un
 									Name:    generalFlagLocation,
 									Aliases: []string{generalFlagLocationID, generalFlagAliasLocationName},
 								},
+								outputFormatFlag(),
 							},
 							Action: createActionCommandWithT[machinesPartListArgs](MachinesPartListAction),
 						},
@@ -3963,6 +3969,12 @@ Examples:
 							Name:  kinematicsFlagPackageRoot,
 							Usage: "directory that package:// mesh paths resolve under, for a URDF that is not at its package root",
 						},
+						&cli.StringFlag{
+							Name: kinematicsFlagOutputFrame,
+							Usage: "link or joint of a URDF that the model's pose is taken at, such as a tool center point, " +
+								"in place of its end effector or, for a URDF that branches, the link its branches share. " +
+								"A joint's frame is its child link's",
+						},
 						&cli.FloatFlag{
 							Name:        kinematicsFlagDecimate,
 							Usage:       "fraction of triangles to keep in each collision mesh, in (0, 1]",
@@ -4010,7 +4022,7 @@ Will create the module and a corresponding meta.json file in the current directo
 
 If your org has set a namespace in app.viam.com then your module name will be 'my-namespace:my-great-module' and
 you won't have to pass a namespace or org-id in future commands. Otherwise there will be no namespace
-and you will have to provide the org-id to future cli commands. You cannot make your module public until you claim an org-id.
+and you will have to provide the org-id to future cli commands. You cannot make your module public until you claim a namespace.
 
 After creation, use 'viam module update' to push your new module to app.viam.com.`,
 					UsageText: createUsageText("module create", []string{generalFlagName}, true, false),
@@ -4106,7 +4118,8 @@ Run this command from within the module directory.`,
 						&cli.StringFlag{
 							Name: moduleFlagPublicNamespace,
 							Usage: "namespace or organization ID of module. " +
-								"must be either a valid organization ID, or a namespace that exists within a user organization",
+								"must be either a valid organization ID, or a namespace that exists within a user organization. " +
+								"find both on your organization's settings page",
 						},
 						&cli.StringFlag{
 							Name: generalFlagResourceSubtype,

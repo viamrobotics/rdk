@@ -26,6 +26,8 @@ type Constraints struct {
 	CollisionSpecification []CollisionSpecification `json:"collision_specifications"`
 	// Not supported over gRPC: MoveReq.ToProto rejects it.
 	FrozenFrameConstraint []FrozenFrameConstraint `json:"frozen_frame_constraints,omitempty"`
+	// Not supported over gRPC: MoveReq.ToProto rejects it.
+	RelativePoseConstraint []RelativePoseConstraint `json:"relative_pose_constraints,omitempty"`
 }
 
 // NewEmptyConstraints creates a new, empty Constraints object.

@@ -47,7 +47,12 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      # This job only runs go list and finishes first, so its saved entries
+      # would be near-empty ones that the real builds then hit exactly.
       - uses: viamrobotics/rdk/.github/actions/go-cache@main
+        with:
+          save-modules: 'false'
+          save-build: 'false'
 
       - name: Determine which test suites can be skipped
         id: check
@@ -408,7 +413,7 @@ jobs:
         ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.sha || github.ref }}
         allow-unsafe-pr-checkout: true
     - name: Install toolchain
-      uses: jdx/mise-action@3c2e0cf82a5b2e5249f0d3635a4d83d0ae861518
+      uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
       with:
           cache_key_prefix: "mise-v1-go-tests"
     - uses: actions/setup-go@v7
@@ -540,15 +545,21 @@ jobs:
       with:
         ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.sha || github.ref }}
         allow-unsafe-pr-checkout: true
-    - name: Install toolchain
-      uses: jdx/mise-action@3c2e0cf82a5b2e5249f0d3635a4d83d0ae861518
-      with:
-          cache_key_prefix: "mise-v1-go-tests"
     - uses: actions/setup-go@v7
       with:
         go-version-file: go.mod
         cache: false
     - uses: viamrobotics/rdk/.github/actions/go-cache@main
+    # The module cache must be restored before mise's `go:` tools are built:
+    # their `go install` writes read-only modules into GOMODCACHE, and gtar on
+    # macOS then fails to extract the cache over them ("Cannot open: File
+    # exists"). Running mise last puts its go ahead of setup-go's on PATH, so
+    # mise.toml pulls its go version from go.mod specifically to keep the two
+    # in sync.
+    - name: Install toolchain
+      uses: jdx/mise-action@3c2e0cf82a5b2e5249f0d3635a4d83d0ae861518
+      with:
+          cache_key_prefix: "mise-v1-go-tests"
     - name: Install dependencies
       run: |
         brew update
@@ -679,8 +690,22 @@ jobs:
       - name: Fix cache ownership
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" ~/arm32-cache
+      # Saves are skipped when:
+      #   - the run is for a tag: the entry could not be restored by other refs
+      #     but would still count against the repository cache quota.
+      #   - the run is for pull_request_target: it runs in the default branch's
+      #     cache scope while executing PR code, so GitHub gives it a read-only
+      #     cache token (cache-mode: read) and the save is denied after
+      #     compressing the whole entry.
+      #   - the job was cancelled: the runner stops the docker CLI but not the
+      #     container, which may still be writing into the cache dirs.
+      # Failed test runs still save, since the build and module caches are valid.
       - name: Save go cache
-        if: always() && steps.gocache.outputs.cache-hit != 'true'
+        if: >-
+          !cancelled()
+          && github.ref_type != 'tag'
+          && github.event_name != 'pull_request_target'
+          && steps.gocache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |
@@ -688,7 +713,11 @@ jobs:
             ~/arm32-cache/gobuild
           key: ${{ steps.gocache.outputs.cache-primary-key }}
       - name: Save mise cache
-        if: always() && steps.misecache.outputs.cache-hit != 'true'
+        if: >-
+          !cancelled()
+          && github.ref_type != 'tag'
+          && github.event_name != 'pull_request_target'
+          && steps.misecache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |

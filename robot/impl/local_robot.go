@@ -222,7 +222,8 @@ func (r *localRobot) UploadDataFromPath(ctx context.Context, path string, md *da
 
 // FindBySimpleNameAndAPI finds a resource by its simple name and API. This is queried through the
 // resourceGetterForAPI for all incoming gRPC requests related to a resource. It returns a nil resource
-// and an error when no resource, or multiple matching remote resources, are found. It unwraps a composite
+// and an error when no resource is found, when multiple remote resources match, or when the resource is
+// hidden by a name collision (see [resource.Graph.NodeBySimpleNameAndAPI]). It unwraps a composite
 // to the sub-resource serving that API, so a caller that type-asserts sees the real typed instance rather
 // than the composite wrapper.
 func (r *localRobot) FindBySimpleNameAndAPI(name string, api resource.API) (resource.Resource, error) {
@@ -235,6 +236,17 @@ func (r *localRobot) FindBySimpleNameAndAPI(name string, api resource.API) (reso
 		return nil, resource.NewNotAvailableError(resource.NewName(api, name), err)
 	}
 	return resource.SubresourceForAPI(res, api), nil
+}
+
+// RemoteBySimpleName returns the configured remote serving the resource that owns name
+// machine-wide, or "" for a local resource. A resource of a nested remote belongs to the remote it
+// was reached through, since remote resources are recorded under the directly connected remote only.
+func (r *localRobot) RemoteBySimpleName(name string) (string, error) {
+	owner, err := r.manager.resources.FindBySimpleName(name)
+	if err != nil {
+		return "", err
+	}
+	return owner.Remote, nil
 }
 
 // ResourceByName returns a resource by name. It routes an api-specific name to FindBySimpleNameAndAPI
@@ -664,6 +676,7 @@ func newWithResources(
 	r.webSvc = web.New(r, logger, rOpts.webOptions...)
 	if r.ftdc != nil {
 		r.ftdc.Add("web", r.webSvc.RequestCounter())
+		r.ftdc.Add("proxy_callers", r.webSvc.ProxyCallerStats())
 		r.ftdc.Add("large_messages", rprotoutils.LargeMessageStatser{})
 		r.ftdc.Add("remote_connections", remoteConnStatser{r.manager})
 	}
@@ -1753,7 +1766,11 @@ func dialRobotClient(
 	logger logging.Logger,
 	dialOpts ...rpc.DialOption,
 ) (*client.RobotClient, error) {
-	rOpts := []client.RobotClientOption{client.WithDialOptions(dialOpts...), client.WithRemoteName(config.Name)}
+	rOpts := []client.RobotClientOption{
+		client.WithDialOptions(dialOpts...),
+		client.WithRemoteName(config.Name),
+		client.WithForwardCaller(config.ForwardCaller),
+	}
 
 	if config.ConnectionCheckInterval != 0 {
 		rOpts = append(rOpts, client.WithCheckConnectedEvery(config.ConnectionCheckInterval))

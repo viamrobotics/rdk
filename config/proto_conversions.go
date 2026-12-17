@@ -221,6 +221,14 @@ func ServiceConfigToProto(conf *resource.Config) (*pb.ServiceConfig, error) {
 		LogConfiguration: logConfig,
 	}
 
+	if conf.Frame != nil {
+		frame, err := FrameConfigToProto(*conf.Frame)
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to convert frame to proto config")
+		}
+		protoConf.Frame = frame
+	}
+
 	return &protoConf, nil
 }
 
@@ -268,6 +276,14 @@ func ServiceConfigFromProto(protoConf *pb.ServiceConfig, logger logging.Logger) 
 		DependsOn:                 protoConf.GetDependsOn(),
 		AssociatedResourceConfigs: serviceConfigs,
 		LogConfiguration:          logConfig,
+	}
+
+	if protoConf.GetFrame() != nil {
+		frame, err := FrameConfigFromProto(protoConf.GetFrame())
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to convert frame from proto config")
+		}
+		conf.Frame = frame
 	}
 
 	return &conf, nil
@@ -568,6 +584,7 @@ func RemoteConfigToProto(remote *Remote) (*pb.RemoteConfig, error) {
 		Secret:                  remote.Secret,
 		Auth:                    remoteAuth,
 		Prefix:                  remote.Prefix,
+		ForwardCaller:           remote.ForwardCaller,
 	}
 
 	if remote.Frame != nil {
@@ -598,6 +615,7 @@ func RemoteConfigFromProto(proto *pb.RemoteConfig, _ logging.Logger) (*Remote, e
 		AssociatedResourceConfigs: associatedResourceConfigs,
 		Secret:                    proto.GetSecret(),
 		Prefix:                    proto.GetPrefix(),
+		ForwardCaller:             proto.GetForwardCaller(),
 	}
 
 	if proto.GetAuth() != nil {

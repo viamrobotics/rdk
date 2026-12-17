@@ -114,6 +114,36 @@ func TestKinematicsConvert(t *testing.T) {
 		test.That(t, err, test.ShouldBeNil)
 	})
 
+	t.Run("branching urdf", func(t *testing.T) {
+		const gripper = "../referenceframe/testfiles/test_branching_gripper.urdf"
+		for _, tc := range []struct {
+			outputFrame string
+			wantFrames  []string
+			wantZ       float64
+		}{
+			{"", []string{"base"}, 0},
+			{"tcp", []string{"tcp"}, 90},
+		} {
+			outputFile := filepath.Join(t.TempDir(), "gripper.json")
+			out, err := runConvert(t, kinematicsConvertArgs{InputFile: gripper, OutputFile: outputFile, OutputFrame: tc.outputFrame})
+			test.That(t, err, test.ShouldBeNil)
+			if tc.outputFrame == "" {
+				test.That(t, out, test.ShouldContainSubstring, "pose is taken at base")
+				test.That(t, out, test.ShouldContainSubstring, "--"+kinematicsFlagOutputFrame)
+			} else {
+				test.That(t, out, test.ShouldNotContainSubstring, "branches")
+			}
+			pb, err := referenceframe.ReadKinematicModelFile(outputFile)
+			test.That(t, err, test.ShouldBeNil)
+			test.That(t, pb.GetOutputFrames(), test.ShouldResemble, tc.wantFrames)
+			model, err := referenceframe.ParseModelJSONFile(outputFile, "")
+			test.That(t, err, test.ShouldBeNil)
+			pose, err := model.Transform([]referenceframe.Input{20})
+			test.That(t, err, test.ShouldBeNil)
+			test.That(t, pose.Point().Z, test.ShouldAlmostEqual, tc.wantZ)
+		}
+	})
+
 	t.Run("refusals", func(t *testing.T) {
 		root := writeConvertFixture(t)
 		urdf := filepath.Join(root, "robot.urdf")
@@ -127,6 +157,9 @@ func TestKinematicsConvert(t *testing.T) {
 			{"package root on sva", kinematicsConvertArgs{
 				InputFile: "../referenceframe/testfiles/ur5e.json", OutputFile: "out.json", PackageRoot: root,
 			}, "applies to a URDF"},
+			{"output frame on sva", kinematicsConvertArgs{
+				InputFile: "../referenceframe/testfiles/ur5e.json", OutputFile: "out.json", OutputFrame: "tool0",
+			}, "--output-frame applies to a URDF"},
 			{"unknown input", kinematicsConvertArgs{InputFile: "robot.txt", OutputFile: "out.json"}, "not a .urdf or .json file"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

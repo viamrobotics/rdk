@@ -16,13 +16,11 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log"
 	"maps"
 	"math"
@@ -36,8 +34,6 @@ import (
 	"strings"
 	"time"
 
-	viz "github.com/viam-labs/motion-tools/client/api"
-	"github.com/viam-labs/motion-tools/draw"
 	otelresource "go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.viam.com/utils"
@@ -49,11 +45,11 @@ import (
 	"go.viam.com/rdk/motionplan"
 	"go.viam.com/rdk/motionplan/armplanning"
 	"go.viam.com/rdk/motionplan/armplanning/mpserver"
+	"go.viam.com/rdk/motionplan/armplanning/viz"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/robot"
 	"go.viam.com/rdk/robot/client"
 	"go.viam.com/rdk/robot/framesystem"
-	"go.viam.com/rdk/spatialmath"
 )
 
 func main() {
@@ -71,7 +67,6 @@ type runOptions struct {
 	seed                    int
 	loop                    int
 	cpu                     string
-	interactive             bool
 	host                    string
 	forceMotion             bool
 	showPoses               bool
@@ -111,8 +106,7 @@ type step struct {
 }
 
 // stepResult is what one step produced, kept for the end-of-run summary and for chaining. A nil
-// plan means the step did not produce one, which only happens when interactive mode consumed a
-// planning failure.
+// plan means the step failed to produce one, and err says why.
 type stepResult struct {
 	file           string
 	goals          int
@@ -151,7 +145,6 @@ func realMain() error {
 	verbose := flag.Bool("v", false, "verbose")
 	loop := flag.Int("loop", 1, "loop")
 	cpu := flag.String("cpu", "", "cpu profiling")
-	interactive := flag.Bool("i", false, "interactive")
 	host := flag.String("host", "", "host to execute on")
 	forceMotion := flag.Bool("force-move", false, "")
 	waypointsFile := flag.String("output-waypoints", "", "json file to output waypoints")
@@ -293,7 +286,6 @@ func realMain() error {
 			seed:                    *seed,
 			loop:                    *loop,
 			cpu:                     *cpu,
-			interactive:             *interactive,
 			host:                    *host,
 			forceMotion:             *forceMotion,
 			showPoses:               *showPoses,
@@ -372,12 +364,6 @@ func realMain() error {
 		if res.err != nil {
 			failure = fmt.Errorf("plan %d/%d %s: %w", i+1, len(files), file, res.err)
 			notRun = files[i+1:]
-			break
-		}
-
-		if res.plan == nil {
-			// Interactive mode consumed a planning failure. There is no end state to chain from,
-			// and replaying the rest of a sequence past a failure isn't what the user asked for.
 			break
 		}
 
@@ -783,18 +769,6 @@ func (r *runner) finishStep(
 		res.div = compareToRecorded(s.origPlan, plan, s.recordedStart, req.StartState.Configuration())
 	}
 
-	if r.opts.interactive {
-		if err := doInteractive(req, plan, planErr, r.mylog, r.opts.showPoses); err != nil {
-			r.logger.Fatal("Interactive mode failed:", err)
-		}
-		if planErr != nil {
-			// The user has already inspected the failure interactively, so exit cleanly rather
-			// than surfacing the planning error a second time.
-			res.plan = nil
-		}
-		return res, nil
-	}
-
 	if planErr != nil {
 		if plan != nil {
 			r.mylog.Printf("error but partial result of length: %d", len(plan.Trajectory()))
@@ -829,7 +803,7 @@ func (r *runner) finishStep(
 	r.reportPlan(req, plan, meta, s.origPlan, res)
 
 	for i := 0; !r.opts.noViz && i < r.opts.loop; i++ {
-		if err := visualize(req, plan, r.mylog, r.opts.showPoses); err != nil {
+		if err := visualize(ctx, req, plan, r.logger, r.opts.showPoses); err != nil {
 			r.mylog.Println("Couldn't visualize motion plan. Motion-tools server is probably not running. Skipping. Err:", err)
 			break
 		}
@@ -877,8 +851,8 @@ func (r *runner) reportManySeeds(ctx context.Context, req *armplanning.PlanReque
 }
 
 // planDistances is how far a plan travels in cartesian space and in joint space, summed over every
-// moving frame. Kept separate from reportPlan so that modes which skip the report, interactive
-// mode in particular, still have real numbers to put in the sequence summary.
+// moving frame. Kept separate from reportPlan so that modes which skip the report still have real
+// numbers to put in the sequence summary.
 func planDistances(plan motionplan.Plan) (totalCartesion, totalL2 float64, err error) {
 	for idx, p := range plan.Path() {
 		t := plan.Trajectory()[idx]
@@ -1117,500 +1091,16 @@ func sortedFrameNames(inputs referenceframe.FrameSystemInputs) []string {
 	return names
 }
 
-// Red and blue are reserved for path shadows and goal poses, so no scene object uses them.
-const (
-	// staticColor marks geometry that never moves: obstacles and frames with no DoF anywhere in
-	// their ancestry. It matches the visualizer's own fallback.
-	staticColor = "magenta"
-	// actuatedColor is shared by every frame that has its own DoF.
-	actuatedColor = "gold"
-	// allowedCollisionColor replaces staticColor for static geometry named in an allowed-collision
-	// pair, drawn see-through so whatever it is allowed to overlap stays visible.
-	allowedCollisionColor = "green"
-	// allowedCollisionAlpha is 30% opacity, i.e. 70% transparency.
-	allowedCollisionAlpha = 77
-)
-
-// staticGeometryColor colors static geometry, telling apart geometry the planner is allowed to
-// collide with.
-func staticGeometryColor(allowedCollision bool) draw.Color {
-	if allowedCollision {
-		return draw.ColorFromName(allowedCollisionColor).SetAlpha(allowedCollisionAlpha)
-	}
-	return draw.ColorFromName(staticColor)
-}
-
-// allowedCollisionNames returns every frame or geometry name that appears on either side of an
-// allowed-collision pair.
-func allowedCollisionNames(constraints *motionplan.Constraints) map[string]bool {
-	names := map[string]bool{}
-	if constraints == nil {
-		return names
-	}
-	for _, spec := range constraints.CollisionSpecification {
-		for _, allow := range spec.Allows {
-			names[allow.Frame1] = true
-			names[allow.Frame2] = true
-		}
-	}
-	return names
-}
-
-// frameAllowsCollision mirrors how the planner resolves allowed-collision names: a component name
-// also covers its "_origin" frame, and a geometry label covers that geometry. The visualizer colors
-// whole frames, so one allowed geometry marks its entire frame.
-func frameAllowsCollision(allowed map[string]bool, frameName string, gif *referenceframe.GeometriesInFrame) bool {
-	if allowed[frameName] {
-		return true
-	}
-	if component, ok := strings.CutSuffix(frameName, "_origin"); ok && allowed[component] {
-		return true
-	}
-	return slices.ContainsFunc(gif.Geometries(), func(g spatialmath.Geometry) bool { return allowed[g.Label()] })
-}
-
-// carriedPalette colors frames that have no DoF of their own but ride on an ancestor that does
-// (e.g. a gripper or camera on an arm). Each such frame gets its own entry; the palette wraps if
-// there are more frames than colors.
-var carriedPalette = []string{
-	"darkorange", "teal", "darkviolet", "turquoise", "saddlebrown", "darkslategray", "tan", "olive", "black",
-}
-
-type frameMotion int
-
-const (
-	frameStatic frameMotion = iota
-	frameActuated
-	frameCarried
-)
-
-// classifyFrame reports whether frame name moves because of its own DoF, because of an
-// ancestor's DoF, or not at all. Unknown frames are static.
-func classifyFrame(fs *referenceframe.FrameSystem, name string) frameMotion {
-	frame := fs.Frame(name)
-	if frame == nil {
-		return frameStatic
-	}
-	if len(frame.DoF()) > 0 {
-		return frameActuated
-	}
-	parent, err := fs.Parent(frame)
-	for parent != nil && err == nil {
-		if len(parent.DoF()) > 0 {
-			return frameCarried
-		}
-		parent, err = fs.Parent(parent)
-	}
-	return frameStatic
-}
-
-// enclosureNameParts are the name fragments of frames that box the scene in.
-var enclosureNameParts = []string{"wall", "ceiling"}
-
-// transparentEnclosureColors renders any frame whose name contains one of
-// enclosureNameParts nearly see-through so walls and ceilings don't occlude the
-// robot and scene. Matching on substring catches both prefixes (wall-back) and
-// suffixes (right-wall). Frames absent from the returned map keep their default
-// inherited color.
-func transparentEnclosureColors(fs *referenceframe.FrameSystem) map[string]draw.Color {
-	colors := map[string]draw.Color{}
-	for _, name := range fs.FrameNames() {
-		if slices.ContainsFunc(enclosureNameParts, func(part string) bool { return strings.Contains(name, part) }) {
-			colors[name] = draw.NewColor(draw.WithRGBA(128, 128, 128, 40))
-		}
-	}
-	return colors
-}
-
-// frameColors assigns a color to every frame that carries geometry, according to its
-// classifyFrame motion. Enclosure frames keep their transparentEnclosureColors color regardless
-// of motion.
-// Carried frames are colored in sorted name order, so a given frame system gets the same colors on
-// every render and every run. allowed holds the allowedCollisionNames.
-func frameColors(
-	fs *referenceframe.FrameSystem, inputs referenceframe.FrameSystemInputs, allowed map[string]bool,
-) (map[string]draw.Color, error) {
-	gifs, err := referenceframe.FrameSystemGeometries(fs, inputs)
-	if err != nil {
-		return nil, err
-	}
-
-	colors := transparentEnclosureColors(fs)
-	carried := 0
-	for _, name := range slices.Sorted(maps.Keys(gifs)) {
-		if _, isEnclosure := colors[name]; isEnclosure {
-			continue
-		}
-		switch classifyFrame(fs, name) {
-		case frameActuated:
-			colors[name] = draw.ColorFromName(actuatedColor)
-		case frameCarried:
-			colors[name] = draw.ColorFromName(carriedPalette[carried%len(carriedPalette)])
-			carried++
-		case frameStatic:
-			colors[name] = staticGeometryColor(frameAllowsCollision(allowed, name, gifs[name]))
-		}
-	}
-	return colors, nil
-}
-
-// obstacleColors returns one color per obstacle, in the order DrawWorldState draws them.
-func obstacleColors(
-	worldState *referenceframe.WorldState,
-	fs *referenceframe.FrameSystem,
-	inputs referenceframe.FrameSystemInputs,
-	allowed map[string]bool,
-) ([]draw.Color, error) {
-	// Obstacles can be expressed in frames of the frame system (e.g. a camera mounted on an
-	// arm), so resolving them needs the frame system and inputs.
-	obstacles, err := worldState.ObstaclesInWorldFrame(fs, inputs)
-	if err != nil {
-		return nil, err
-	}
-	geoms := obstacles.Geometries()
-	colors := make([]draw.Color, len(geoms))
-	for i, geom := range geoms {
-		colors[i] = staticGeometryColor(allowed[geom.Label()])
-	}
-	return colors, nil
-}
-
-// drawScene clears the visualizer and draws the obstacles and the frame system at inputs.
-func drawScene(req *armplanning.PlanRequest, inputs referenceframe.FrameSystemInputs, colors map[string]draw.Color) error {
-	if _, err := viz.RemoveAll(); err != nil {
-		return err
-	}
-
-	worldState := req.GetWorldState()
-	obstacles, err := obstacleColors(worldState, req.FrameSystem, inputs, allowedCollisionNames(req.Constraints))
-	if err != nil {
-		return err
-	}
-	if _, err := viz.DrawWorldState(viz.DrawWorldStateOptions{
-		WorldState:  worldState,
-		FrameSystem: req.FrameSystem,
-		Inputs:      inputs,
-		Colors:      obstacles,
-	}); err != nil {
-		return err
-	}
-
-	_, err = viz.DrawFrameSystem(viz.DrawFrameSystemOptions{
-		FrameSystem: req.FrameSystem,
-		Inputs:      inputs,
-		Colors:      colors,
-	})
-	return err
-}
-
-func visualize(req *armplanning.PlanRequest, plan motionplan.Plan, mylog *log.Logger, showPoses bool) error {
-	renderFramePeriod := 5 * time.Millisecond
-
-	startInputs := req.StartState.Configuration()
-	colors, err := frameColors(req.FrameSystem, startInputs, allowedCollisionNames(req.Constraints))
-	if err != nil {
-		return err
-	}
-	if err := drawScene(req, startInputs, colors); err != nil {
-		return err
-	}
-
-	if err := drawGoalPoses(req); err != nil {
-		return err
-	}
-
-	if showPoses {
-		isMovingFrame := func(frameName string) bool {
-			return classifyFrame(req.FrameSystem, frameName) != frameStatic
-		}
-
-		// Draw shadows for path positions - moving components and their descendants
-		// Alternate colors to distinguish different path positions
-		shadowColors := []string{"blue", "red"}
-		for idx := range plan.Path() {
-			gifs, err := referenceframe.FrameSystemGeometries(req.FrameSystem, plan.Trajectory()[idx])
-			if err != nil {
-				return err
-			}
-			// Pick color for this path position (alternating)
-			shadowColor := shadowColors[idx%len(shadowColors)]
-
-			// Draw shadows only for moving frames and their descendants
-			for frameName, gif := range gifs {
-				// Skip if this frame and all ancestors are static
-				if !isMovingFrame(frameName) {
-					continue
-				}
-
-				// Create copies with unique labels to not interfere with animation
-				shadowGeometries := make([]spatialmath.Geometry, len(gif.Geometries()))
-				for i, geom := range gif.Geometries() {
-					// Copy geometry without additional transformation (identity transform)
-					shadowGeom := geom.Transform(spatialmath.NewZeroPose())
-					shadowGeom.SetLabel(fmt.Sprintf("shadow_%d_%s_%d", idx, geom.Label(), i))
-					shadowGeometries[i] = shadowGeom
-				}
-				// Use the original parent frame from gif
-				shadowGIF := referenceframe.NewGeometriesInFrame(gif.Parent(), shadowGeometries)
-				colors := make([]draw.Color, len(shadowGeometries))
-				for i := range colors {
-					colors[i] = draw.ColorFromName(shadowColor)
-				}
-				if _, err := viz.DrawGeometriesInFrame(viz.DrawGeometriesInFrameOptions{
-					Geometries: shadowGIF,
-					Colors:     colors,
-				}); err != nil {
-					return err
-				}
-			}
-		}
-	}
-
-	// Now animate through the path
-	for idx := range plan.Path() {
-		if idx > 0 {
-			midPoints, err := motionplan.InterpolateSegmentFS(
-				&motionplan.SegmentFS{
-					StartConfiguration: plan.Trajectory()[idx-1].ToLinearInputs(),
-					EndConfiguration:   plan.Trajectory()[idx].ToLinearInputs(),
-					FS:                 req.FrameSystem,
-				}, 2,
-			)
-			if err != nil {
-				return err
-			}
-
-			for _, mp := range midPoints {
-				if _, err := viz.DrawFrameSystem(viz.DrawFrameSystemOptions{
-					FrameSystem: req.FrameSystem,
-					Inputs:      mp.ToFrameSystemInputs(),
-					Colors:      colors,
-				}); err != nil {
-					return err
-				}
-
-				time.Sleep(renderFramePeriod)
-			}
-		}
-
-		if _, err := viz.DrawFrameSystem(viz.DrawFrameSystemOptions{
-			FrameSystem: req.FrameSystem,
-			Inputs:      plan.Trajectory()[idx],
-			Colors:      colors,
-		}); err != nil {
-			return err
-		}
-
-		if idx == 0 {
-			mylog.Println("Rendering motion plan. Num steps:", len(plan.Path()))
-		}
-
-		time.Sleep(renderFramePeriod)
-	}
-
-	return nil
-}
-
-func drawGoalPoses(req *armplanning.PlanRequest) error {
-	var goalPoses []spatialmath.Pose
-	for _, goalPlanState := range req.Goals {
-		poses, err := goalPlanState.ComputePoses(context.Background(), req.FrameSystem)
-		if err != nil {
-			return err
-		}
-
-		for _, poseValue := range poses {
-			// Dan: This is my guess on how to assure the goal pose is in the world reference
-			// frame.
-			poseInWorldFrame := poseValue.Transform(
-				referenceframe.NewPoseInFrame(
-					req.FrameSystem.World().Name(),
-					spatialmath.NewZeroPose(),
-				),
-			).(*referenceframe.PoseInFrame)
-			goalPoses = append(goalPoses, poseInWorldFrame.Pose())
-		}
-	}
-
-	if _, err := viz.DrawPosesAsArrows(viz.DrawPosesAsArrowsOptions{
-		Poses:  goalPoses,
-		Colors: []draw.Color{draw.ColorFromName("blue")},
-	}); err != nil {
-		return err
-	}
-
-	return nil
-}
-
-func doInteractive(req *armplanning.PlanRequest, plan motionplan.Plan, planErr error, logger *log.Logger, showPoses bool) error {
-	var ikErr *armplanning.IkConstraintError
-	errors.As(planErr, &ikErr)
-	colors, err := frameColors(req.FrameSystem, req.StartState.Configuration(), allowedCollisionNames(req.Constraints))
-	if err != nil {
-		return err
-	}
-	if err := drawScene(req, req.StartState.Configuration(), colors); err != nil {
-		return err
-	}
-
-	// ikIterOrder is a hack for helping index into individual failures. Such that an interactive
-	// user can deterministically reference errors.
-	var ikIterOrder []string
-	if ikErr != nil {
-		for key := range ikErr.FailuresByType {
-			ikIterOrder = append(ikIterOrder, key)
-		}
-
-		// We sort such that the failure index across runs of `cmd-plan` interactive mode will pull
-		// out the same error. This does not have to be sorted in string order. That's just a
-		// convenient stable comparison for now.
-		slices.Sort(ikIterOrder)
-	}
-
-	stdinReader := bufio.NewReader(os.Stdin)
-	render := true
-	for {
-		if render {
-			if planErr == nil {
-				if err := visualize(req, plan, logger, showPoses); err != nil {
-					return err
-				}
-			} else {
-				if ikErr != nil {
-					logger.Println("Plan error:", ikErr.OutputString(true))
-				} else {
-					logger.Println("Plan error:", planErr)
-				}
-			}
-			render = false
-		}
-
-		//nolint: forbidigo
-		fmt.Print("$ ") // `logger.Print` seems to add a newline.
-		cmd, err := stdinReader.ReadString('\n')
-		cmd = strings.TrimSpace(cmd)
-		switch {
-		case err != nil && errors.Is(err, io.EOF):
-			logger.Println("\nExiting...")
-			return nil
-		case cmd == "quit":
-			logger.Println("Exiting...")
-			return nil
-		case cmd == "h" || cmd == "help":
-			logger.Println("r, render")
-			logger.Println("-  Rerender the selected motion plan.")
-			logger.Println()
-			logger.Println("le, list errors")
-			logger.Println("-  If there were no IK solutions that satisfied constraints,",
-				"this will list all of the failures grouped by error string.")
-			logger.Println()
-			logger.Println("de, detailed errors")
-			logger.Println("-  If there were no IK solutions that satisfied constraints,",
-				"this will list the configuration for each failed solution.")
-			logger.Println()
-			logger.Println("sg, show goals")
-			logger.Println("-  show the goals in viz tool")
-			logger.Println()
-			logger.Println("re, render error <number>")
-			logger.Println("-  Renders the configuration of a failed solution.")
-			logger.Println()
-			logger.Println("`quit` or Ctrl-d to exit")
-		case cmd == "render" || cmd == "r":
-			logger.Println("Rendering motion plan")
-			render = true
-		case cmd == "list errors" || cmd == "le":
-			if ikErr == nil {
-				logger.Println("The error was not an IK error. No further diagnostics.")
-				logger.Println("  Err:", planErr)
-				continue
-			}
-
-			logger.Println("Listing errors:")
-			for _, errStr := range ikIterOrder {
-				failedSolutions := ikErr.FailuresByType[errStr]
-				logger.Printf("  Err: %q Count: %v", errStr, len(failedSolutions))
-			}
-		case cmd == "detailed errors" || cmd == "de":
-			if ikErr == nil {
-				logger.Println("The error was not an IK error. No further diagnostics.")
-				logger.Println("  Err:", planErr)
-				continue
-			}
-
-			logger.Println("Listing errors:")
-			idxCounter := 1
-			for _, errStr := range ikIterOrder {
-				failedConfigurations := ikErr.FailuresByType[errStr]
-				logger.Printf("  Err: %q Count: %v", errStr, len(failedConfigurations))
-				for _, configuration := range failedConfigurations {
-					logger.Printf("    %d Inputs: %v", idxCounter, configuration)
-					idxCounter++
-				}
-			}
-		case cmd == "show goals" || cmd == "sg":
-			for gi, goalPlanState := range req.Goals {
-				poses, err := goalPlanState.ComputePoses(context.Background(), req.FrameSystem)
-				if err != nil {
-					return err
-				}
-				for pi, poseValue := range poses {
-					poseInWorldFrame := poseValue.Transform(
-						referenceframe.NewPoseInFrame(
-							req.FrameSystem.World().Name(),
-							spatialmath.NewZeroPose(),
-						),
-					).(*referenceframe.PoseInFrame)
-					sphere, err := spatialmath.NewSphere(poseInWorldFrame.Pose(), 10, fmt.Sprintf("goal-%d-%v", gi, pi))
-					if err != nil {
-						return err
-					}
-					if _, err := viz.DrawGeometry(viz.DrawGeometryOptions{
-						Geometry: sphere,
-						Color:    draw.ColorFromName("blue"),
-					}); err != nil {
-						return err
-					}
-				}
-			}
-
-		case strings.HasPrefix(cmd, "render error ") || strings.HasPrefix(cmd, "re "):
-			pieces := strings.Split(cmd, " ")
-			errorNumberStr := pieces[len(pieces)-1]
-			errorNumber, err := strconv.Atoi(errorNumberStr)
-			if err != nil {
-				logger.Printf("Failed to parse error number. Val: %v Err: %v", errorNumberStr, err)
-				logger.Println("Usage: `re <error number>`")
-			}
-
-			idxCounter := 1
-		searchLoop:
-			for _, errStr := range ikIterOrder {
-				failedConfigurations := ikErr.FailuresByType[errStr]
-				for _, configuration := range failedConfigurations {
-					if idxCounter != errorNumber {
-						idxCounter++
-						continue
-					}
-
-					logger.Println("Rendering failed solution")
-					logger.Println("  Err:", errStr)
-					logger.Println("  Inputs:", configuration)
-					if _, err := viz.DrawFrameSystem(viz.DrawFrameSystemOptions{
-						FrameSystem: req.FrameSystem,
-						Inputs:      configuration.ToFrameSystemInputs(),
-						Colors:      colors,
-					}); err != nil {
-						return err
-					}
-					break searchLoop
-				}
-			}
-
-		case len(cmd) == 0:
-		default:
-			logger.Println("Unknown command. Type `h` for help.")
-		}
-	}
+// visualize renders the plan, colored by what each frame and obstacle is, in the motion-tools
+// visualizer.
+func visualize(
+	ctx context.Context, req *armplanning.PlanRequest, plan motionplan.Plan, logger logging.Logger, showPoses bool,
+) error {
+	return viz.Visualize(ctx, req, plan, viz.Options{
+		ClearScene:    true,
+		ShowShadows:   showPoses,
+		ColorByMotion: true,
+	}, logger)
 }
 
 func getFullTrajectoryByComponent(plan motionplan.Plan) map[string][][]referenceframe.Input {

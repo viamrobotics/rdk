@@ -361,6 +361,35 @@ func TestServer(t *testing.T) {
 		test.That(t, resp2.ExtrinsicParameters, test.ShouldBeNil)
 	})
 
+	t.Run("Get3DModels", func(t *testing.T) {
+		t.Cleanup(func() {
+			injectCamera.Get3DModelsFunc = nil
+			injectCamera2.Get3DModelsFunc = nil
+		})
+		var gotExtra map[string]interface{}
+		injectCamera.Get3DModelsFunc = func(ctx context.Context, extra map[string]interface{}) (map[string]*commonpb.Mesh, error) {
+			gotExtra = extra
+			return map[string]*commonpb.Mesh{"housing": {ContentType: "glb", Mesh: []byte("housing glb")}}, nil
+		}
+		ext, err := goprotoutils.StructToStructPb(map[string]interface{}{"foo": "bar"})
+		test.That(t, err, test.ShouldBeNil)
+		resp, err := cameraServer.Get3DModels(context.Background(), &commonpb.Get3DModelsRequest{Name: testCameraName, Extra: ext})
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, resp.GetModels(), test.ShouldHaveLength, 1)
+		test.That(t, string(resp.GetModels()["housing"].GetMesh()), test.ShouldEqual, "housing glb")
+		test.That(t, gotExtra, test.ShouldResemble, map[string]interface{}{"foo": "bar"})
+
+		errModelsFailed := errors.New("can't get 3d models")
+		injectCamera2.Get3DModelsFunc = func(ctx context.Context, extra map[string]interface{}) (map[string]*commonpb.Mesh, error) {
+			return nil, errModelsFailed
+		}
+		_, err = cameraServer.Get3DModels(context.Background(), &commonpb.Get3DModelsRequest{Name: failCameraName})
+		test.That(t, err, test.ShouldBeError, errModelsFailed)
+
+		_, err = cameraServer.Get3DModels(context.Background(), &commonpb.Get3DModelsRequest{Name: missingCameraName})
+		test.That(t, resource.IsNotFoundError(err), test.ShouldBeTrue)
+	})
+
 	t.Run("GetStatus", func(t *testing.T) {
 		_, err := cameraServer.GetStatus(context.Background(), &commonpb.GetStatusRequest{Name: missingCameraName})
 		test.That(t, err, test.ShouldNotBeNil)
