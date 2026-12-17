@@ -30,6 +30,26 @@ func sequence(tags []string, resources ...datamanager.ResourceMethod) datamanage
 	return datamanager.SequenceReading{SequenceTags: tags, Resources: resources}
 }
 
+func cancelled(s datamanager.SequenceReading) datamanager.SequenceReading {
+	s.Cancelled = true
+	return s
+}
+
+// sequenceFileNames lists every file in c.captureDir/sequences/, any extension.
+func sequenceFileNames(t *testing.T, c *Capture) []string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(c.captureDir, data.SequencesDir))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	test.That(t, err, test.ShouldBeNil)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
 func resources(name, method string) datamanager.ResourceMethod {
 	return datamanager.ResourceMethod{ResourceName: name, MethodName: method}
 }
@@ -251,4 +271,85 @@ func TestOpenSequenceKey(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSetActiveSequences_CancelOpenSequence_NoFiles(t *testing.T) {
+	c, clk := newCaptureForTest(t)
+	entry := sequence([]string{"episode:1"}, resources("camera-1", "GetImages"))
+
+	c.SetActiveSequences([]datamanager.SequenceReading{entry})
+	test.That(t, len(sequenceFileNames(t, c)), test.ShouldEqual, 1)
+
+	clk.Add(5 * time.Second)
+	c.SetActiveSequences([]datamanager.SequenceReading{cancelled(entry)})
+
+	test.That(t, len(c.openSequences), test.ShouldEqual, 0)
+	test.That(t, sequenceFileNames(t, c), test.ShouldBeEmpty)
+}
+
+func TestSetActiveSequences_CancelWithNothingOpen_NoOp(t *testing.T) {
+	c, clk := newCaptureForTest(t)
+	entry := cancelled(sequence([]string{"episode:1"}, resources("camera-1", "GetImages")))
+
+	c.SetActiveSequences([]datamanager.SequenceReading{entry})
+	clk.Add(100 * time.Millisecond)
+	c.SetActiveSequences([]datamanager.SequenceReading{entry})
+
+	test.That(t, len(c.openSequences), test.ShouldEqual, 0)
+	test.That(t, sequenceFileNames(t, c), test.ShouldBeEmpty)
+}
+
+func TestSetActiveSequences_ActiveAndCancelledSameKey_CancelWins(t *testing.T) {
+	c, clk := newCaptureForTest(t)
+	entry := sequence([]string{"episode:1"}, resources("camera-1", "GetImages"))
+
+	c.SetActiveSequences([]datamanager.SequenceReading{entry})
+	clk.Add(5 * time.Second)
+	c.SetActiveSequences([]datamanager.SequenceReading{entry, cancelled(entry)})
+
+	test.That(t, len(c.openSequences), test.ShouldEqual, 0)
+	test.That(t, sequenceFileNames(t, c), test.ShouldBeEmpty)
+}
+
+func TestSetActiveSequences_CancelOneOfTwo_OtherStaysOpen(t *testing.T) {
+	c, clk := newCaptureForTest(t)
+	a := sequence([]string{"a"}, resources("camera-1", "GetImages"))
+	b := sequence([]string{"b"}, resources("arm-1", "JointPositions"))
+
+	c.SetActiveSequences([]datamanager.SequenceReading{a, b})
+	clk.Add(5 * time.Second)
+	c.SetActiveSequences([]datamanager.SequenceReading{cancelled(a), b})
+
+	test.That(t, len(c.openSequences), test.ShouldEqual, 1)
+	for _, seq := range c.openSequences {
+		test.That(t, seq.SequenceTags, test.ShouldResemble, []string{"b"})
+	}
+	names := sequenceFileNames(t, c)
+	test.That(t, len(names), test.ShouldEqual, 1)
+	test.That(t, filepath.Ext(names[0]), test.ShouldEqual, data.InProgressSequenceFileExt)
+	test.That(t, readSeqFiles(t, c), test.ShouldBeEmpty)
+}
+
+func TestSetActiveSequences_RedoAfterCancel_Reopens(t *testing.T) {
+	c, clk := newCaptureForTest(t)
+	entry := sequence([]string{"episode:2"}, resources("camera-1", "GetImages"))
+
+	c.SetActiveSequences([]datamanager.SequenceReading{entry})
+	var cancelledID string
+	for _, seq := range c.openSequences {
+		cancelledID = seq.ID
+	}
+	clk.Add(5 * time.Second)
+	c.SetActiveSequences([]datamanager.SequenceReading{cancelled(entry)})
+	clk.Add(time.Second)
+	c.SetActiveSequences([]datamanager.SequenceReading{entry})
+
+	test.That(t, len(c.openSequences), test.ShouldEqual, 1)
+	for _, seq := range c.openSequences {
+		test.That(t, seq.ID, test.ShouldNotEqual, cancelledID)
+	}
+	names := sequenceFileNames(t, c)
+	test.That(t, len(names), test.ShouldEqual, 1)
+	test.That(t, filepath.Ext(names[0]), test.ShouldEqual, data.InProgressSequenceFileExt)
+	test.That(t, readSeqFiles(t, c), test.ShouldBeEmpty)
 }
