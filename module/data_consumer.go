@@ -3,6 +3,7 @@ package module
 import (
 	"context"
 	"os"
+	"sync"
 	"time"
 
 	"go.viam.com/rdk/app"
@@ -21,29 +22,42 @@ type queryBackend interface {
 	TabularDataByMQL(context.Context, string, []map[string]interface{}, *app.TabularDataByMQLOptions) ([]map[string]interface{}, error)
 }
 
+// newQueryBackend creates the data client used by ResourceDataConsumer. It is a variable so tests can replace it.
+var newQueryBackend = func(ctx context.Context) (queryBackend, error) {
+	viamClient, err := app.CreateViamClientFromEnvVars(ctx, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return viamClient.DataClient(), nil
+}
+
 // ResourceDataConsumer can be added as an anonymous struct member to a resource to enable historical module data queries.
+// The resource must be used through a pointer, so that the data client created on the first query is reused.
 type ResourceDataConsumer struct {
+	mu         sync.Mutex
 	dataClient queryBackend
 }
 
-func (r *ResourceDataConsumer) setDataClient(ctx context.Context) error {
+func (r *ResourceDataConsumer) getDataClient(ctx context.Context) (queryBackend, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.dataClient != nil {
-		return nil
+		return r.dataClient, nil
 	}
 
-	viamClient, err := app.CreateViamClientFromEnvVars(ctx, nil, nil)
+	client, err := newQueryBackend(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	r.dataClient = viamClient.DataClient()
-	return nil
+	r.dataClient = client
+	return client, nil
 }
 
 // QueryTabularDataForResource will return historical data for a resource.
-func (r ResourceDataConsumer) QueryTabularDataForResource(
+func (r *ResourceDataConsumer) QueryTabularDataForResource(
 	ctx context.Context, resourceName string, opts *QueryTabularDataOptions,
 ) ([]map[string]any, error) {
-	err := r.setDataClient(ctx)
+	dataClient, err := r.getDataClient(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -76,5 +90,5 @@ func (r ResourceDataConsumer) QueryTabularDataForResource(
 		queryOpts = &opts.TabularDataByMQLOptions
 	}
 
-	return r.dataClient.TabularDataByMQL(ctx, orgID, query, queryOpts)
+	return dataClient.TabularDataByMQL(ctx, orgID, query, queryOpts)
 }
