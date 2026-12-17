@@ -32,6 +32,20 @@ type SingleSessionStats struct {
 	MaxJointDegPerSec2 float64 `json:"max_joint_deg_per_sec2"`
 
 	TrajexExtendsByKind map[string]int64 `json:"trajex_extends_by_kind"`
+
+	// Counters for plotting rates over time (FTDC).
+	ArmRunwayReadings              int64 `json:"arm_runway_readings"`
+	ArmRunwayReadingsAtOrBelowZero int64 `json:"arm_runway_readings_at_or_below_zero"`
+	TrajexRunwayReadings           int64 `json:"trajex_runway_readings"`
+	TrajexRunwayReadingsAtZero     int64 `json:"trajex_runway_readings_at_zero"`
+	SampledPVATs                   int64 `json:"sampled_pvats"`
+	// CommandedStops counts sampled points that bring every joint to rest after a moving point.
+	CommandedStops int64 `json:"commanded_stops"`
+	// Sums over sampled points of the fastest joint's speed and acceleration, for means.
+	SumPeakJointDegPerSec  float64 `json:"sum_peak_joint_deg_per_sec"`
+	SumPeakJointDegPerSec2 float64 `json:"sum_peak_joint_deg_per_sec2"`
+	// HoldPoints counts points sent to hold the arm at rest while trajex had nothing to sample.
+	HoldPoints int64 `json:"hold_points"`
 }
 
 // singleSessionStats is the whole-session accumulators backing Stats(); never pruned.
@@ -45,6 +59,15 @@ type singleSessionStats struct {
 	sendLatency                          durationStats
 	maxJointDegPerSec                    float64
 	maxJointDegPerSec2                   float64
+
+	armRunwayAtOrBelowZero int64
+	trajexRunwayAtZero     int64
+	sampledPVATs           int64
+	commandedStops         int64
+	lastPVATMoving         bool
+	sumPeakDegPerSec       float64
+	sumPeakDegPerSec2      float64
+	holdPoints             int64
 }
 
 func (s *singleSessionStats) recordJointPositionTargetReceived() {
@@ -57,10 +80,16 @@ func (s *singleSessionStats) recordJointPositionTargetDroppedDueToTrajexExtendEr
 
 func (s *singleSessionStats) recordArmRunway(ms float64) {
 	s.armRunway.record(ms)
+	if ms <= 0 {
+		s.armRunwayAtOrBelowZero++
+	}
 }
 
 func (s *singleSessionStats) recordTrajexRunway(ms float64) {
 	s.trajexRunway.record(ms)
+	if ms <= 0 {
+		s.trajexRunwayAtZero++
+	}
 }
 
 func (s *singleSessionStats) recordTrajexExtend(durationMs float64, kind string) {
@@ -76,13 +105,28 @@ func (s *singleSessionStats) recordSendToArmLatency(ms float64) {
 }
 
 func (s *singleSessionStats) recordSampledPVAT(jointDegPerSec, jointDegPerSec2 []float64) {
+	var peakVel, peakAcc float64
 	for _, v := range jointDegPerSec {
-		s.maxJointDegPerSec = math.Max(s.maxJointDegPerSec, math.Abs(v))
+		peakVel = math.Max(peakVel, math.Abs(v))
 	}
 	for _, a := range jointDegPerSec2 {
-		s.maxJointDegPerSec2 = math.Max(s.maxJointDegPerSec2, math.Abs(a))
+		peakAcc = math.Max(peakAcc, math.Abs(a))
 	}
+	s.maxJointDegPerSec = math.Max(s.maxJointDegPerSec, peakVel)
+	s.maxJointDegPerSec2 = math.Max(s.maxJointDegPerSec2, peakAcc)
+
+	s.sampledPVATs++
+	s.sumPeakDegPerSec += peakVel
+	s.sumPeakDegPerSec2 += peakAcc
+	moving := peakVel > restDegPerSec
+	if s.lastPVATMoving && !moving {
+		s.commandedStops++
+	}
+	s.lastPVATMoving = moving
 }
+
+// restDegPerSec is the joint speed below which a sampled point counts as at rest.
+const restDegPerSec = 0.05
 
 const (
 	durationBucketCount = 24
