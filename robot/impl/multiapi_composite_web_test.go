@@ -59,7 +59,7 @@ func connectToSeparateServer(t *testing.T, ctx context.Context, port int, logger
 // method name (camera.Properties and movementsensor.Properties, with different return types), which must
 // each route to their own implementation.
 func TestCompositeResourceOverClient(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 	var closeCount atomic.Int32
 	// camera sorts before movement_sensor, so camera is the canonical API.
@@ -308,7 +308,7 @@ func registerCollideModel(t *testing.T, name string, closeCount *atomic.Int32) r
 // on the server, a client Refresh reassembles it so the dropped API is gone and it still resolves under
 // its remaining one.
 func TestCompositeOverClientResourceSetChange(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 	compositeModel := registerComboModel(t, "client-change-combo", nil)
 

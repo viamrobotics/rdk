@@ -66,7 +66,7 @@ func audioInCallErrors(ctx context.Context, conn rpc.ClientConn, name string, lo
 // allowed, and calls carrying no label (a local resource using the remote, or a remote config
 // without forward_caller) are checked against the main machine alone, as before.
 func TestProxyCallerPermissionIntersection(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	recModel := resource.DefaultModelFamily.WithModel("perm-recorder-" + uuid.NewString())
