@@ -112,8 +112,12 @@ func newKDTreeWithPrealloc(size int) *KDTree {
 	}
 }
 
-// ToKDTree creates a balanced KDTree from an input PointCloud. If pc is already a KDTree it is returned as is.
+// ToKDTree creates a balanced KDTree from an input PointCloud. If pc is already a KDTree it is returned as is;
+// a nil pc gives an empty tree.
 func ToKDTree(pc PointCloud) *KDTree {
+	if pc == nil {
+		return newKDTreeWithPrealloc(0)
+	}
 	kd, ok := pc.(*KDTree)
 	if ok {
 		return kd

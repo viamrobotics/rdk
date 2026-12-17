@@ -68,6 +68,10 @@ func TestToKDTreeMatchesBruteForce(t *testing.T) {
 	}
 }
 
+func TestToKDTreeNil(t *testing.T) {
+	test.That(t, ToKDTree(nil).Size(), test.ShouldEqual, 0)
+}
+
 func TestToKDTreeCentroid(t *testing.T) {
 	cloud := makePointCloud(t)
 	test.That(t, CloudCentroid(ToKDTree(cloud)), test.ShouldResemble, CloudCentroid(cloud))
