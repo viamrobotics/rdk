@@ -39,7 +39,7 @@ type ClosedSequence struct {
 // Newly-opened sequences are written to <id>.progseq; ended ones are written to <id>.seq
 // (and the matching .progseq is removed).
 func (c *Capture) SetActiveSequences(active []datamanager.SequenceReading) {
-	now := c.clk.Now()
+	now := c.now()
 	activeKeys := make(map[openSequenceKey]struct{}, len(active))
 	for _, s := range active {
 		k := newOpenSequenceKey(s)
@@ -94,7 +94,7 @@ func (c *Capture) SetActiveSequences(active []datamanager.SequenceReading) {
 func (c *Capture) flushOpenSequences() {
 	c.collectorsMu.Lock()
 	defer c.collectorsMu.Unlock()
-	now := c.clk.Now()
+	now := c.now()
 	for k, seq := range c.openSequences {
 		closed := ClosedSequence{
 			ID:           seq.ID,
@@ -115,6 +115,14 @@ func (c *Capture) flushOpenSequences() {
 		}
 		delete(c.openSequences, k)
 	}
+}
+
+// now is when a sequence starts or ends, on the clock its readings are timestamped with.
+func (c *Capture) now() time.Time {
+	if c.captureClock != nil {
+		return c.captureClock.Now()
+	}
+	return c.clk.Now()
 }
 
 // newOpenSequenceKey returns a comparable identity for s, sorted so input order doesn't matter

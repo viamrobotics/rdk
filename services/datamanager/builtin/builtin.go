@@ -60,6 +60,23 @@ var (
 
 const capturePollFrequency = 100 * time.Millisecond
 
+// A clock source answers two DoCommands with {"sim_time_s": <seconds on its own clock>}:
+// {"get_sim_time": {}} at once, and {"wait_for_sim_time": <seconds>} once it has run to that
+// time, where it then holds until the next wait. A wait that gives up early (a paused or
+// reset simulator) also carries "reached": false.
+const (
+	getSimTimeCommand     = "get_sim_time"
+	waitForSimTimeCommand = "wait_for_sim_time"
+	simTimeSecondsKey     = "sim_time_s"
+	simTimeReachedKey     = "reached"
+	// clockIdlePollInterval is how often the capture clock is refreshed while no collector
+	// is waiting on it, and how long a failing clock source is left alone.
+	clockIdlePollInterval = 100 * time.Millisecond
+	// markTolerance is how far, in seconds, a simulator may stop past the time asked for
+	// and still count as on it: its time is a float sum of physics steps.
+	markTolerance = 1e-6
+)
+
 // In order for a collector to be captured by Data Capture, it must be included as a weak dependency.
 func init() {
 	constructor := func(
@@ -105,6 +122,12 @@ type builtIn struct {
 	renameOrphanProgFilesOnce sync.Once
 
 	captureControlPoller *goutils.StoppableWorkers
+
+	// captureClock is non-nil while the config names a clock source; clockSource is that
+	// name. The clock outlives reconfigures so its time carries on across them.
+	clockSource  string
+	captureClock *data.SimCaptureClock
+	clockPoller  *goutils.StoppableWorkers
 }
 
 // New returns a new builtin data manager service for the given robot.
@@ -152,6 +175,7 @@ func (b *builtIn) Close(ctx context.Context) error {
 	defer b.logger.Info("Close END")
 
 	b.stopCaptureControlPoller()
+	b.stopClockPoller()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.diskSummaryTracker.close()
@@ -226,6 +250,7 @@ func (b *builtIn) BuiltInReconfigure(ctx context.Context, deps resource.Dependen
 	syncConfig := c.syncConfig(syncSensor, syncSensorEnabled, b.logger)
 
 	controlSensor, controlSensorKey := captureControlSensorFromDeps(c.CaptureControlSensor, deps, b.logger)
+	clockSource := clockSourceFromDeps(c.ClockSource, deps, b.logger)
 
 	var frameSystem framesystem.Service
 	if svc, err := resource.FromProvider[framesystem.Service](deps, framesystem.InternalServiceName); err != nil {
@@ -242,8 +267,19 @@ func (b *builtIn) BuiltInReconfigure(ctx context.Context, deps resource.Dependen
 	go b.renameOrphanProgFilesOnce.Do(func() { renameOrphanedProgFilesToCapture(captureConfig.CaptureDir, b.logger) })
 
 	b.stopCaptureControlPoller()
+	b.stopClockPoller()
 	b.mu.Lock()
 	defer b.mu.Unlock()
+
+	switch {
+	case clockSource == nil:
+		b.captureClock, b.clockSource = nil, ""
+	case b.captureClock == nil || b.clockSource != c.ClockSource:
+		b.captureClock, b.clockSource = data.NewSimCaptureClock(time.Now()), c.ClockSource
+	}
+	if b.captureClock != nil {
+		captureConfig.CaptureClock = b.captureClock
+	}
 
 	// These Reconfigure calls are the only methods in builtin.Reconfigure which create / destroy resources.
 	// It is important that no errors happen for a given Reconfigure call after we begin calling Reconfigure on capture & sync
@@ -260,7 +296,113 @@ func (b *builtIn) BuiltInReconfigure(ctx context.Context, deps resource.Dependen
 		b.startCaptureControlPoller(controlSensor, controlSensorKey)
 	}
 
+	if b.captureClock != nil && !captureConfig.CaptureDisabled {
+		captureClock := b.captureClock
+		b.clockPoller = goutils.NewBackgroundStoppableWorkers(func(ctx context.Context) {
+			followSimClock(ctx, clockSource, captureClock, b.logger)
+		})
+	}
+
 	return nil
+}
+
+func (b *builtIn) stopClockPoller() {
+	b.mu.Lock()
+	oldPoller := b.clockPoller
+	b.clockPoller = nil
+	b.mu.Unlock()
+	if oldPoller != nil {
+		oldPoller.Stop()
+	}
+}
+
+// clockSourceFromDeps resolves the clock source by name. Returns nil when none is configured
+// or it cannot be found, in which case capture runs on the wall clock.
+func clockSourceFromDeps(name string, deps resource.Dependencies, logger logging.Logger) resource.Resource {
+	if name == "" {
+		return nil
+	}
+	for depName, res := range deps {
+		if depName.ShortName() == name {
+			return res
+		}
+	}
+	logger.Errorw("unable to find clock_source; capture will run on the wall clock until fixed or removed from config",
+		"clock_source", name)
+	return nil
+}
+
+// followSimClock keeps captureClock on source's simulated time. While a collector is waiting
+// for its next reading, source is run to exactly that time and held there until the reading
+// is taken, so a reading is of the instant it is timestamped with. While source does not
+// answer, the clock stands still and so does capture.
+func followSimClock(ctx context.Context, source resource.Resource, captureClock *data.SimCaptureClock, logger logging.Logger) {
+	failing, following := false, false
+	// held is whether source is stopped where captureClock reads.
+	held := false
+	for {
+		if captureClock.WaitIdle(ctx) != nil {
+			return
+		}
+		due, waiting := captureClock.NextDue()
+		onDue := false
+		var simSeconds float64
+		var err error
+		switch {
+		case !waiting:
+			held = false
+			simSeconds, _, err = askSimTime(ctx, source, getSimTimeCommand, map[string]interface{}{})
+		case !held:
+			// A wait for a time already passed stops the simulator where it is.
+			simSeconds, held, err = askSimTime(ctx, source, waitForSimTimeCommand, 0.0)
+		default:
+			target := captureClock.SimSeconds(due)
+			simSeconds, held, err = askSimTime(ctx, source, waitForSimTimeCommand, target)
+			onDue = held && simSeconds-target <= markTolerance
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			if !failing {
+				logger.Warnw("clock source did not report its time; capture is paused until it does", "error", err)
+			}
+			failing, held = true, false
+		} else {
+			failing = false
+			if onDue {
+				captureClock.AdvanceTo(due)
+			} else {
+				captureClock.SetSimTime(simSeconds)
+			}
+			if !following {
+				following = true
+				logger.Infow("capture clock following simulator", "sim_time_s", simSeconds, "clock", captureClock.Now())
+			}
+		}
+		if err != nil || !waiting {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(clockIdlePollInterval):
+			}
+		}
+	}
+}
+
+// askSimTime sends source one clock command and returns its simulated time, and whether it
+// got as far as the command asked.
+func askSimTime(ctx context.Context, source resource.Resource, command string, arg interface{}) (float64, bool, error) {
+	resp, err := source.DoCommand(ctx, map[string]interface{}{command: arg})
+	if err != nil {
+		return 0, false, err
+	}
+	simSeconds, ok := resp[simTimeSecondsKey].(float64)
+	if !ok {
+		return 0, false, fmt.Errorf("%s response has no number under %q", command, simTimeSecondsKey)
+	}
+	reached, _ := resp[simTimeReachedKey].(bool)
+	return simSeconds, reached, nil
 }
 
 // renameOrphanedProgFilesToCapture walks captureDir and renames orphaned .prog files

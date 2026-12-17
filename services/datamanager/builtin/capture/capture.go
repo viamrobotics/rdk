@@ -55,9 +55,11 @@ var metadataToAdditionalParamFields = map[string]string{
 // - Reconfigure (any number of times)
 // - Close (any number of times).
 type Capture struct {
-	logger      logging.Logger
-	clk         clock.Clock
-	frameSystem framesystem.Service
+	logger logging.Logger
+	clk    clock.Clock
+	// captureClock is nil when collectors run on the wall clock.
+	captureClock data.CaptureClock
+	frameSystem  framesystem.Service
 
 	collectorsMu sync.Mutex
 	collectors   collectors
@@ -240,6 +242,14 @@ func (c *Capture) Reconfigure(
 	// The frame system is required for any collectors that capture data via the frame system, so we set it on the Capture struct.
 	c.frameSystem = frameSystem
 
+	if c.captureClock != config.CaptureClock {
+		// A running collector holds a ticker from the clock it was built with.
+		c.logger.Info("capture clock changed; restarting collectors")
+		c.FlushCollectors()
+		c.closeCollectors()
+		c.captureClock = config.CaptureClock
+	}
+
 	// Service is disabled, so close all collectors and clear the map so we can instantiate new ones if we enable this service.
 	if config.CaptureDisabled {
 		c.logger.Info("Capture Disabled")
@@ -396,10 +406,11 @@ func (c *Capture) buildCollector(
 		MethodParams:    methodParams,
 		Target:          data.NewCaptureBuffer(targetDir, captureMetadata, maxCaptureFileSize),
 		// Set queue size to defaultCaptureQueueSize if it was not set in the config.
-		QueueSize:  queueSize,
-		BufferSize: bufferSize,
-		Logger:     c.logger,
-		Clock:      c.clk,
+		QueueSize:    queueSize,
+		BufferSize:   bufferSize,
+		Logger:       c.logger,
+		Clock:        c.clk,
+		CaptureClock: c.captureClock,
 	})
 	if err != nil {
 		return nil, errors.Wrapf(err, "constructor for collector %s failed with config: %s",

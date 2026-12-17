@@ -1,5 +1,7 @@
 package capture
 
+import "go.viam.com/rdk/data"
+
 // MongoConfig is the optional data capture mongo config.
 type MongoConfig struct {
 	URI        string `json:"uri"`
@@ -26,4 +28,8 @@ type Config struct {
 	MaximumCaptureFileSizeBytes int64
 
 	MongoConfig *MongoConfig
+
+	// CaptureClock, when set, is the clock collectors tick and timestamp from instead of
+	// the wall clock.
+	CaptureClock data.CaptureClock
 }

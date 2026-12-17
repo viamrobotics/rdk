@@ -61,7 +61,10 @@ type Collector interface {
 }
 
 type collector struct {
-	clock clock.Clock
+	clock CaptureClock
+	// stampFromClock is set when clock is not the wall clock. Capture functions date readings
+	// by the wall clock, so the collector re-dates them by the clock that scheduled them.
+	stampFromClock bool
 
 	captureResults  chan CaptureResult
 	mongoCollection *mongo.Collection
@@ -149,7 +152,7 @@ func (c *collector) timerBasedCapture(started chan struct{}) {
 	// so this guarantees that by the time Collect() returns, the mock clock (in tests)
 	// already has a pending timer. mockClock.Add() can then never race with the goroutine
 	// registering its sleep.
-	ch := c.clock.After(c.clock.Until(next))
+	ch := c.clock.After(next.Sub(c.clock.Now()))
 	close(started)
 	for {
 		select {
@@ -160,13 +163,13 @@ func (c *collector) timerBasedCapture(started chan struct{}) {
 
 		c.getAndPushNextReading()
 		next = next.Add(c.interval)
-		ch = c.clock.After(c.clock.Until(next))
+		ch = c.clock.After(next.Sub(c.clock.Now()))
 	}
 }
 
 func (c *collector) tickerBasedCapture(started chan struct{}) {
-	ticker := c.clock.Ticker(c.interval)
-	defer ticker.Stop()
+	ticks, done, stop := c.clock.Ticker(c.interval)
+	defer stop()
 
 	close(started)
 	for {
@@ -177,8 +180,9 @@ func (c *collector) tickerBasedCapture(started chan struct{}) {
 		select {
 		case <-c.cancelCtx.Done():
 			return
-		case <-ticker.C:
+		case <-ticks:
 			c.getAndPushNextReading()
+			done()
 		}
 	}
 }
@@ -203,6 +207,7 @@ func (c *collector) validateReadingType(t CaptureType) error {
 }
 
 func (c *collector) getAndPushNextReading() {
+	timeRequested := c.clock.Now()
 	result, err := c.captureFunc(c.cancelCtx, c.params)
 
 	if c.cancelCtx.Err() != nil {
@@ -216,6 +221,10 @@ func (c *collector) getAndPushNextReading() {
 		}
 		c.captureErrors <- errors.Wrap(err, "error while capturing data")
 		return
+	}
+
+	if c.stampFromClock {
+		result.Timestamps = Timestamps{TimeRequested: timeRequested, TimeReceived: c.clock.Now()}
 	}
 
 	if err := c.validateReadingType(result.Type); err != nil {
@@ -245,11 +254,13 @@ func NewCollector(captureFunc CaptureFunc, params CollectorParams) (Collector, e
 	}
 
 	cancelCtx, cancelFunc := context.WithCancel(context.Background())
-	var c clock.Clock
-	if params.Clock == nil {
-		c = clock.New()
-	} else {
-		c = params.Clock
+	c := params.CaptureClock
+	if c == nil {
+		wall := params.Clock
+		if wall == nil {
+			wall = clock.New()
+		}
+		c = wallCaptureClock{wall}
 	}
 	return &collector{
 		componentName:    params.ComponentName,
@@ -267,6 +278,7 @@ func NewCollector(captureFunc CaptureFunc, params CollectorParams) (Collector, e
 		captureFunc:      captureFunc,
 		target:           params.Target,
 		clock:            c,
+		stampFromClock:   params.CaptureClock != nil,
 		lastLoggedErrors: make(map[string]int64, 0),
 	}, nil
 }

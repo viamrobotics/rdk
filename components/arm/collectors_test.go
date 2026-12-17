@@ -101,6 +101,42 @@ func TestCollectors(t *testing.T) {
 	}
 }
 
+func TestCollectorOnCaptureClock(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clk := data.NewSimCaptureClock(start)
+	buf := tu.NewMockBuffer(t)
+	col, err := arm.NewJointPositionsCollector(newArm(), data.CollectorParams{
+		DataType:      data.CaptureTypeTabular,
+		ComponentName: componentName,
+		Interval:      500 * time.Millisecond,
+		Logger:        logging.NewTestLogger(t),
+		CaptureClock:  clk,
+		Target:        buf,
+	})
+	test.That(t, err, test.ShouldBeNil)
+	defer col.Close()
+	defer buf.Close()
+	col.Collect()
+
+	clk.SetSimTime(0)
+	clk.SetSimTime(0.4)
+	select {
+	case <-buf.Writes:
+		t.Fatal("captured before a capture interval of simulated time had passed")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	clk.SetSimTime(0.5)
+	select {
+	case written := <-buf.Writes:
+		captured := start.Add(500 * time.Millisecond)
+		test.That(t, written[0].GetMetadata().GetTimeRequested().AsTime(), test.ShouldEqual, captured)
+		test.That(t, written[0].GetMetadata().GetTimeReceived().AsTime(), test.ShouldEqual, captured)
+	case <-time.After(time.Second):
+		t.Fatal("did not capture once a capture interval of simulated time had passed")
+	}
+}
+
 func TestDoCommandCollector(t *testing.T) {
 	datatu.TestDoCommandCollector(t, datatu.DoCommandTestConfig{
 		ComponentName:   componentName,
