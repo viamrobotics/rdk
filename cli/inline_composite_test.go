@@ -14,8 +14,34 @@ import (
 
 	"go.viam.com/test"
 
-	"go.viam.com/rdk/cli/inlinegen"
+	"go.viam.com/rdk/cli/module_generate/modulegen"
+	gen "go.viam.com/rdk/cli/module_generate/scripts"
 )
+
+// inlinePlaceholders names a module the way the inline-module catalog does. The app
+// substitutes the placeholders after rendering.
+var inlinePlaceholders = modulegen.ModuleInputs{
+	Namespace:       "${inline_namespace}",
+	ModuleName:      "${inline_module_name}",
+	ModelName:       "${inline_model_name}",
+	ModulePascal:    "${inline_module_name_pascal}",
+	ModuleCamel:     "${inline_module_name_camel}",
+	ModuleLowercase: "${inline_module_name_lower}",
+	ModelPascal:     "${inline_model_name_pascal}",
+}
+
+// comboDevice names a module the way viam module generate does.
+var comboDevice = modulegen.ModuleInputs{
+	Namespace:       "acme",
+	ModuleName:      "combo",
+	ModelName:       "device",
+	ModulePascal:    "Combo",
+	ModuleCamel:     "combo",
+	ModuleLowercase: "combomod",
+	ModelPascal:     "Device",
+}
+
+const comboDeviceReceiver = "comboDevice"
 
 var kinematicCatalogAPIs = []string{"rdk:component:arm", "rdk:component:gantry", "rdk:component:gripper"}
 
@@ -28,12 +54,12 @@ func TestCompositeGoModulesBuild(t *testing.T) {
 	test.That(t, err, test.ShouldBeNil)
 	pairs := placeholderPairs(modules[0])
 
-	sections := map[string]inlinegen.Section{}
+	sections := map[string]gen.CompositeSection{}
 	var apis, nonKinematic []string
 	for api, stub := range bundle.StubSections {
 		catalogJSON, err := json.Marshal(stub)
 		test.That(t, err, test.ShouldBeNil)
-		var section inlinegen.Section
+		var section gen.CompositeSection
 		test.That(t, json.Unmarshal(catalogJSON, &section), test.ShouldBeNil)
 		sections[api] = section
 		apis = append(apis, api)
@@ -49,11 +75,11 @@ func TestCompositeGoModulesBuild(t *testing.T) {
 
 	assemble := func(t *testing.T, apis []string) string {
 		t.Helper()
-		selected := make([]inlinegen.Section, len(apis))
+		selected := make([]gen.CompositeSection, len(apis))
 		for i, api := range apis {
 			selected[i] = sections[api]
 		}
-		assembled, err := inlinegen.AssembleGoComposite(selected)
+		assembled, err := gen.RenderGoComposite(inlinePlaceholders, selected, true)
 		if err != nil {
 			t.Fatalf("%v: %v", apis, err)
 		}
@@ -99,7 +125,7 @@ func TestCompositeGoModulesBuild(t *testing.T) {
 				}
 				pair := []string{first, second}
 				if slices.Contains(kinematicCatalogAPIs, first) && slices.Contains(kinematicCatalogAPIs, second) {
-					_, err := inlinegen.AssembleGoComposite([]inlinegen.Section{sections[first], sections[second]})
+					_, err := gen.RenderGoComposite(inlinePlaceholders, []gen.CompositeSection{sections[first], sections[second]}, true)
 					test.That(t, err, test.ShouldNotBeNil)
 					continue
 				}
@@ -125,16 +151,18 @@ func TestCompositeGoModulesBuild(t *testing.T) {
 	t.Run("main.go", func(t *testing.T) {
 		dir := t.TempDir()
 		writeFile(t, filepath.Join(dir, "module.go"), assemble(t, everyAPIWith("rdk:component:arm")))
-		writeFile(t, filepath.Join(dir, "cmd", "module", "main.go"), restoreGeneratorNames(inlinegen.GoCompositeMain, pairs))
+		mainGo, err := gen.RenderGoCompositeMain(inlinePlaceholders)
+		test.That(t, err, test.ShouldBeNil)
+		writeFile(t, filepath.Join(dir, "cmd", "module", "main.go"), restoreGeneratorNames(mainGo, pairs))
 		// The catalog shell's CLI entrypoint calls the exported constructor.
 		writeFile(t, filepath.Join(dir, "cmd", "cli", "main.go"), restoreGeneratorNames(bundle.Shell["cmd/cli/main.go"], pairs))
 		build(t, dir, restoreGeneratorNames("${inline_module_name_lower}", pairs))
 	})
 
 	t.Run("comments match the single-API shell", func(t *testing.T) {
-		composite, err := inlinegen.AssembleGoComposite([]inlinegen.Section{
+		composite, err := gen.RenderGoComposite(inlinePlaceholders, []gen.CompositeSection{
 			sections["rdk:component:sensor"], sections["rdk:component:button"],
-		})
+		}, true)
 		test.That(t, err, test.ShouldBeNil)
 		commentLines := func(source string) []string {
 			var lines []string
@@ -166,47 +194,36 @@ func TestCompositeGoModulesBuild(t *testing.T) {
 }
 
 const (
-	catalogReceiver = "${inline_module_name_camel}${inline_model_name_pascal}"
-
 	doCommandSig = "(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, error)"
 	statusSig    = "(ctx context.Context) (map[string]interface{}, error)"
 	extraSig     = "(ctx context.Context, extra map[string]interface{}) "
 )
 
 func stubMethod(name, sig, body string) string {
-	return stubMethodOn(catalogReceiver, name, sig, body)
+	return stubMethodOn(comboDeviceReceiver, name, sig, body)
 }
 
 func stubMethodOn(receiver, name, sig, body string) string {
 	return "func (s *" + receiver + ") " + name + sig + " {\n\t" + body + "\n}"
 }
 
-func componentSection(subtype string, methods ...string) inlinegen.Section {
-	return inlinegen.Section{
+func componentSection(subtype string, methods ...string) gen.CompositeSection {
+	return gen.CompositeSection{
 		API:     "rdk:component:" + subtype,
 		Imports: "\t\"go.viam.com/rdk/components/" + strings.ReplaceAll(subtype, "_", "") + "\"",
 		Methods: strings.Join(methods, "\n\n"),
 	}
 }
 
-func withImports(section inlinegen.Section, lines ...string) inlinegen.Section {
+func withImports(section gen.CompositeSection, lines ...string) gen.CompositeSection {
 	section.Imports += "\n\t" + strings.Join(lines, "\n\t")
 	return section
 }
 
-func assembleComposite(t *testing.T, sections ...inlinegen.Section) string {
+func assembleComposite(t *testing.T, sections ...gen.CompositeSection) string {
 	t.Helper()
-	assembled, err := inlinegen.AssembleGoComposite(sections)
+	src, err := gen.RenderGoComposite(comboDevice, sections, false)
 	test.That(t, err, test.ShouldBeNil)
-	src := strings.NewReplacer(
-		"${inline_module_name_pascal}", "Combo",
-		"${inline_module_name_camel}", "combo",
-		"${inline_module_name_lower}", "combomod",
-		"${inline_model_name_pascal}", "Device",
-		"${inline_module_name}", "combo",
-		"${inline_model_name}", "device",
-		"${inline_namespace}", "acme",
-	).Replace(assembled)
 	_, err = parser.ParseFile(gotoken.NewFileSet(), "module.go", src, parser.AllErrors)
 	test.That(t, err, test.ShouldBeNil)
 	return src
@@ -240,16 +257,17 @@ func TestCompositeCollidingMethodsGetFacades(t *testing.T) {
 	src := assembleComposite(t, motor, gantry)
 
 	test.That(t, src, test.ShouldContainSubstring, "[]resource.API{motor.API, gantry.API}")
-	test.That(t, src, test.ShouldContainSubstring, "type inlineMotorFacade struct {\n\t*comboDeviceCore\n}")
-	test.That(t, src, test.ShouldContainSubstring, "type inlineGantryFacade struct {\n\t*comboDeviceCore\n}")
-	test.That(t, src, test.ShouldContainSubstring, "motor.AsSub(&inlineMotorFacade{comboDeviceCore: core}),")
-	test.That(t, src, test.ShouldContainSubstring, "gantry.AsSub(&inlineGantryFacade{comboDeviceCore: core}),")
+	test.That(t, src, test.ShouldContainSubstring, "type motorFacade struct {\n\t*comboDeviceCore\n}")
+	test.That(t, src, test.ShouldContainSubstring, "type gantryFacade struct {\n\t*comboDeviceCore\n}")
+	test.That(t, src, test.ShouldContainSubstring, "motor.AsSub(&motorFacade{comboDeviceCore: core}),")
+	test.That(t, src, test.ShouldContainSubstring, "gantry.AsSub(&gantryFacade{comboDeviceCore: core}),")
 	test.That(t, src, test.ShouldContainSubstring,
-		"// Position reports the motor position.\nfunc (s *inlineMotorFacade) Position(")
-	test.That(t, src, test.ShouldContainSubstring, "func (s *inlineGantryFacade) Position(")
+		"// Position reports the motor position.\nfunc (s *motorFacade) Position(")
+	test.That(t, src, test.ShouldContainSubstring, "func (s *gantryFacade) Position(")
 	test.That(t, strings.Count(src, " Position("), test.ShouldEqual, 2)
 
 	test.That(t, strings.Count(src, "func (s *comboDeviceCore) DoCommand("), test.ShouldEqual, 1)
+	test.That(t, src, test.ShouldNotContainSubstring, "inline")
 	test.That(t, src, test.ShouldContainSubstring, "func (s *comboDeviceCore) SetPower(")
 	test.That(t, src, test.ShouldContainSubstring, "func (s *comboDeviceCore) Home(")
 }
@@ -286,10 +304,10 @@ func TestCompositeShellOwnsNameAndClose(t *testing.T) {
 }
 
 func TestCompositeHelperTypesStayOnTheCore(t *testing.T) {
-	pinClient := "type pinClient struct {\n\t*" + catalogReceiver + "\n\tpin string\n}"
+	pinClient := "type pinClient struct {\n\t*" + comboDeviceReceiver + "\n\tpin string\n}"
 	board := componentSection("board",
 		stubMethod("PinByName", "(name string) (board.Pin, error)",
-			"return &pinClient{"+catalogReceiver+": s, pin: name}, nil"),
+			"return &pinClient{"+comboDeviceReceiver+": s, pin: name}, nil"),
 		stubMethod("Status", statusSig, "return nil, errUnimplemented"),
 		pinClient,
 		stubMethodOn("pinClient", "Name", "() string", `return ""`),
@@ -301,15 +319,15 @@ func TestCompositeHelperTypesStayOnTheCore(t *testing.T) {
 		stubMethod("Position", extraSig+"(float64, error)", "return 0, errUnimplemented"),
 	)
 
-	for _, sections := range [][]inlinegen.Section{{board, motor}, {motor, board}} {
+	for _, sections := range [][]gen.CompositeSection{{board, motor}, {motor, board}} {
 		src := assembleComposite(t, sections...)
 
 		test.That(t, src, test.ShouldContainSubstring, "type pinClient struct {\n\t*comboDeviceCore\n")
 		test.That(t, src, test.ShouldContainSubstring, "func (s *pinClient) Name() string {")
 		test.That(t, src, test.ShouldContainSubstring, "func (s *pinClient) Position() int {")
 		test.That(t, src, test.ShouldContainSubstring, "&pinClient{comboDeviceCore: s, pin: name}")
-		test.That(t, src, test.ShouldContainSubstring, "func (s *inlineBoardFacade) Position(")
-		test.That(t, src, test.ShouldContainSubstring, "func (s *inlineMotorFacade) Position(")
+		test.That(t, src, test.ShouldContainSubstring, "func (s *boardFacade) Position(")
+		test.That(t, src, test.ShouldContainSubstring, "func (s *motorFacade) Position(")
 		test.That(t, strings.Count(src, ") Status("), test.ShouldEqual, 1)
 	}
 }
@@ -336,13 +354,13 @@ func TestCompositeImports(t *testing.T) {
 
 	for _, tc := range []struct {
 		name     string
-		sections []inlinegen.Section
+		sections []gen.CompositeSection
 		imports  []string
 		contains []string
 	}{
 		{
 			name: "shell imports and unused imports are not repeated",
-			sections: []inlinegen.Section{
+			sections: []gen.CompositeSection{
 				withImports(componentSection("sensor", readings),
 					`"context"`, `"errors"`, `"time"`, `"go.viam.com/rdk/logging"`, `"go.viam.com/rdk/resource"`),
 				componentSection("button"),
@@ -352,7 +370,7 @@ func TestCompositeImports(t *testing.T) {
 		},
 		{
 			name: "a redundant alias is dropped",
-			sections: []inlinegen.Section{
+			sections: []gen.CompositeSection{
 				{API: "rdk:component:sensor", Imports: `sensor "go.viam.com/rdk/components/sensor"`, Methods: readings},
 				componentSection("button"),
 			},
@@ -361,7 +379,7 @@ func TestCompositeImports(t *testing.T) {
 		},
 		{
 			name: "one path under two names keeps the first name",
-			sections: []inlinegen.Section{
+			sections: []gen.CompositeSection{
 				withImports(componentSection("sensor", stubMethod("Mesh", "() *commonpb.Mesh", "return nil")),
 					`commonpb "go.viam.com/api/common/v1"`),
 				withImports(componentSection("button", stubMethod("Transform", "() *commonPB.Transform", "return &commonPB.Transform{}")),
@@ -373,7 +391,7 @@ func TestCompositeImports(t *testing.T) {
 		},
 		{
 			name: "an unused import that shares a name is dropped",
-			sections: []inlinegen.Section{
+			sections: []gen.CompositeSection{
 				withImports(componentSection("sensor", readings), `"github.com/pkg/errors"`),
 				componentSection("button"),
 			},
@@ -382,7 +400,7 @@ func TestCompositeImports(t *testing.T) {
 		},
 		{
 			name: "two used paths that share a name both stay",
-			sections: []inlinegen.Section{
+			sections: []gen.CompositeSection{
 				withImports(componentSection("sensor", stubMethod("Wrap", "(err error) error", `return errors.Wrap(err, "sensor")`)),
 					`"github.com/pkg/errors"`),
 				withImports(componentSection("button", stubMethod("Point", "() geo.Point", "return geo.Point{}")), `"example.com/a/geo"`),
@@ -411,7 +429,7 @@ func TestCompositeImports(t *testing.T) {
 }
 
 func TestCompositeAPIPackageAliasIsKept(t *testing.T) {
-	sw := inlinegen.Section{
+	sw := gen.CompositeSection{
 		API:     "rdk:component:switch",
 		Imports: `sw "go.viam.com/rdk/components/switch"`,
 		Methods: stubMethod("SetPosition", "(ctx context.Context, position uint32) error", "return errUnimplemented"),
@@ -425,13 +443,13 @@ func TestCompositeAPIPackageAliasIsKept(t *testing.T) {
 
 	test.That(t, src, test.ShouldContainSubstring, "[]resource.API{sw.API, movementsensor.API, camera.API}")
 	test.That(t, src, test.ShouldContainSubstring, "sw.AsSub(core),")
-	test.That(t, src, test.ShouldContainSubstring, "movementsensor.AsSub(&inlineMovementSensorFacade{comboDeviceCore: core}),")
-	test.That(t, src, test.ShouldContainSubstring, "camera.AsSub(&inlineCameraFacade{comboDeviceCore: core}),")
+	test.That(t, src, test.ShouldContainSubstring, "movementsensor.AsSub(&movementSensorFacade{comboDeviceCore: core}),")
+	test.That(t, src, test.ShouldContainSubstring, "camera.AsSub(&cameraFacade{comboDeviceCore: core}),")
 }
 
 func TestCompositeSameSubtypeUnderTwoResourceTypes(t *testing.T) {
 	componentGeneric := componentSection("generic", stubMethod("Mode", "() string", `return ""`))
-	serviceGeneric := inlinegen.Section{
+	serviceGeneric := gen.CompositeSection{
 		API:     "rdk:service:generic",
 		Imports: `"go.viam.com/rdk/services/generic"`,
 		Methods: stubMethod("Mode", "() int", "return 0"),
@@ -441,8 +459,8 @@ func TestCompositeSameSubtypeUnderTwoResourceTypes(t *testing.T) {
 
 	test.That(t, src, test.ShouldContainSubstring, "[]resource.API{generic.API, servicesgeneric.API}")
 	test.That(t, src, test.ShouldContainSubstring, `servicesgeneric "go.viam.com/rdk/services/generic"`)
-	test.That(t, src, test.ShouldContainSubstring, "generic.AsSub(&inlineGenericComponentFacade{comboDeviceCore: core}),")
-	test.That(t, src, test.ShouldContainSubstring, "servicesgeneric.AsSub(&inlineGenericServiceFacade{comboDeviceCore: core}),")
+	test.That(t, src, test.ShouldContainSubstring, "generic.AsSub(&genericComponentFacade{comboDeviceCore: core}),")
+	test.That(t, src, test.ShouldContainSubstring, "servicesgeneric.AsSub(&genericServiceFacade{comboDeviceCore: core}),")
 }
 
 func TestCompositeRejectedSections(t *testing.T) {
@@ -450,39 +468,39 @@ func TestCompositeRejectedSections(t *testing.T) {
 	const oneKinematic = "only one of arm, gantry, and gripper"
 	for _, tc := range []struct {
 		name     string
-		sections []inlinegen.Section
+		sections []gen.CompositeSection
 		message  string
 	}{
 		{"no APIs", nil, "at least two APIs"},
-		{"one API", []inlinegen.Section{sensor}, "at least two APIs"},
-		{"the same API twice", []inlinegen.Section{sensor, sensor}, "rdk:component:sensor is listed twice"},
-		{"a malformed API", []inlinegen.Section{sensor, {API: "button"}}, `"button" is not an API triplet`},
-		{"arm and gantry", []inlinegen.Section{componentSection("arm"), sensor, componentSection("gantry")}, oneKinematic},
-		{"arm and gripper", []inlinegen.Section{componentSection("arm"), componentSection("gripper")}, oneKinematic},
-		{"gantry and gripper", []inlinegen.Section{componentSection("gantry"), componentSection("gripper")}, oneKinematic},
+		{"one API", []gen.CompositeSection{sensor}, "at least two APIs"},
+		{"the same API twice", []gen.CompositeSection{sensor, sensor}, "rdk:component:sensor is listed twice"},
+		{"a malformed API", []gen.CompositeSection{sensor, {API: "button"}}, `"button" is not an API triplet`},
+		{"arm and gantry", []gen.CompositeSection{componentSection("arm"), sensor, componentSection("gantry")}, oneKinematic},
+		{"arm and gripper", []gen.CompositeSection{componentSection("arm"), componentSection("gripper")}, oneKinematic},
+		{"gantry and gripper", []gen.CompositeSection{componentSection("gantry"), componentSection("gripper")}, oneKinematic},
 		{
 			"imports without the API package",
-			[]inlinegen.Section{sensor, {API: "rdk:component:button", Imports: `"time"`}},
+			[]gen.CompositeSection{sensor, {API: "rdk:component:button", Imports: `"time"`}},
 			"rdk:component:button: imports do not include go.viam.com/rdk/components/button",
 		},
 		{
 			"imports that do not parse",
-			[]inlinegen.Section{sensor, {API: "rdk:component:button", Imports: "not an import"}},
+			[]gen.CompositeSection{sensor, {API: "rdk:component:button", Imports: "not an import"}},
 			"rdk:component:button: imports:",
 		},
 		{
 			"methods that do not parse",
-			[]inlinegen.Section{sensor, componentSection("button", "func (s *"+catalogReceiver+") Push( {")},
+			[]gen.CompositeSection{sensor, componentSection("button", "func (s *"+comboDeviceReceiver+") Push( {")},
 			"rdk:component:button: methods:",
 		},
 		{
 			"a placeholder outside the receiver",
-			[]inlinegen.Section{sensor, componentSection("button", stubMethod("Push", "() ${inline_model_name_pascal}", "return nil"))},
+			[]gen.CompositeSection{sensor, componentSection("button", stubMethod("Push", "() ${inline_model_name_pascal}", "return nil"))},
 			"rdk:component:button: methods:",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := inlinegen.AssembleGoComposite(tc.sections)
+			_, err := gen.RenderGoComposite(comboDevice, tc.sections, false)
 			test.That(t, err, test.ShouldNotBeNil)
 			test.That(t, err.Error(), test.ShouldContainSubstring, tc.message)
 		})

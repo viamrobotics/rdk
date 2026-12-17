@@ -1,9 +1,7 @@
-// Package inlinegen assembles inline-module source from the per-API stub
-// sections of an inline-module catalog. It imports only the standard library.
-package inlinegen
+package scripts
 
 import (
-	_ "embed" // for the shell templates
+	_ "embed" // for the composite templates
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -14,31 +12,30 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"text/template"
+
+	"github.com/pkg/errors"
+
+	"go.viam.com/rdk/cli/module_generate/modulegen"
 )
 
-// Section is one API's stub section from the catalog. Imports must include the
-// API's own package. Method stubs use the ${inline_...} receiver.
-type Section struct {
+//go:embed tmpl-composite-module
+var goCompositeTmpl string
+
+//go:embed tmpl-composite-main
+var goCompositeMainTmpl string
+
+// CompositeSection is one API's part of a composite model: its imports, which must include the
+// API's own package, and its method stubs, declared on the model's struct.
+// The JSON tags match an inline-module catalog's stub section.
+type CompositeSection struct {
 	API     string `json:"api"`
 	Imports string `json:"imports"`
 	Methods string `json:"methods"`
 }
 
-// GoCompositeMain is cmd/module/main.go for a composite. It replaces the
-// catalog shell's main.go, which registers a single API.
-//
-//go:embed shell/main.go.tmpl
-var GoCompositeMain string
-
-//go:embed shell/module.go.tmpl
-var compositeGoShell string
-
-const (
-	catalogReceiver = "${inline_module_name_camel}${inline_model_name_pascal}"
-	coreType        = catalogReceiver + "Core"
-	// The catalog receiver is not a Go identifier, so stubs are parsed with this in its place.
-	parseReceiver = "inlineCatalogReceiver"
-)
+// A model name that is a placeholder, not a Go identifier, is parsed under this name.
+const parseReceiver = "compositeModelReceiver"
 
 var shellImports = []string{"context", "errors", "go.viam.com/rdk/logging", "go.viam.com/rdk/resource"}
 
@@ -50,22 +47,27 @@ var kinematicAPIs = map[string]bool{
 	"rdk:component:gripper": true,
 }
 
-// AssembleGoComposite returns the module.go of one model that serves every
-// section's API. Methods the APIs can share land once on a core struct. A
-// method name whose signature differs between APIs goes on a per-API facade
-// that embeds the core. The ${inline_*} name tokens are left for the caller.
-func AssembleGoComposite(sections []Section) (string, error) {
+// RenderGoComposite returns the module.go of one model that serves every section's API.
+// Methods the APIs can share land once on a core struct. A method name whose signature
+// differs between APIs goes on a per-API facade that embeds the core.
+//
+// The stubs' receiver is module.ModuleCamel + module.ModelPascal. The names in module may
+// be placeholders the caller substitutes afterwards. inline adds the notice an inline
+// module carries about the names the platform depends on.
+func RenderGoComposite(module modulegen.ModuleInputs, sections []CompositeSection, inline bool) (string, error) {
 	apis, err := parseAPIs(sections)
 	if err != nil {
 		return "", err
 	}
 
+	receiver := module.ModuleCamel + module.ModelPascal
+	coreType := receiver + "Core"
 	imports := newImportSet()
 	stubs := make([]*stubFile, len(sections))
 	for i, section := range sections {
-		stubs[i], err = parseStubs(section, apis[i], imports)
+		stubs[i], err = parseStubs(section, apis[i], imports, receiver, coreType)
 		if err != nil {
-			return "", fmt.Errorf("%s: %w", section.API, err)
+			return "", errors.Wrap(err, section.API)
 		}
 	}
 	colliding := collidingMethods(stubs)
@@ -93,7 +95,7 @@ func AssembleGoComposite(sections []Section) (string, error) {
 			}
 			source, err := stub.source(decl)
 			if err != nil {
-				return "", fmt.Errorf("%s: %w", sections[i].API, err)
+				return "", errors.Wrap(err, sections[i].API)
 			}
 			*dest = append(*dest, source)
 		}
@@ -109,13 +111,38 @@ func AssembleGoComposite(sections []Section) (string, error) {
 			fmt.Sprintf("\t\t%s.AsSub(&%s{%s: core}),", stub.apiPackage, facade, coreType))
 	}
 
-	return strings.NewReplacer(
-		"${inline_imports}", imports.block(),
-		"${inline_apis}", strings.Join(apiList, ", "),
-		"${inline_core_decls}", strings.Join(coreDecls, "\n\n"),
-		"${inline_facades}", strings.Join(facades, ""),
-		"${inline_compose_subs}", strings.Join(composeSubs, "\n"),
-	).Replace(compositeGoShell), nil
+	return renderGoTemplate(goCompositeTmpl, struct {
+		Module                                                   modulegen.ModuleInputs
+		Inline                                                   bool
+		CoreType, Imports, APIs, CoreDecls, Facades, ComposeSubs string
+	}{
+		Module:      module,
+		Inline:      inline,
+		CoreType:    coreType,
+		Imports:     imports.block(),
+		APIs:        strings.Join(apiList, ", "),
+		CoreDecls:   strings.Join(coreDecls, "\n\n"),
+		Facades:     strings.Join(facades, ""),
+		ComposeSubs: strings.Join(composeSubs, "\n"),
+	})
+}
+
+// RenderGoCompositeMain returns the cmd/module/main.go of a composite model.
+func RenderGoCompositeMain(module modulegen.ModuleInputs) (string, error) {
+	return renderGoTemplate(goCompositeMainTmpl, module)
+}
+
+func renderGoTemplate(text string, data any) (string, error) {
+	// A Windows checkout can embed the template with CRLF. Generated Go stays LF.
+	tmpl, err := template.New("composite").Parse(strings.ReplaceAll(text, "\r\n", "\n"))
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	if err := tmpl.Execute(&b, data); err != nil {
+		return "", err
+	}
+	return b.String(), nil
 }
 
 type api struct {
@@ -127,9 +154,9 @@ func (a api) packagePath() string {
 	return "go.viam.com/rdk/" + a.resourceType + "s/" + strings.ReplaceAll(a.subtype, "_", "")
 }
 
-func parseAPIs(sections []Section) ([]api, error) {
+func parseAPIs(sections []CompositeSection) ([]api, error) {
 	if len(sections) < 2 {
-		return nil, fmt.Errorf("composite needs at least two APIs, got %d", len(sections))
+		return nil, errors.Errorf("composite needs at least two APIs, got %d", len(sections))
 	}
 	apis := make([]api, len(sections))
 	seen := map[string]bool{}
@@ -137,10 +164,10 @@ func parseAPIs(sections []Section) ([]api, error) {
 	for i, section := range sections {
 		parts := strings.Split(section.API, ":")
 		if len(parts) != 3 || parts[1] == "" || parts[2] == "" {
-			return nil, fmt.Errorf("%q is not an API triplet", section.API)
+			return nil, errors.Errorf("%q is not an API triplet", section.API)
 		}
 		if seen[section.API] {
-			return nil, fmt.Errorf("%s is listed twice", section.API)
+			return nil, errors.Errorf("%s is listed twice", section.API)
 		}
 		seen[section.API] = true
 		if kinematicAPIs[section.API] {
@@ -149,7 +176,7 @@ func parseAPIs(sections []Section) ([]api, error) {
 		apis[i] = api{resourceType: parts[1], subtype: parts[2]}
 	}
 	if len(kinematic) > 1 {
-		return nil, fmt.Errorf("a model can serve only one of arm, gantry, and gripper, got %s", strings.Join(kinematic, ", "))
+		return nil, errors.Errorf("a model can serve only one of arm, gantry, and gripper, got %s", strings.Join(kinematic, ", "))
 	}
 	return apis, nil
 }
@@ -162,7 +189,7 @@ func facadeTypeName(a api, all []api) string {
 			break
 		}
 	}
-	return "inline" + name + "Facade"
+	return strings.ToLower(name[:1]) + name[1:] + "Facade"
 }
 
 func toPascal(value string) string {
@@ -176,27 +203,30 @@ func toPascal(value string) string {
 }
 
 // stubFile is one section's parsed stubs, with package qualifiers already
-// renamed to the composite's imports and the catalog receiver renamed to the core.
+// renamed to the composite's imports and the model's struct renamed to the core.
 type stubFile struct {
 	fset       *token.FileSet
 	file       *ast.File
 	apiPackage string
-	// receivers maps each method declared on the catalog receiver to its
+	// receivers maps each method declared on the model's struct to its
 	// receiver identifier. Other declarations are helpers that stay as written.
 	receivers map[*ast.FuncDecl]*ast.Ident
 }
 
-func parseStubs(section Section, a api, imports *importSet) (*stubFile, error) {
+func parseStubs(section CompositeSection, a api, imports *importSet, receiver, coreType string) (*stubFile, error) {
 	fset := token.NewFileSet()
 	importFile, err := parser.ParseFile(fset, "", "package p\nimport (\n"+section.Imports+"\n)\n", parser.ImportsOnly)
 	if err != nil {
-		return nil, fmt.Errorf("imports: %w", err)
+		return nil, errors.Wrap(err, "imports")
 	}
-	file, err := parser.ParseFile(fset, "",
-		"package p\n"+strings.ReplaceAll(section.Methods, catalogReceiver, parseReceiver),
-		parser.ParseComments|parser.SkipObjectResolution)
+	methods := section.Methods
+	if !token.IsIdentifier(receiver) {
+		methods = strings.ReplaceAll(methods, receiver, parseReceiver)
+		receiver = parseReceiver
+	}
+	file, err := parser.ParseFile(fset, "", "package p\n"+methods, parser.ParseComments|parser.SkipObjectResolution)
 	if err != nil {
-		return nil, fmt.Errorf("methods: %w", err)
+		return nil, errors.Wrap(err, "methods")
 	}
 
 	stub := &stubFile{fset: fset, file: file, receivers: map[*ast.FuncDecl]*ast.Ident{}}
@@ -204,15 +234,15 @@ func parseStubs(section Section, a api, imports *importSet) (*stubFile, error) {
 	ast.Inspect(file, func(node ast.Node) bool {
 		switch node := node.(type) {
 		case *ast.FuncDecl:
-			if receiver := catalogReceiverIdent(node); receiver != nil {
-				stub.receivers[node] = receiver
+			if ident := receiverIdent(node, receiver); ident != nil {
+				stub.receivers[node] = ident
 			}
 		case *ast.SelectorExpr:
 			if qualifier, ok := node.X.(*ast.Ident); ok {
 				qualifiers[qualifier.Name] = append(qualifiers[qualifier.Name], qualifier)
 			}
 		case *ast.Ident:
-			if node.Name == parseReceiver {
+			if node.Name == receiver {
 				node.Name = coreType
 			}
 		}
@@ -222,7 +252,7 @@ func parseStubs(section Section, a api, imports *importSet) (*stubFile, error) {
 	for _, spec := range importFile.Imports {
 		importPath, err := strconv.Unquote(spec.Path.Value)
 		if err != nil {
-			return nil, fmt.Errorf("imports: %w", err)
+			return nil, errors.Wrap(err, "imports")
 		}
 		name := path.Base(importPath)
 		if spec.Name != nil {
@@ -241,12 +271,12 @@ func parseStubs(section Section, a api, imports *importSet) (*stubFile, error) {
 		}
 	}
 	if stub.apiPackage == "" {
-		return nil, fmt.Errorf("imports do not include %s", a.packagePath())
+		return nil, errors.Errorf("imports do not include %s", a.packagePath())
 	}
 	return stub, nil
 }
 
-func catalogReceiverIdent(fn *ast.FuncDecl) *ast.Ident {
+func receiverIdent(fn *ast.FuncDecl, receiver string) *ast.Ident {
 	if fn.Recv == nil || len(fn.Recv.List) != 1 {
 		return nil
 	}
@@ -254,7 +284,7 @@ func catalogReceiverIdent(fn *ast.FuncDecl) *ast.Ident {
 	if star, ok := receiverType.(*ast.StarExpr); ok {
 		receiverType = star.X
 	}
-	if ident, ok := receiverType.(*ast.Ident); ok && ident.Name == parseReceiver {
+	if ident, ok := receiverType.(*ast.Ident); ok && ident.Name == receiver {
 		return ident
 	}
 	return nil

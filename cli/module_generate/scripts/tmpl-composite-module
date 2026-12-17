@@ -1,23 +1,23 @@
-package ${inline_module_name_lower}
+package {{.Module.ModuleLowercase}}
 
 import (
-${inline_imports}
+{{.Imports}}
 )
 
-// IMPORTANT: Do not change the model name triplet, the struct names, or the public function names below.
+{{if .Inline}}// IMPORTANT: Do not change the model name triplet, the struct names, or the public function names below.
 // The platform uses these auto-generated values to identify your module.
 // Changing them will break your inline module.
-var (
-	${inline_model_name_pascal} = resource.NewModel("${inline_namespace}", "${inline_module_name}", "${inline_model_name}")
+{{end}}var (
+	{{.Module.ModelPascal}} = resource.NewModel("{{.Module.Namespace}}", "{{.Module.ModuleName}}", "{{.Module.ModelName}}")
 	errUnimplemented = errors.New("unimplemented")
 )
 
 func init() {
 	resource.RegisterMultiAPI(
-		[]resource.API{${inline_apis}},
-		${inline_model_name_pascal},
+		[]resource.API{ {{- .APIs -}} },
+		{{.Module.ModelPascal}},
 		resource.Registration[resource.Resource, Config]{
-			Constructor: new${inline_module_name_pascal}${inline_model_name_pascal},
+			Constructor: new{{.Module.ModulePascal}}{{.Module.ModelPascal}},
 		},
 	)
 }
@@ -58,9 +58,9 @@ func (cfg Config) Validate(path string) ([]string, []string, error) {
 	return nil, nil, nil
 }
 
-// ${inline_module_name_camel}${inline_model_name_pascal}Core holds the state and the methods every API shares.
+// {{.CoreType}} holds the state and the methods every API shares.
 // A method whose signature differs between APIs lives on that API's facade instead.
-type ${inline_module_name_camel}${inline_model_name_pascal}Core struct {
+type {{.CoreType}} struct {
 	resource.AlwaysRebuild
 	resource.Named
 
@@ -71,19 +71,19 @@ type ${inline_module_name_camel}${inline_model_name_pascal}Core struct {
 	cancelFunc func()
 }
 
-func new${inline_module_name_pascal}${inline_model_name_pascal}(ctx context.Context, deps resource.Dependencies, rawConf resource.Config, logger logging.Logger) (resource.Resource, error) {
+func new{{.Module.ModulePascal}}{{.Module.ModelPascal}}(ctx context.Context, deps resource.Dependencies, rawConf resource.Config, logger logging.Logger) (resource.Resource, error) {
 	conf, err := resource.NativeConfig[Config](rawConf)
 	if err != nil {
 		return nil, err
 	}
 
-	return New${inline_model_name_pascal}(ctx, deps, rawConf.ResourceName(), conf, logger)
+	return New{{.Module.ModelPascal}}(ctx, deps, rawConf.ResourceName(), conf, logger)
 }
 
-func New${inline_model_name_pascal}(ctx context.Context, deps resource.Dependencies, name resource.Name, conf Config, logger logging.Logger) (resource.Resource, error) {
+func New{{.Module.ModelPascal}}(ctx context.Context, deps resource.Dependencies, name resource.Name, conf Config, logger logging.Logger) (resource.Resource, error) {
 	cancelCtx, cancelFunc := context.WithCancel(context.Background())
 
-	core := &${inline_module_name_camel}${inline_model_name_pascal}Core{
+	core := &{{.CoreType}}{
 		Named:      name.AsNamed(),
 		logger:     logger,
 		cfg:        conf,
@@ -92,13 +92,13 @@ func New${inline_model_name_pascal}(ctx context.Context, deps resource.Dependenc
 	}
 
 	return resource.Compose(
-${inline_compose_subs}
+{{.ComposeSubs}}
 	)
 }
 
-${inline_core_decls}
+{{.CoreDecls}}
 
-${inline_facades}func (s *${inline_module_name_camel}${inline_model_name_pascal}Core) Close(context.Context) error {
+{{.Facades}}func (s *{{.CoreType}}) Close(context.Context) error {
 	// Put close code here. Close runs once per facade, so it must be safe to call more than once.
 	s.cancelFunc()
 	return nil

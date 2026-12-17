@@ -4,10 +4,10 @@ import (
 	"go.viam.com/rdk/module"
 	"go.viam.com/rdk/resource"
 
-	"${inline_module_name_lower}"
+	"{{.ModuleLowercase}}"
 )
 
 func main() {
 	// ExpandModel returns every API the model is registered under.
-	module.ModularMain(resource.ExpandModel(${inline_module_name_lower}.${inline_model_name_pascal})...)
+	module.ModularMain(resource.ExpandModel({{.ModuleLowercase}}.{{.ModelPascal}})...)
 }
