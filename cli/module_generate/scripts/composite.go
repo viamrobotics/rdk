@@ -25,22 +25,19 @@ var goCompositeTmpl string
 //go:embed tmpl-composite-main
 var goCompositeMainTmpl string
 
-// CompositeSection is one API's part of a composite model: its imports, which must include the
-// API's own package, and its method stubs, declared on the model's struct.
-// The JSON tags match an inline-module catalog's stub section.
+// CompositeSection is one API's imports and method stubs for a composite model.
 type CompositeSection struct {
 	API     string `json:"api"`
 	Imports string `json:"imports"`
 	Methods string `json:"methods"`
 }
 
-// A model name that is a placeholder, not a Go identifier, is parsed under this name.
-const parseReceiver = "compositeModelReceiver"
+// Stands in for a receiver that is a template placeholder, which go/parser cannot read.
+const placeholderReceiver = "compositeModelReceiver"
 
 var shellImports = []string{"context", "errors", "go.viam.com/rdk/logging", "go.viam.com/rdk/resource"}
 
-// kinematicAPIs mirrors the APIs passed to resource.RegisterKinematicAPI.
-// RegisterMultiAPI panics on a model that serves more than one (RSDK-14905).
+// A composite can serve only one kinematic API.
 var kinematicAPIs = map[string]bool{
 	"rdk:component:arm":     true,
 	"rdk:component:gantry":  true,
@@ -51,9 +48,8 @@ var kinematicAPIs = map[string]bool{
 // Methods the APIs can share land once on a core struct. A method name whose signature
 // differs between APIs goes on a per-API facade that embeds the core.
 //
-// The stubs' receiver is module.ModuleCamel + module.ModelPascal. The names in module may
-// be placeholders the caller substitutes afterwards. inline adds the notice an inline
-// module carries about the names the platform depends on.
+// Each section's methods must be declared on the model's struct, named as the single-API
+// generator names it (for example myModuleCombo). inline adds the inline-module notice.
 func RenderGoComposite(module modulegen.ModuleInputs, sections []CompositeSection, inline bool) (string, error) {
 	apis, err := parseAPIs(sections)
 	if err != nil {
@@ -202,14 +198,15 @@ func toPascal(value string) string {
 	return b.String()
 }
 
-// stubFile is one section's parsed stubs, with package qualifiers already
-// renamed to the composite's imports and the model's struct renamed to the core.
+// stubFile is one section's parsed methods. Its package names already match the
+// composite's imports, and its methods are already on the core struct.
 type stubFile struct {
 	fset       *token.FileSet
 	file       *ast.File
 	apiPackage string
-	// receivers maps each method declared on the model's struct to its
-	// receiver identifier. Other declarations are helpers that stay as written.
+	// receivers holds the receiver type of each API method, so a colliding method can be
+	// moved to a facade. Anything else in the section, such as a helper type and its
+	// methods, is not in it and is emitted unchanged.
 	receivers map[*ast.FuncDecl]*ast.Ident
 }
 
@@ -221,8 +218,8 @@ func parseStubs(section CompositeSection, a api, imports *importSet, receiver, c
 	}
 	methods := section.Methods
 	if !token.IsIdentifier(receiver) {
-		methods = strings.ReplaceAll(methods, receiver, parseReceiver)
-		receiver = parseReceiver
+		methods = strings.ReplaceAll(methods, receiver, placeholderReceiver)
+		receiver = placeholderReceiver
 	}
 	file, err := parser.ParseFile(fset, "", "package p\n"+methods, parser.ParseComments|parser.SkipObjectResolution)
 	if err != nil {
