@@ -70,6 +70,7 @@ func TestCompositeGoModulesBuild(t *testing.T) {
 		t.Helper()
 		goMod := "module " + modulePath + "\n\ngo 1.26.10\n\nrequire go.viam.com/rdk v0.0.0\n\nreplace go.viam.com/rdk => " + root + "\n"
 		test.That(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o644), test.ShouldBeNil)
+		copyGoSum(t, root, dir)
 		cmd := exec.CommandContext(t.Context(), "go", "build", "-mod=mod", "./...")
 		cmd.Dir = dir
 		if out, err := cmd.CombinedOutput(); err != nil {
