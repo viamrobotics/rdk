@@ -41,7 +41,7 @@ func mockNamed(name string) resource.Name {
 
 func ConfigFromFile(tb testing.TB, filePath string) *config.Config {
 	tb.Helper()
-	logger := logging.NewTestLogger(tb)
+	logger := logging.NewInMemoryLogger(tb)
 	buf, err := envsubst.ReadFile(filePath)
 	test.That(tb, err, test.ShouldBeNil)
 	conf, err := config.FromReader(context.Background(), filePath, bytes.NewReader(buf), logger, nil)
@@ -52,7 +52,7 @@ func ConfigFromFile(tb testing.TB, filePath string) *config.Config {
 func processConfig(tb testing.TB, conf *config.Config) *config.Config {
 	tb.Helper()
 
-	logger := logging.NewTestLogger(tb)
+	logger := logging.NewInMemoryLogger(tb)
 	test.That(tb, conf.ProcessLocal(logger), test.ShouldBeNil)
 	return conf
 }
@@ -477,7 +477,7 @@ func TestRobotReconfigure(t *testing.T) {
 
 	t.Run("additive deps diff", func(t *testing.T) {
 		resetComponentFailureState()
-		logger := logging.NewTestLogger(t)
+		logger := logging.NewInMemoryLogger(t)
 		conf1 := processConfig(t, &config.Config{
 			Components: []resource.Config{
 				{
@@ -746,7 +746,7 @@ func TestRobotReconfigure(t *testing.T) {
 
 	t.Run("modificative deps diff", func(t *testing.T) {
 		resetComponentFailureState()
-		logger := logging.NewTestLogger(t)
+		logger := logging.NewInMemoryLogger(t)
 		conf3 := processConfig(t, &config.Config{
 			Components: []resource.Config{
 				{
@@ -991,7 +991,7 @@ func TestRobotReconfigure(t *testing.T) {
 
 	t.Run("deletion deps diff", func(t *testing.T) {
 		resetComponentFailureState()
-		logger := logging.NewTestLogger(t)
+		logger := logging.NewInMemoryLogger(t)
 		//nolint:dupl
 		conf2 := processConfig(t, &config.Config{
 			Components: []resource.Config{
@@ -1196,7 +1196,7 @@ func TestRobotReconfigure(t *testing.T) {
 
 	t.Run("mixed deps diff", func(t *testing.T) {
 		resetComponentFailureState()
-		logger := logging.NewTestLogger(t)
+		logger := logging.NewInMemoryLogger(t)
 		//nolint:dupl
 		conf2 := processConfig(t, &config.Config{
 			Components: []resource.Config{
@@ -1501,7 +1501,7 @@ func TestRobotReconfigure(t *testing.T) {
 
 	t.Run("from empty conf with deps", func(t *testing.T) {
 		resetComponentFailureState()
-		logger := logging.NewTestLogger(t)
+		logger := logging.NewInMemoryLogger(t)
 		cempty := &config.Config{}
 		conf6 := processConfig(t, &config.Config{
 			Components: []resource.Config{
@@ -2963,7 +2963,7 @@ func TestRobotReconfigure(t *testing.T) {
 	})
 	t.Run("complex diff", func(t *testing.T) {
 		resetComponentFailureState()
-		logger := logging.NewTestLogger(t)
+		logger := logging.NewInMemoryLogger(t)
 		conf1 := processConfig(t, &config.Config{
 			Components: []resource.Config{
 				{
@@ -3423,7 +3423,7 @@ func TestReconfigureRename(t *testing.T) {
 
 // tests that the resource configuration timeout is passed into each resource constructor.
 func TestResourceConstructTimeout(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	mockAPI := resource.APINamespaceRDK.WithComponentType("mock")
 	modelName1 := utils.RandomAlphaString(5)
@@ -3515,7 +3515,7 @@ func TestResourceConstructTimeout(t *testing.T) {
 
 // tests that on context cancellation, the resource re/configuration loop never gets inside the resource constructor.
 func TestResourceConstructCtxCancel(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	type testHarness struct {
 		ctx context.Context
@@ -3594,7 +3594,7 @@ func TestResourceConstructCtxCancel(t *testing.T) {
 
 // tests that on context done, the newly constructed resource gets closed.
 func TestResourceConstructCtxDone(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	type testHarness struct {
 		ctx context.Context
@@ -3695,7 +3695,7 @@ func TestResourceConstructCtxDone(t *testing.T) {
 }
 
 func TestResourceCloseNoHang(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	mockAPI := resource.APINamespaceRDK.WithComponentType("mock")
 	modelName1 := utils.RandomAlphaString(5)

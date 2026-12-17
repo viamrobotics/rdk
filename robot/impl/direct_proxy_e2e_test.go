@@ -103,7 +103,7 @@ func callAudioIn(tb testing.TB, ctx context.Context, conn rpc.ClientConn, name s
 // streaming calls, and that it labels nothing when forward_caller is false, when the caller is
 // unauthenticated, or when the call addresses a local resource that uses the remote's resource.
 func TestDirectProxyCallerLabel(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	recModel := resource.DefaultModelFamily.WithModel("proxy-caller-recorder-" + uuid.NewString())

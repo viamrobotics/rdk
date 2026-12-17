@@ -186,7 +186,7 @@ func setupInjectRobot(logger logging.Logger) *inject.Robot {
 }
 
 func TestManagerForRemoteRobot(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	injectRobot := setupInjectRobot(logger)
 
 	manager := managerForDummyRobot(t, injectRobot)
@@ -247,7 +247,7 @@ func TestManagerForRemoteRobot(t *testing.T) {
 }
 
 func TestManagerMergeNamesWithRemotes(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	injectRobot := setupInjectRobot(logger)
 
 	manager := managerForDummyRobot(t, injectRobot)
@@ -361,7 +361,7 @@ func TestManagerMergeNamesWithRemotes(t *testing.T) {
 }
 
 func TestManagerResourceRemoteName(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	injectRobot := &inject.Robot{}
 	armNames := []resource.Name{arm.Named("arm1"), arm.Named("arm2")}
 	injectRobot.ResourceNamesFunc = func() []resource.Name { return armNames }
@@ -397,7 +397,7 @@ func TestManagerResourceRemoteName(t *testing.T) {
 }
 
 func TestManagerWithSameNameInRemoteNoPrefix(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	injectRobot := setupInjectRobot(logger)
 
 	manager := managerForDummyRobot(t, injectRobot)
@@ -465,7 +465,7 @@ func TestRemoteConnectivityActivityEvents(t *testing.T) {
 // temporarily-absent remote resources and leaves their local dependents untouched while the remote is
 // initializing, and removes them only once the remote reports it is running.
 func TestRemoteInitializingDoesNotRemoveResources(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	armName := arm.Named("arm1")
@@ -542,7 +542,7 @@ func TestManagerWithSameNameInRemoteWithPrefix(t *testing.T) {
 	// find the resource.
 	//
 	// The returned resource name should contain the prefix but not the remote name.
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	injectRobot := setupInjectRobot(logger)
 
 	manager := managerForDummyRobot(t, injectRobot)
@@ -577,7 +577,7 @@ func TestManagerWithSameNameInRemoteWithPrefix(t *testing.T) {
 }
 
 func TestManagerWithSameNameInBaseAndRemote(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	injectRobot := setupInjectRobot(logger)
 
 	manager := managerForDummyRobot(t, injectRobot)
@@ -595,7 +595,7 @@ func TestManagerWithSameNameInBaseAndRemote(t *testing.T) {
 }
 
 func TestManagerAdd(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	manager := newResourceManager(resourceManagerOptions{}, logger)
 
 	injectArm := &inject.Arm{}
@@ -812,7 +812,7 @@ func TestManagerNewComponent(t *testing.T) {
 			},
 		},
 	}
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	robotForRemote := &localRobot{
 		manager: newResourceManager(resourceManagerOptions{}, logger),
 	}
@@ -864,7 +864,7 @@ func managerForTest(t *testing.T, l logging.Logger) *resourceManager {
 }
 
 func TestManagerMarkRemoved(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	manager := managerForTest(t, logger)
@@ -1321,7 +1321,7 @@ func TestManagerMarkRemoved(t *testing.T) {
 }
 
 func TestConfigRemoteAllowInsecureCreds(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	cfg, err := config.Read(context.Background(), "data/fake.json", logger, nil)
 	test.That(t, err, test.ShouldBeNil)
 
@@ -1402,7 +1402,7 @@ func TestConfigRemoteAllowInsecureCreds(t *testing.T) {
 }
 
 func TestConfigUntrustedEnv(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	manager := newResourceManager(resourceManagerOptions{
@@ -1437,7 +1437,7 @@ func TestConfigUntrustedEnv(t *testing.T) {
 }
 
 func TestManagerResourceRPCAPIs(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	injectRobot := &inject.Robot{}
 	injectRobot.LoggerFunc = func() logging.Logger {
 		return logger
@@ -1593,7 +1593,7 @@ func TestManagerResourceRPCAPIs(t *testing.T) {
 }
 
 func TestManagerEmptyResourceDesc(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	injectRobot := &inject.Robot{}
 	injectRobot.LoggerFunc = func() logging.Logger {
 		return logger
@@ -1625,7 +1625,7 @@ func TestReconfigure(t *testing.T) {
 
 	api := resource.APINamespaceRDK.WithServiceType(subtypeName)
 
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	cfg, err := config.Read(context.Background(), "data/fake.json", logger, nil)
 	test.That(t, err, test.ShouldBeNil)
 
@@ -1680,7 +1680,7 @@ func TestReconfigure(t *testing.T) {
 }
 
 func TestRemoteConnClosedOnReconfigure(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	ctx := context.Background()
 
@@ -1854,7 +1854,7 @@ func TestRemoteConnClosedOnReconfigure(t *testing.T) {
 }
 
 func TestResourceCreationPanic(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	r := setupLocalRobot(t, ctx, &config.Config{}, logger)
@@ -2411,7 +2411,7 @@ func TestRemoteConnectionPath(t *testing.T) {
 }
 
 func TestRemoteConnStats(t *testing.T) {
-	manager := newResourceManager(resourceManagerOptions{}, logging.NewTestLogger(t))
+	manager := newResourceManager(resourceManagerOptions{}, logging.NewInMemoryLogger(t))
 	for _, name := range []string{"failed", "dropped"} {
 		test.That(t, manager.resources.AddNode(fromRemoteNameToRemoteNodeName(name), resource.NewUninitializedNode()), test.ShouldBeNil)
 	}

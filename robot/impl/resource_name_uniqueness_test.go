@@ -496,7 +496,7 @@ func TestThreeWayNameCollision(t *testing.T) {
 		})
 	defer resource.Deregister(movementsensor.API, msModel)
 
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	r := setupLocalRobot(t, ctx, &config.Config{
 		Components: []resource.Config{
 			{Name: "dup", Model: armModel, API: arm.API},
@@ -581,7 +581,7 @@ func TestReservedBuiltinPreservesDefaultService(t *testing.T) {
 	})
 	defer resource.Deregister(arm.API, armModel)
 
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	// A user arm tries to claim the reserved "builtin" name alongside the auto-injected default service.
 	r := setupLocalRobot(t, ctx, &config.Config{
