@@ -49,3 +49,32 @@ func (ik *NloptIK) SolveOnce(ctx context.Context, minFunc CostFunc,
 func (ik *NloptIK) DoF() []referenceframe.Limit {
 	return []referenceframe.Limit{}
 }
+
+// ErrNloptFailure mimics the error in the cgo compiled code.
+var ErrNloptFailure = errors.New("nlopt: FAILURE")
+
+// NloptOptimizer mimics the type in the cgo compiled code.
+type NloptOptimizer struct{}
+
+// NewNloptOptimizer is not supported on no_cgo builds.
+func NewNloptOptimizer(
+	logger logging.Logger,
+	minFunc CostFunc,
+	limits []referenceframe.Limit,
+	useRelTol bool,
+) (*NloptOptimizer, error) {
+	return nil, errors.New("nlopt is not supported on this build")
+}
+
+// Optimize refuses to solve problems without cgo.
+func (optimizer *NloptOptimizer) Optimize(ctx context.Context, seed []float64) (*Solution, error) {
+	return nil, errors.New("Cannot solve without cgo")
+}
+
+// Evaluations returns zero. The optimizer isn't real.
+func (optimizer *NloptOptimizer) Evaluations() int {
+	return 0
+}
+
+// Close does nothing. The optimizer isn't real.
+func (optimizer *NloptOptimizer) Close() {}

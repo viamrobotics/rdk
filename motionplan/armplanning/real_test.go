@@ -19,6 +19,7 @@ import (
 
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/motionplan"
+	"go.viam.com/rdk/motionplan/armplanning/viz"
 	"go.viam.com/rdk/motionplan/ik"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/spatialmath"
@@ -789,4 +790,83 @@ func TestPlanMotionSequenceHeavyNeutralBias(t *testing.T) {
 	// Dan: Test failure has observed only one `RejectedSolutions`. Sigh.
 	//
 	// test.That(t, len(metas[0].RejectedSolutions), test.ShouldEqual, 2)
+}
+
+func TestExpandIKFamily(t *testing.T) {
+	// 5 DoF-
+	inputs := []float64{0.0, -2 * math.Pi, 2 * math.Pi, -1.0, 0.0, 1.0}
+	limits := []referenceframe.Limit{
+		// Not revolute
+		referenceframe.Limit{Min: -10, Max: 10},
+		// Normal revolutes
+		referenceframe.Limit{Min: -2 * math.Pi, Max: 2 * math.Pi},
+		referenceframe.Limit{Min: -2 * math.Pi, Max: 2 * math.Pi},
+		// Having fun
+		referenceframe.Limit{Min: -5 * math.Pi, Max: 5 * math.Pi},
+		// Revolute, but no room to move.
+		referenceframe.Limit{Min: -math.Pi, Max: math.Pi},
+		// Not revolute
+		referenceframe.Limit{Min: -2 * math.Pi, Max: 2 * math.Pi},
+	}
+	// First and last are not revolute.
+	revolutes := []bool{false, true, true, true, true, false}
+
+	// accumulator
+	var acc [][]float64
+	expandIKFamilyRec(inputs, limits, revolutes, &acc, 0)
+	// 2nd and 3rd joints have 3 options each. The fourth joint has 5 options. The rest don't move
+	// due to either not being revolute or 2pi movements don't stay in range. 3*3*5 = 45.
+	test.That(t, len(acc), test.ShouldEqual, 45)
+}
+
+func TestOptimizedSequencePlanning(t *testing.T) {
+	ctx := context.Background()
+	logger, _, reg := logging.NewObservedTestLoggerWithRegistry(t, t.Name())
+	reg.Update([]logging.LoggerPatternConfig{
+		logging.LoggerPatternConfig{
+			Pattern: "*.ik",
+			Level:   "INFO",
+		},
+		logging.LoggerPatternConfig{
+			Pattern: "*.ik-probe",
+			Level:   "INFO",
+		},
+	}, logger)
+
+	var reqs []*PlanRequest
+	//  	for idx, file := range []string{
+	//  		"../../mplans/capp/unwind-at-124-should-be-121/040-20261112_182529.982-brewing-carry-success.json",
+	//  		"../../mplans/capp/unwind-at-124-should-be-121/041-20261112_182530.015-brewing-move-success.json",
+	//  		"../../mplans/capp/unwind-at-124-should-be-121/042-20261112_182530.028-brewing-move-success.json",
+	//  		"../../mplans/capp/unwind-at-124-should-be-121/043-20261112_182635.233-serving-move-success.json",
+	//  		"../../mplans/capp/unwind-at-124-should-be-121/044-20261112_182635.246-serving-move-success.json",
+	//  		"../../mplans/capp/unwind-at-124-should-be-121/045-20261112_182635.259-serving-move-success.json",
+	//  		"../../mplans/capp/unwind-at-124-should-be-121/046-20261112_182635.273-serving-carry-success.json",
+	//  	} {
+
+	for _, file := range []string{
+		"../../mplans/capp/unwind-at-124-should-be-121/121-20261114_094350.149-adding_milk-move-success-chunk_collect_and_pour_espresso_1of6_move.json",
+		"../../mplans/capp/unwind-at-124-should-be-121/122-20261114_094350.149-adding_milk-move-success-chunk_collect_and_pour_espresso_2of6_move.json",
+		"../../mplans/capp/unwind-at-124-should-be-121/123-20261114_094350.149-adding_milk-move-success-chunk_collect_and_pour_espresso_3of6_move.json",
+		"../../mplans/capp/unwind-at-124-should-be-121/124-20261114_094350.149-adding_milk-carry-success-chunk_collect_and_pour_espresso_4of6_carry.json",
+		"../../mplans/capp/unwind-at-124-should-be-121/125-20261114_094350.149-adding_milk-pivot-success-chunk_collect_and_pour_espresso_5of6_pivot.json",
+		"../../mplans/capp/unwind-at-124-should-be-121/126-20261114_094350.149-adding_milk-pivot-success-chunk_collect_and_pour_espresso_6of6_pivot.json",
+	} {
+		request, err := ReadRequestFromFile(file)
+		test.That(t, err, test.ShouldBeNil)
+
+		logger.SetLevel(logging.ERROR)
+		PrepSmartSeed(request.FrameSystem, logger)
+		logger.SetLevel(logging.INFO)
+		reqs = append(reqs, request)
+	}
+
+	//plan, _, err := PlanMotionOptimized(ctx, &batchReq, logger)
+	// plan, _, err := PlanMotionGraph(ctx, &batchReq, logger)
+	startTime := time.Now()
+	plan, _, err := PlanMotionSBE(ctx, reqs, logger)
+	test.That(t, err, test.ShouldBeNil)
+	fmt.Println("Planning time:", time.Since(startTime))
+
+	test.That(t, viz.Visualize(ctx, reqs[0].ToVizScene(ctx), plan, viz.NewDefaultOptions(), logger), test.ShouldBeNil)
 }

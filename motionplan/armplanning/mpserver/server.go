@@ -1668,7 +1668,7 @@ func visualizeLinearTrajectory(
 	opts.FramePeriod = renderFramePeriod
 	opts.GoalPosesID = goalPosesEntityID
 	opts.GoalPosesName = "goal-poses"
-	err := viz.Visualize(ctx, req, plan, opts, logger)
+	err := viz.Visualize(ctx, req.ToVizScene(ctx), plan, opts, logger)
 	if ctx.Err() != nil {
 		return nil
 	}

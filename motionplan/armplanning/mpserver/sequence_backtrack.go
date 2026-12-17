@@ -71,10 +71,7 @@ func buildSequenceBacktrack(
 		}
 	}
 
-	metric := motionplan.GetConfigurationDistanceFunc(motionplan.FSConfigurationL2DistanceMetric)
-	if request.PlannerOptions != nil {
-		metric = motionplan.GetConfigurationDistanceFunc(request.PlannerOptions.ConfigurationDistanceMetric)
-	}
+	metric := requestConfigurationMetric(request)
 
 	cost := func(start, end referenceframe.FrameSystemInputs) string {
 		if start == nil || end == nil {
@@ -179,4 +176,32 @@ func sequenceStartsAgree(first, second referenceframe.FrameSystemInputs) bool {
 	}
 
 	return true
+}
+
+// requestConfigurationMetric returns the configuration distance metric a request plans with, L2 when
+// it does not say.
+func requestConfigurationMetric(request *armplanning.PlanRequest) motionplan.SegmentFSMetric {
+	if request.PlannerOptions != nil {
+		return motionplan.GetConfigurationDistanceFunc(request.PlannerOptions.ConfigurationDistanceMetric)
+	}
+
+	return motionplan.GetConfigurationDistanceFunc(motionplan.FSConfigurationL2DistanceMetric)
+}
+
+// trajectoryCosts returns, for each step of a trajectory, the request's configuration distance from
+// the previous step, with zero for the first, and the sum of them all. Like the backtrack costs, it
+// omits the planner's small bias for joints far from mid-range.
+func trajectoryCosts(request *armplanning.PlanRequest, trajectory motionplan.Trajectory) ([]float64, float64) {
+	metric := requestConfigurationMetric(request)
+	costs := make([]float64, len(trajectory))
+	total := 0.0
+	for idx := 1; idx < len(trajectory); idx++ {
+		costs[idx] = metric(&motionplan.SegmentFS{
+			StartConfiguration: trajectory[idx-1].ToLinearInputs(),
+			EndConfiguration:   trajectory[idx].ToLinearInputs(),
+		})
+		total += costs[idx]
+	}
+
+	return costs, total
 }
