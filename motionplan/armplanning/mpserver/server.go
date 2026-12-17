@@ -1661,13 +1661,14 @@ func visualizeLinearTrajectory(
 	}
 
 	plan := motionplan.NewSimplePlan(nil, motionplan.TrajectoryFromLinearInputs(steps))
-	err := viz.Visualize(ctx, req, plan, viz.Options{
-		ColorByMotion: true,
-		ShowShadows:   shadows,
-		FramePeriod:   renderFramePeriod,
-		GoalPosesID:   goalPosesEntityID,
-		GoalPosesName: "goal-poses",
-	}, logger)
+	opts := viz.NewDefaultOptions()
+	// Redraw in place: the same scene and goal poses are already displayed.
+	opts.ClearScene = false
+	opts.ShowShadows = shadows
+	opts.FramePeriod = renderFramePeriod
+	opts.GoalPosesID = goalPosesEntityID
+	opts.GoalPosesName = "goal-poses"
+	err := viz.Visualize(ctx, req, plan, opts, logger)
 	if ctx.Err() != nil {
 		return nil
 	}

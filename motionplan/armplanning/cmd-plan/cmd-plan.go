@@ -1096,11 +1096,9 @@ func sortedFrameNames(inputs referenceframe.FrameSystemInputs) []string {
 func visualize(
 	ctx context.Context, req *armplanning.PlanRequest, plan motionplan.Plan, logger logging.Logger, showPoses bool,
 ) error {
-	return viz.Visualize(ctx, req, plan, viz.Options{
-		ClearScene:    true,
-		ShowShadows:   showPoses,
-		ColorByMotion: true,
-	}, logger)
+	opts := viz.NewDefaultOptions()
+	opts.ShowShadows = showPoses
+	return viz.Visualize(ctx, req, plan, opts, logger)
 }
 
 func getFullTrajectoryByComponent(plan motionplan.Plan) map[string][][]referenceframe.Input {
