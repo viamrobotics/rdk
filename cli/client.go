@@ -6826,7 +6826,7 @@ func (c *viamClient) startCopyFTDC(
 	}
 	dir := filepath.Join(rutils.ViamDotDir, "cp-diagnostics")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		logger.Debugw("could not create diagnostics dir; skipping transfer capture", "err", err)
+		logger.CDebugw(ctx, "could not create diagnostics dir; skipping transfer capture", "err", err)
 		return noop
 	}
 	pruneCopyCaptures(dir, logger)
@@ -6837,7 +6837,7 @@ func (c *viamClient) startCopyFTDC(
 	//nolint:gosec // path is our own diagnostics dir joined with a sanitized name, not user input
 	file, err := os.Create(capturePath)
 	if err != nil {
-		logger.Debugw("could not create diagnostics file; skipping transfer capture", "err", err)
+		logger.CDebugw(ctx, "could not create diagnostics file; skipping transfer capture", "err", err)
 		return noop
 	}
 

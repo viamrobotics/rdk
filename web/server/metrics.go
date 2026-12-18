@@ -67,7 +67,7 @@ func setupMetricsExport(
 		sdkmetric.WithView(metricViews()...),
 	)
 	otel.SetMeterProvider(provider)
-	logger.Infow("Exporting OTLP metrics", "endpoint", u.Redacted(), "env", envName)
+	logger.CInfow(ctx, "Exporting OTLP metrics", "endpoint", u.Redacted(), "env", envName)
 	return provider.Shutdown, nil
 }
 

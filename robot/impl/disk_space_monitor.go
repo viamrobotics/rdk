@@ -78,7 +78,7 @@ func (m *diskSpaceMonitor) check(ctx context.Context) {
 	}
 
 	if res.err != nil {
-		m.logger.Debugw("could not check free disk space", "path", m.path, "error", res.err)
+		m.logger.CDebugw(ctx, "could not check free disk space", "path", m.path, "error", res.err)
 		return
 	}
 	// Pseudo-filesystems can report SizeBytes == 0, making AvailablePercent NaN; show "unknown"
@@ -88,7 +88,7 @@ func (m *diskSpaceMonitor) check(ctx context.Context) {
 		usedPercent = fmt.Sprintf("%.1f%%", (1-res.usage.AvailablePercent())*100)
 	}
 	if res.low {
-		m.logger.Warnw("low free disk space",
+		m.logger.CWarnw(ctx, "low free disk space",
 			"path", m.path,
 			"available", rutils.FormatBytes(res.usage.AvailableBytes),
 			"used_percent", usedPercent,
@@ -96,7 +96,7 @@ func (m *diskSpaceMonitor) check(ctx context.Context) {
 				diskusage.MaxUsedFraction*100, rutils.FormatBytes(diskusage.MinFreeBytes)))
 	} else {
 		// Debug so a healthy machine doesn't log every interval; the low-space case above is the signal.
-		m.logger.Debugw("free disk space",
+		m.logger.CDebugw(ctx, "free disk space",
 			"path", m.path,
 			"available", rutils.FormatBytes(res.usage.AvailableBytes),
 			"used_percent", usedPercent)

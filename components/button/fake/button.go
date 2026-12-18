@@ -37,6 +37,6 @@ func NewButton(
 
 // Push logs the push.
 func (b *Button) Push(ctx context.Context, extra map[string]interface{}) error {
-	b.logger.Infof("Button pushed at %s", time.Now().Format(time.RFC3339))
+	b.logger.CInfof(ctx, "Button pushed at %s", time.Now().Format(time.RFC3339))
 	return nil
 }

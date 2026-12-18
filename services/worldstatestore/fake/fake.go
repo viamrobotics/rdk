@@ -71,7 +71,7 @@ func init() {
 			if err != nil {
 				return nil, err
 			}
-			logger.Infof("new fake world state store with name: %s", newConf.WorldName)
+			logger.CInfof(ctx, "new fake world state store with name: %s", newConf.WorldName)
 			return newFakeWorldStateStore(conf.ResourceName(), newConf, logger), nil
 		}},
 	)

@@ -109,11 +109,11 @@ func (c *client) MoveToPosition(ctx context.Context, positionsMm, speedsMmPerSec
 	}
 
 	if speedsMmPerSec == nil {
-		c.logger.Warnf("%s MoveToPosition: speedMmPerSec is nil", c.name)
+		c.logger.CWarnf(ctx, "%s MoveToPosition: speedMmPerSec is nil", c.name)
 	}
 
 	if positionsMm == nil {
-		c.logger.Warnf("%s MoveToPosition: positionsMm is nil", c.name)
+		c.logger.CWarnf(ctx, "%s MoveToPosition: positionsMm is nil", c.name)
 	}
 	_, err = c.client.MoveToPosition(ctx, &pb.MoveToPositionRequest{
 		Name:           c.name,

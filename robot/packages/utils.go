@@ -89,7 +89,7 @@ func installPackage(
 
 	// Force redownload of package archive.
 	if err := cleanup(packagesDir, p); err != nil {
-		logger.Debug(err)
+		logger.CDebug(ctx, err)
 	}
 
 	if p.Type == config.PackageTypeMlModel {
@@ -136,10 +136,10 @@ func installPackage(
 	defer func() {
 		// cleanup archive file.
 		if err := os.Remove(dstPath); err != nil {
-			logger.Debug(err)
+			logger.CDebug(ctx, err)
 		}
 		if err := os.RemoveAll(tmpDataPath); err != nil {
-			logger.Debug(err)
+			logger.CDebug(ctx, err)
 		}
 	}()
 
@@ -166,12 +166,12 @@ func installPackage(
 		utils.UncheckedError(cleanup(packagesDir, p))
 		return fmt.Errorf("failed to unzip archive, please try a different version: %w", err)
 	}
-	logger.Debugf("Package %s:%s decompression and extraction complete after %v", p.Package, p.Version, time.Since(unpackStart))
+	logger.CDebugf(ctx, "Package %s:%s decompression and extraction complete after %v", p.Package, p.Version, time.Since(unpackStart))
 
 	renameDest := p.LocalDataDirectory(packagesDir)
 	if runtime.GOOS == "windows" {
 		if _, err := os.Stat(renameDest); err == nil {
-			logger.Debug("package rename destination exists, deleting")
+			logger.CDebug(ctx, "package rename destination exists, deleting")
 			// Windows can't rename onto an existing directory, so delete it first. If that fails,
 			// return here rather than falling through to os.Rename, which would only fail again with
 			// a misleading "Access is denied".
@@ -594,7 +594,7 @@ func writeStatusFile(pkg config.PackageConfig, statusFile packageSyncFile, packa
 // If onProgress is non-nil it is invoked with the current file size on every tick.
 func fileSizeProgress(ctx context.Context, logger logging.Logger, dest string, length int64, onProgress func(curSize int64)) {
 	if length <= 0 {
-		logger.Info("download has no Content-Length, not logging progress")
+		logger.CInfo(ctx, "download has no Content-Length, not logging progress")
 	}
 
 	writer := newLogProgressWriter(logger, dest, length)
@@ -607,7 +607,7 @@ func fileSizeProgress(ctx context.Context, logger logging.Logger, dest string, l
 			if err != nil {
 				if !errors.Is(err, os.ErrNotExist) {
 					// we don't warn if the file is missing because that means completion
-					logger.Warnw("progress bar stat error", "err", err)
+					logger.CWarnw(ctx, "progress bar stat error", "err", err)
 				}
 				return
 			}

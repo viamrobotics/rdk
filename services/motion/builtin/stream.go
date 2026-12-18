@@ -149,9 +149,9 @@ func (ms *builtIn) TempStreamArmJointPositions(
 	if err != nil {
 		ms.logger.CWarnf(streamCtx, "arm streaming session for %q ended with error: %v", armName, err)
 	}
-	ms.logger.Infow("arm streaming session stats", "arm", armName, "options", opts, "stats", diag.Stats())
+	ms.logger.CInfow(streamCtx, "arm streaming session stats", "arm", armName, "options", opts, "stats", diag.Stats())
 	if werr := ms.writeStreamDiagnostics(armName, opts, diag, sessionStart, metadataTags, err); werr != nil {
-		ms.logger.Warnf("couldn't write arm streaming diagnostics: %v", werr)
+		ms.logger.CWarnf(streamCtx, "couldn't write arm streaming diagnostics: %v", werr)
 	}
 	return err
 }

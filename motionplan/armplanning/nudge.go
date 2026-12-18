@@ -99,11 +99,11 @@ func tryNudgedStraightLine(
 		budget := nudgeMaxSegmentChecks
 		path := nudgeRepair(ctx, psc, psc.start, g.inputs, moving, nudgeMaxDepth, &budget, rnd, logger)
 		if path != nil {
-			logger.Debugf("nudged straight line to goal %d succeeded: %d waypoints, %d/%d segment checks used",
+			logger.CDebugf(ctx, "nudged straight line to goal %d succeeded: %d waypoints, %d/%d segment checks used",
 				gi, len(path), nudgeMaxSegmentChecks-budget, nudgeMaxSegmentChecks)
 			return path
 		}
-		logger.Debugf("nudge to goal %d failed, %d/%d segment checks used", gi, nudgeMaxSegmentChecks-budget, nudgeMaxSegmentChecks)
+		logger.CDebugf(ctx, "nudge to goal %d failed, %d/%d segment checks used", gi, nudgeMaxSegmentChecks-budget, nudgeMaxSegmentChecks)
 	}
 	return nil
 }
@@ -158,7 +158,7 @@ func nudgeRepair(
 
 	totalL2 := linearInputsL2(a, b)
 	blockedL2 := linearInputsL2(fa, fb)
-	logger.Debugf("nudge depth %d: total l2 %.3f, blocked stretch l2 %.3f", depth, totalL2, blockedL2)
+	logger.CDebugf(ctx, "nudge depth %d: total l2 %.3f, blocked stretch l2 %.3f", depth, totalL2, blockedL2)
 	// A mostly-blocked FULL path needs planning, not a nudge — but only gate the
 	// top level: a recursive short hop spans the obstacle by construction, so a
 	// high blocked fraction there is normal and exactly what nudging is for.

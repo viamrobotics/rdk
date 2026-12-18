@@ -643,7 +643,7 @@ func (rc *RobotClient) connectWithLock(ctx context.Context) error {
 		// If we succeed with a webrtc connection, flip the `serverIsWebrtcEnabled` to force all future
 		// connections to use webrtc.
 		if !rc.serverIsWebrtcEnabled {
-			rc.logger.Info("A WebRTC connection was made to the robot.",
+			rc.logger.CInfo(ctx, "A WebRTC connection was made to the robot.",
 				"Reconnects will disallow direct gRPC connections.")
 			rc.serverIsWebrtcEnabled = true
 		}
@@ -728,7 +728,7 @@ func (rc *RobotClient) updateResourceClients(ctx context.Context) error {
 	for resourceName, client := range rc.resourceClients {
 		// check if no longer an active resource
 		if !activeResources[resourceName] {
-			rc.logger.Infow("Removing resource from remote client", "resourceName", resourceName.String())
+			rc.logger.CInfow(ctx, "Removing resource from remote client", "resourceName", resourceName.String())
 			if err := client.Close(ctx); err != nil {
 				rc.Logger().CError(ctx, err)
 				continue
