@@ -51,9 +51,7 @@ func GetName(ctx context.Context) string {
 	return emptyTraceKey
 }
 
-// TraceIDFieldKey is the key of the log field holding the OpenTelemetry trace ID of the span a
-// log was written under. Searching logs for a trace ID returns every log written during that trace.
-const TraceIDFieldKey = "trace_id"
+const traceIDFieldKey = "trace_id"
 
 func contextFields(ctx context.Context) []zapcore.Field {
 	var fields []zapcore.Field
@@ -61,7 +59,7 @@ func contextFields(ctx context.Context) []zapcore.Field {
 		fields = append(fields, zap.String("traceKey", dbgName))
 	}
 	if spanCtx := trace.SpanContextFromContext(ctx); spanCtx.HasTraceID() {
-		fields = append(fields, zap.String(TraceIDFieldKey, spanCtx.TraceID().String()))
+		fields = append(fields, zap.String(traceIDFieldKey, spanCtx.TraceID().String()))
 	}
 	return fields
 }
