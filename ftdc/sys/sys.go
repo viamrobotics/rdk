@@ -24,8 +24,7 @@ type processUsage struct {
 	rssBytes      int64
 }
 
-// Stats returns the process' usage, zeroed if it cannot be read. The process having exited is the
-// expected reason.
+// Stats returns the process' usage, zeroed if it cannot be read.
 func (sys *UsageStatser) Stats() any {
 	usage, err := sys.usage()
 	if err != nil {
