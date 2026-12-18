@@ -44,6 +44,8 @@ import (
 type module struct {
 	cfg     config.Module
 	dataDir string
+	// runAs is set for a module that runs as a user other than viam-server's.
+	runAs   *runAsModule
 	process pexec.ManagedProcess
 	// prevProcess, if not nil, will contain the previously running process. If the current process came from a restart by an
 	// OnUnexpectedExitHandler, prevProcess will be the process that launched the OUE. If the process was started through
@@ -261,6 +263,18 @@ func (m *module) startProcess(
 		return err
 	}
 	moduleEnvironment := m.getFullEnvironment(viamHomeDir, packagesDir)
+	var username string
+	if m.runAs != nil {
+		absoluteExePath = m.runAs.translate(absoluteExePath)
+		moduleEnvironment = m.runAs.environment(moduleEnvironment, m.cfg.Environment)
+		username = m.runAs.user.name
+		m.logger.CInfow(ctx, "Module runs as another user and only has that user's access to devices and files",
+			"module", m.cfg.Name, "user", m.runAs.user.describe())
+	} else if !m.cfg.ReceivesMachineAPIKey() {
+		m.logger.CWarnw(ctx, "Module has no cloud API key in its environment but runs as viam-server's user, "+
+			"so it can still read viam-server's credentials from disk. Set run_as_user to prevent that",
+			"module", m.cfg.Name)
+	}
 	// Prefer VIAM_MODULE_ROOT as the current working directory if present but fallback to the directory of the exepath
 	moduleWorkingDirectory, ok := moduleEnvironment["VIAM_MODULE_ROOT"]
 	if !ok {
@@ -298,6 +312,7 @@ func (m *module) startProcess(
 		Name:             absoluteExePath,
 		Args:             []string{windowsAddr},
 		CWD:              moduleWorkingDirectory,
+		Username:         username,
 		Environment:      moduleEnvironment,
 		Log:              true,
 		OnUnexpectedExit: oue,
