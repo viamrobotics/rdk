@@ -122,7 +122,7 @@ func (f *foo) reconfigure(ctx context.Context, deps resource.Dependencies,
 	}
 	f.optionalMotor, err = resource.FromProvider[motor.Motor](deps, optMotorName)
 	if err != nil {
-		f.logger.Infof("could not get optional motor %s from dependencies; continuing",
+		f.logger.CInfof(ctx, "could not get optional motor %s from dependencies; continuing",
 			fooConfig.OptionalMotor)
 	}
 
@@ -217,7 +217,7 @@ func newMutualOptionalChild(ctx context.Context,
 
 	moc.otherMOC, err = generic.FromProvider(deps, mutualOptionalChildConfig.OtherMOC)
 	if err != nil {
-		moc.logger.Infof("could not get other MOC %s from dependencies; continuing",
+		moc.logger.CInfof(ctx, "could not get other MOC %s from dependencies; continuing",
 			mutualOptionalChildConfig.OtherMOC)
 	}
 

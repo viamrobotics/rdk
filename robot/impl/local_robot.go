@@ -1476,13 +1476,13 @@ func (r *localRobot) getLocalFrameSystemParts(ctx context.Context) ([]*reference
 			frameName = resConfig.Name
 		}
 		if frameName == referenceframe.World {
-			logger.Warnw("Refusing to create frame named `world` for resource.",
+			logger.CWarnw(ctx, "Refusing to create frame named `world` for resource.",
 				"FrameID", resConfig.Frame.ID)
 			continue
 		}
 
 		if resConfig.Frame.Parent == "" {
-			logger.Warn("Frame config for resource is missing a parent.")
+			logger.CWarn(ctx, "Frame config for resource is missing a parent.")
 			continue
 		}
 
@@ -1498,7 +1498,7 @@ func (r *localRobot) getLocalFrameSystemParts(ctx context.Context) ([]*reference
 			Parent:      resConfig.Frame.Parent,
 		}).ParseConfig()
 		if err != nil {
-			logger.Warnw("Failed to create LinkInFrame.", "err", err)
+			logger.CWarnw(ctx, "Failed to create LinkInFrame.", "err", err)
 			continue
 		}
 
@@ -1507,7 +1507,7 @@ func (r *localRobot) getLocalFrameSystemParts(ctx context.Context) ([]*reference
 		// it with whatever the frame config itself describes (a geometry, or nothing).
 		if resErr != nil {
 			if modelMayBeKinematic(resConfig) {
-				logger.Warnw("InputEnabled component is not available. Omitting from FrameSystem.", "err", resErr)
+				logger.CWarnw(ctx, "InputEnabled component is not available. Omitting from FrameSystem.", "err", resErr)
 				continue
 			}
 			parts = append(parts, &referenceframe.FrameSystemPart{FrameConfig: linkInFrame, ModelFrame: nil})
@@ -1527,7 +1527,7 @@ func (r *localRobot) getLocalFrameSystemParts(ctx context.Context) ([]*reference
 				//
 				// I've chosen to not include the latter to the frame system. It's unclear if that
 				// distinction was meaningful.
-				logger.Warnw("Error getting kinematics for resource.", "err", err)
+				logger.CWarnw(ctx, "Error getting kinematics for resource.", "err", err)
 				continue
 			}
 
@@ -1536,7 +1536,7 @@ func (r *localRobot) getLocalFrameSystemParts(ctx context.Context) ([]*reference
 				// than configuring the gripper to return geometries, the frame itself is configured
 				// with a geometry. Which was unexpected to me. If one simply wanted frame
 				// geometries, any kind of component would do.
-				logger.Debug("An input enabled component with kinematics ambiguously included a frame geometry.")
+				logger.CDebug(ctx, "An input enabled component with kinematics ambiguously included a frame geometry.")
 			}
 
 			parts = append(parts, &referenceframe.FrameSystemPart{FrameConfig: linkInFrame, ModelFrame: model})
@@ -1546,7 +1546,7 @@ func (r *localRobot) getLocalFrameSystemParts(ctx context.Context) ([]*reference
 		// A resource configured under a kinematic API (arm/gantry/gripper) is expected to be InputEnabled;
 		// if it isn't, omit it rather than give a jointed device a rigid frame.
 		if isKinematicSubtype(resType) {
-			logger.Warnw("Resource type expected to have kinematics, but resource was not InputEnabled.",
+			logger.CWarnw(ctx, "Resource type expected to have kinematics, but resource was not InputEnabled.",
 				"APISubtype", resType, "ResObjectType", fmt.Sprintf("%T", rawRes))
 			continue
 		}
@@ -1557,12 +1557,12 @@ func (r *localRobot) getLocalFrameSystemParts(ctx context.Context) ([]*reference
 		if modelFramer != nil {
 			model, err := modelFramer.Kinematics(ctx)
 			if err != nil {
-				logger.Warnw("Error getting kinematics for resource. Falling back to its geometries.", "err", err)
+				logger.CWarnw(ctx, "Error getting kinematics for resource. Falling back to its geometries.", "err", err)
 			} else {
 				if linkInFrame.Geometry() != nil {
 					// The model is the resource's own description of its shape. A frame config
 					// geometry would duplicate it at best and, for a zero-DoF model, replace it.
-					logger.Warn("Ignoring the frame config geometry of a resource that provides a kinematic model.")
+					logger.CWarn(ctx, "Ignoring the frame config geometry of a resource that provides a kinematic model.")
 					linkInFrame.SetGeometry(nil)
 				}
 				parts = append(parts, &referenceframe.FrameSystemPart{FrameConfig: linkInFrame, ModelFrame: model})
@@ -1582,7 +1582,7 @@ func (r *localRobot) getLocalFrameSystemParts(ctx context.Context) ([]*reference
 			// Dan: I'm concerned that `Geometries` will return unimplemented errors? Leaving as
 			// Debug due to FUD.
 			if err != nil {
-				logger.Debugw("`Geometries` method returned error.", "err", err)
+				logger.CDebugw(ctx, "`Geometries` method returned error.", "err", err)
 			} else {
 				switch len(resGeometries) {
 				case 0:
@@ -1598,7 +1598,7 @@ func (r *localRobot) getLocalFrameSystemParts(ctx context.Context) ([]*reference
 					// after the frame so its geometries are labeled "<frame>:<label>".
 					model, err := referenceframe.NewModelFromGeometries(frameName, resGeometries)
 					if err != nil {
-						logger.Warnw("Failed to build a model from multiple geometries. Keeping the first one.",
+						logger.CWarnw(ctx, "Failed to build a model from multiple geometries. Keeping the first one.",
 							"Size", len(resGeometries), "err", err)
 						linkInFrame.SetGeometry(resGeometries[0])
 						break
@@ -1611,7 +1611,7 @@ func (r *localRobot) getLocalFrameSystemParts(ctx context.Context) ([]*reference
 			// All resources should have a `Geometries` method. Naturally, they're allowed to leave
 			// it unimplemented. This log implies programmer error within the viam-server. For
 			// example, sensors do not seem to be `Shaped`.
-			logger.Debugw("Resource missing `Geometries` method.",
+			logger.CDebugw(ctx, "Resource missing `Geometries` method.",
 				"ResType", resType, "ResObjectType", fmt.Sprintf("%T", rawRes))
 		}
 
@@ -2240,7 +2240,7 @@ func (r *localRobot) reconfigureTracing(ctx context.Context, newConfig *config.C
 			ex.Shutdown(ctx)
 		}
 		r.traceClients.Store(nil)
-		r.logger.Info("Disabled tracing")
+		r.logger.CInfo(ctx, "Disabled tracing")
 		return
 	}
 	var exporters []sdktrace.SpanExporter
@@ -2253,13 +2253,13 @@ func (r *localRobot) reconfigureTracing(ctx context.Context, newConfig *config.C
 			}
 			tracesDir := filepath.Join(r.homeDir, "trace", partID)
 			if err := os.MkdirAll(tracesDir, 0o700); err != nil {
-				logger.Errorw("failed to create directory to store traces", "err", err)
+				logger.CErrorw(ctx, "failed to create directory to store traces", "err", err)
 				return
 			}
-			logger.Infow("created trace storage dir", "dir", tracesDir)
+			logger.CInfow(ctx, "created trace storage dir", "dir", tracesDir)
 			traceClient, err := otlpfile.NewClient(tracesDir, "traces")
 			if err != nil {
-				logger.Errorw("failed to create OLTP client", "err", err)
+				logger.CErrorw(ctx, "failed to create OLTP client", "err", err)
 				return
 			}
 			exporter, err := otlptrace.New(
@@ -2267,7 +2267,7 @@ func (r *localRobot) reconfigureTracing(ctx context.Context, newConfig *config.C
 				traceClient,
 			)
 			if err != nil {
-				logger.Errorw("failed to create trace exporter", "err", err)
+				logger.CErrorw(ctx, "failed to create trace exporter", "err", err)
 				return
 			}
 
@@ -2283,13 +2283,13 @@ func (r *localRobot) reconfigureTracing(ctx context.Context, newConfig *config.C
 			}
 			otlpClient := otlptracegrpc.NewClient(opts...)
 			if err := otlpClient.Start(ctx); err != nil {
-				logger.Errorw("Failed to start OTLP gRPC client while reconfiguring tracing", "err", err)
+				logger.CErrorw(ctx, "Failed to start OTLP gRPC client while reconfiguring tracing", "err", err)
 				return
 			}
 
 			exporter, err := otlptrace.New(ctx, otlpClient)
 			if err != nil {
-				logger.Errorw("Faild to create OTLP gRPC exporter while reconfiguring tracing", "err", err)
+				logger.CErrorw(ctx, "Faild to create OTLP gRPC exporter while reconfiguring tracing", "err", err)
 				return
 			}
 			robotTraceClients = append(robotTraceClients, otlpClient)
@@ -2299,8 +2299,8 @@ func (r *localRobot) reconfigureTracing(ctx context.Context, newConfig *config.C
 	if newTracingCfg.Console {
 		devExporter := perf.NewOtelDevelopmentExporter()
 		exporters = append(exporters, devExporter)
-		r.logger.Info("Tracing console logger enabled. " +
-			"Note that traces printed to console will not include spans from modules. " +
+		r.logger.CInfo(ctx, "Tracing console logger enabled. "+
+			"Note that traces printed to console will not include spans from modules. "+
 			"Use disk or otlpEndpoint trace exporters if module tracing is required.")
 		// Don't add the development exporter to the local robot. It is written to
 		// assume that child spans are always delivered before their parents, which
@@ -2311,7 +2311,7 @@ func (r *localRobot) reconfigureTracing(ctx context.Context, newConfig *config.C
 	// stop getting sent to them.
 	for _, prevExporter := range trace.ClearExporters() {
 		if err := prevExporter.Shutdown(ctx); err != nil {
-			logger.Warnw("Error while shutting down old trace exporter", "err", err)
+			logger.CWarnw(ctx, "Error while shutting down old trace exporter", "err", err)
 		}
 	}
 
@@ -2327,7 +2327,7 @@ func (r *localRobot) reconfigureTracing(ctx context.Context, newConfig *config.C
 	if prevTraceClients != nil {
 		for _, c := range *prevTraceClients {
 			if err := c.Stop(ctx); err != nil {
-				logger.Warnw("Error while stopping old otlp client during reconfiguration", "err", err)
+				logger.CWarnw(ctx, "Error while stopping old otlp client during reconfiguration", "err", err)
 			}
 		}
 	}
@@ -2346,7 +2346,7 @@ func (r *localRobot) reconfigureTracing(ctx context.Context, newConfig *config.C
 	}
 	trace.AddExporters(exporters...)
 	prevConfig := r.Config().Tracing
-	r.logger.Infow("Reconfigured tracing with exporters",
+	r.logger.CInfow(ctx, "Reconfigured tracing with exporters",
 		"previousConsole", prevConfig.Console,
 		"newConsole", newConfig.Tracing.Console,
 		"previousDisk", prevConfig.Disk,
@@ -2461,7 +2461,7 @@ func (r *localRobot) RestartModule(ctx context.Context, req robot.RestartModuleR
 	isRunning := activeModules != nil && utils.FindInSlice(activeModules, req.MatchesModule) != nil
 	err := r.restartSingleModule(ctx, mod, isRunning)
 	if err != nil {
-		r.logger.Warnf("Error restarting module. ID: %v Name: %v Err: %v", req.ModuleID, req.ModuleName, err)
+		r.logger.CWarnf(ctx, "Error restarting module. ID: %v Name: %v Err: %v", req.ModuleID, req.ModuleName, err)
 		return errors.Wrapf(err, "while restarting module id=%s, name=%s", req.ModuleID, req.ModuleName)
 	}
 

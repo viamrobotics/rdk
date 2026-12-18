@@ -236,7 +236,7 @@ func (state *StreamState) monitorSubscription(terminatedCtx context.Context) {
 	case <-terminatedCtx.Done():
 		select {
 		case state.tickChan <- struct{}{}:
-			state.logger.Info("monitorSubscription sent to tickChan")
+			state.logger.CInfo(terminatedCtx, "monitorSubscription sent to tickChan")
 		default:
 		}
 		return

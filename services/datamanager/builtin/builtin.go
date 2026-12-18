@@ -115,8 +115,8 @@ func New(
 	cloudClientConstructor func(grpc.ClientConnInterface) v1.DataSyncServiceClient,
 	logger logging.Logger,
 ) (datamanager.Service, error) {
-	logger.Info("New START")
-	defer logger.Info("New END")
+	logger.CInfo(ctx, "New START")
+	defer logger.CInfo(ctx, "New END")
 	capture := capture.New(
 		clk,
 		logger.Sublogger("capture"),
@@ -148,8 +148,8 @@ func New(
 
 // Close releases all resources managed by data_manager.
 func (b *builtIn) Close(ctx context.Context) error {
-	b.logger.Info("Close START")
-	defer b.logger.Info("Close END")
+	b.logger.CInfo(ctx, "Close START")
+	defer b.logger.CInfo(ctx, "Close END")
 
 	b.stopCaptureControlPoller()
 	b.mu.Lock()
@@ -168,8 +168,8 @@ func (b *builtIn) Close(ctx context.Context) error {
 // If automated sync is also enabled, calling Sync will upload the files,
 // regardless of whether or not is the scheduled time.
 func (b *builtIn) Sync(ctx context.Context, extra map[string]interface{}) error {
-	b.logger.Info("Sync START")
-	defer b.logger.Info("Sync END")
+	b.logger.CInfo(ctx, "Sync START")
+	defer b.logger.CInfo(ctx, "Sync END")
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.sync.Sync(ctx, extra)
@@ -192,8 +192,8 @@ func (b *builtIn) Sync(ctx context.Context, extra map[string]interface{}) error 
 // If an error occurs after the first Reconfigure call, data capture & data sync will continue to function using the old config
 // until a successful Reconfigure call is made or Close is called.
 func (b *builtIn) BuiltInReconfigure(ctx context.Context, deps resource.Dependencies, conf resource.Config) error {
-	b.logger.Info("Reconfigure START")
-	defer b.logger.Info("Reconfigure END")
+	b.logger.CInfo(ctx, "Reconfigure START")
+	defer b.logger.CInfo(ctx, "Reconfigure END")
 	c, err := resource.NativeConfig[*Config](conf)
 	if err != nil {
 		// If this error occurs it is due to the builtin.Config not being a native config which is a
@@ -220,7 +220,7 @@ func (b *builtIn) BuiltInReconfigure(ctx context.Context, deps resource.Dependen
 	}
 
 	if err := os.MkdirAll(captureConfig.CaptureDir, 0o700); err != nil {
-		b.logger.Warnf("failed to create capture directory: %s", captureConfig.CaptureDir)
+		b.logger.CWarnf(ctx, "failed to create capture directory: %s", captureConfig.CaptureDir)
 	}
 	syncSensor, syncSensorEnabled := syncSensorFromDeps(c.SelectiveSyncerName, deps, b.logger)
 	syncConfig := c.syncConfig(syncSensor, syncSensorEnabled, b.logger)
@@ -229,7 +229,7 @@ func (b *builtIn) BuiltInReconfigure(ctx context.Context, deps resource.Dependen
 
 	var frameSystem framesystem.Service
 	if svc, err := resource.FromProvider[framesystem.Service](deps, framesystem.InternalServiceName); err != nil {
-		b.logger.Warnw("frame system unavailable; GetWorldPose collectors will fail", "error", err)
+		b.logger.CWarnw(ctx, "frame system unavailable; GetWorldPose collectors will fail", "error", err)
 	} else {
 		frameSystem = svc
 	}
@@ -381,23 +381,23 @@ func (b *builtIn) runCaptureControlPoller(
 			return
 		}
 		if err != nil {
-			b.logger.Warnw("error getting readings from capture control sensor; reverting to machine config and closing any open sequences",
+			b.logger.CWarnw(ctx, "error getting readings from capture control sensor; reverting to machine config and closing any open sequences",
 				"error", err.Error())
 		} else {
 			var parseErr error
 			newConfigs, parseErr = parseOverridesFromReadings(readings, key)
 			if parseErr != nil {
-				b.logger.Warnw("failed to parse capture config from sensor reading, reverting to machine config", "error", parseErr)
+				b.logger.CWarnw(ctx, "failed to parse capture config from sensor reading, reverting to machine config", "error", parseErr)
 			} else if newConfigs == nil {
-				b.logger.Debugw("capture control sensor returned no configs", "key", key, "readings", readings)
+				b.logger.CDebugw(ctx, "capture control sensor returned no configs", "key", key, "readings", readings)
 			} else {
-				b.logger.Debugw("capture control sensor parsed configs", "count", len(newConfigs))
+				b.logger.CDebugw(ctx, "capture control sensor parsed configs", "count", len(newConfigs))
 			}
 
 			var seqErr error
 			newSequences, seqErr = parseSequencesFromReadings(readings, b.logger)
 			if seqErr != nil {
-				b.logger.Warnw("failed to parse sequences from sensor reading; closing any open sequences",
+				b.logger.CWarnw(ctx, "failed to parse sequences from sensor reading; closing any open sequences",
 					"error", seqErr)
 			}
 		}
@@ -546,8 +546,8 @@ func (b *builtIn) UploadBinaryDataToDatasets(ctx context.Context,
 	mimeType v1.MimeType,
 	_ map[string]interface{},
 ) error {
-	b.logger.Debug("UploadBinaryDataToDatasets START")
-	defer b.logger.Debug("UploadBinaryDataToDatasets END")
+	b.logger.CDebug(ctx, "UploadBinaryDataToDatasets START")
+	defer b.logger.CDebug(ctx, "UploadBinaryDataToDatasets END")
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.sync.UploadBinaryDataToDatasets(ctx, binaryData, datasetIDs, tags, mimeType)
@@ -561,8 +561,8 @@ func (b *builtIn) UploadImageToDatasets(ctx context.Context,
 	mimeType v1.MimeType,
 	_ map[string]interface{},
 ) error {
-	b.logger.Debug("UploadImageToDataset START")
-	defer b.logger.Debug("UploadImageToDataset END")
+	b.logger.CDebug(ctx, "UploadImageToDataset START")
+	defer b.logger.CDebug(ctx, "UploadImageToDataset END")
 	imgBytes, err := datamanager.ConvertImageToBytes(image, mimeType)
 	if err != nil {
 		return err
@@ -576,8 +576,8 @@ func (b *builtIn) UploadImageToDatasets(ctx context.Context,
 func (b *builtIn) UploadDataFromPath(ctx context.Context, path string, uploadMetadata *v1.UploadMetadata, extra map[string]interface{}) (
 	robot.UploadDataFromPathResult, error,
 ) {
-	b.logger.Debug("UploadDataFromPath START")
-	defer b.logger.Debug("UploadDataFromPath END")
+	b.logger.CDebug(ctx, "UploadDataFromPath START")
+	defer b.logger.CDebug(ctx, "UploadDataFromPath END")
 	b.mu.Lock()
 	syncer := b.sync
 	b.mu.Unlock()

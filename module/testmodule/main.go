@@ -43,7 +43,7 @@ func mainWithArgs(ctx context.Context, args []string, logger logging.Logger) err
 	if os.Getenv("VIAM_TESTMODULE_PANIC") != "" {
 		panic("there is no flavor town")
 	}
-	logger.Debug("debug mode enabled")
+	logger.CDebug(ctx, "debug mode enabled")
 
 	var err error
 	myMod, err = module.NewModuleFromArgs(ctx)
@@ -180,10 +180,10 @@ func newHelper(
 	if os.Getenv("VIAM_TESTMODULE_FAIL_ON_FIRST") != "" {
 		if !attemptedConstruction {
 			attemptedConstruction = true
-			logger.Warn("VIAM_TESTMODULE_FAIL_ON_FIRST causing intentional failure")
+			logger.CWarn(ctx, "VIAM_TESTMODULE_FAIL_ON_FIRST causing intentional failure")
 			return nil, errors.New("gotta fail fast")
 		}
-		logger.Info("VIAM_TESTMODULE_FAIL_ON_FIRST not failing this time")
+		logger.CInfo(ctx, "VIAM_TESTMODULE_FAIL_ON_FIRST not failing this time")
 	}
 	var dependsOnSensor sensor.Sensor
 	var err error

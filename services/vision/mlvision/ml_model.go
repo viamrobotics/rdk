@@ -192,11 +192,11 @@ func registerMLModelVisionService(
 	// If nothing worked, give more info
 	if errList[0] != nil && errList[1] != nil && errList[2] != nil {
 		for _, e := range errList {
-			logger.Error(e)
+			logger.CError(ctx, e)
 		}
 		md, err := mlm.Metadata(ctx)
 		if err != nil {
-			logger.Error("could not get metadata from the model")
+			logger.CError(ctx, "could not get metadata from the model")
 		} else {
 			inputs := ""
 			for _, tensor := range md.Inputs {
@@ -206,7 +206,7 @@ func registerMLModelVisionService(
 			for _, tensor := range md.Outputs {
 				outputs += fmt.Sprintf("%s(%v) ", tensor.Name, tensor.Shape)
 			}
-			logger.Infow("the model has the following input and outputs tensors, name(shape)",
+			logger.CInfow(ctx, "the model has the following input and outputs tensors, name(shape)",
 				"inputs", inputs,
 				"outputs", outputs,
 			)

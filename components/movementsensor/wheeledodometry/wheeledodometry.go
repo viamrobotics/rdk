@@ -168,7 +168,7 @@ func (o *odometry) reconfigure(ctx context.Context, deps resource.Dependencies, 
 		return errors.New("base width or wheel circumference are 0, movement sensor cannot be created")
 	}
 	o.base = newBase
-	o.logger.Debugf("using base %v for wheeled_odometry sensor", newBase.Name().ShortName())
+	o.logger.CDebugf(ctx, "using base %v for wheeled_odometry sensor", newBase.Name().ShortName())
 
 	// check if new motors have been added, or the existing motors have been changed, and update the motorPairs accorodingly
 	for i := range newConf.LeftMotors {
@@ -207,7 +207,7 @@ func (o *odometry) reconfigure(ctx context.Context, deps resource.Dependencies, 
 			o.motors[i].left = motorLeft
 			o.motors[i].right = motorRight
 		}
-		o.logger.Debugf("using motors %v for wheeled odometery",
+		o.logger.CDebugf(ctx, "using motors %v for wheeled odometery",
 			[]string{motorLeft.Name().ShortName(), motorRight.Name().ShortName()})
 	}
 
@@ -351,14 +351,14 @@ func (o *odometry) checkBaseProps(ctx context.Context) {
 	props, err := o.base.Properties(ctx, nil)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
-			o.logger.Error(err)
+			o.logger.CError(ctx, err)
 			return
 		}
 	}
 	if (o.baseWidth != props.WidthMeters) || (o.wheelCircumference != props.WheelCircumferenceMeters) {
 		o.baseWidth = props.WidthMeters
 		o.wheelCircumference = props.WheelCircumferenceMeters
-		o.logger.Warnf("Base %v's properties have changed: baseWidth = %v and wheelCirumference = %v. "+
+		o.logger.CWarnf(ctx, "Base %v's properties have changed: baseWidth = %v and wheelCirumference = %v. "+
 			"Odometry can optionally be reset using DoCommand",
 			o.base.Name().ShortName(), o.baseWidth, o.wheelCircumference)
 	}

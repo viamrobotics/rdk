@@ -209,7 +209,7 @@ func smoothPathSimple(ctx context.Context, psc *PlanSegmentContext,
 	steps = tryOnlyMovingComponentsThatNeedToMove(ctx, psc, steps)
 
 	if len(steps) != originalSize {
-		psc.pc.logger.Debugf("simpleSmooth %d -> %d in %v", originalSize, len(steps), time.Since(start))
+		psc.pc.logger.CDebugf(ctx, "simpleSmooth %d -> %d in %v", originalSize, len(steps), time.Since(start))
 	}
 	return steps
 }
@@ -267,7 +267,7 @@ func addCloseObstacleWaypoints(
 	}
 
 	if len(result) != len(steps) {
-		psc.pc.logger.Debugf("addCloseObstacleWaypoints: added %d waypoints (%d -> %d)",
+		psc.pc.logger.CDebugf(ctx, "addCloseObstacleWaypoints: added %d waypoints (%d -> %d)",
 			len(result)-len(steps), len(steps), len(result))
 	}
 	return result, nil

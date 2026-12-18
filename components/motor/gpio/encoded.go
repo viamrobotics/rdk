@@ -137,7 +137,7 @@ func (m *EncodedMotor) makeAdjustments(ctx context.Context, goalRPM, goalPos, di
 	lastTime := time.Now().UnixNano()
 	_, lastPowerPct, err := m.real.IsPowered(ctx, nil)
 	if err != nil {
-		m.logger.Error(err)
+		m.logger.CError(ctx, err)
 		return err
 	}
 	lastPowerPct = math.Abs(lastPowerPct) * direction
@@ -175,7 +175,7 @@ func (m *EncodedMotor) makeAdjustments(ctx context.Context, goalRPM, goalPos, di
 		if deltaTime == 0.0 {
 			currentRPM = 0
 			zeroRPMTracker++
-			m.logger.Debug("zero time delta calculated between motor power adjustments")
+			m.logger.CDebug(ctx, "zero time delta calculated between motor power adjustments")
 		} else {
 			currentRPM = deltaPos / deltaTime
 			if currentRPM == 0 {
@@ -183,7 +183,7 @@ func (m *EncodedMotor) makeAdjustments(ctx context.Context, goalRPM, goalPos, di
 			}
 		}
 		if zeroRPMTracker > 20 {
-			m.logger.Warnf(
+			m.logger.CWarnf(ctx,
 				"%v motor running at too low an rpm [%v] for stable motion:"+
 					"trying to run at %v rpm, check if stalled or try increasing the motor's rpm",
 				m.Name().Name, currentRPM, goalRPM,

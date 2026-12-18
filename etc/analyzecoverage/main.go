@@ -82,7 +82,7 @@ func mainWithArgs(ctx context.Context, _ []string, logger logging.Logger) error 
 
 	mongoURI, ok := os.LookupEnv("MONGODB_TEST_OUTPUT_URI")
 	if !ok || mongoURI == "" {
-		logger.Warn("no MongoDB URI found; skipping")
+		logger.CWarn(ctx, "no MongoDB URI found; skipping")
 		return nil
 	}
 
@@ -128,7 +128,7 @@ func mainWithArgs(ctx context.Context, _ []string, logger logging.Logger) error 
 				} else if pctCovered == covResults[pkgName].LineCoveragePct {
 					continue
 				}
-				logger.Infow(
+				logger.CInfow(ctx,
 					"multiple coverage profiles for package; taking higher...",
 					"package", pkgName,
 					"prev", covResults[pkgName].LineCoveragePct,
@@ -186,7 +186,7 @@ func mainWithArgs(ctx context.Context, _ []string, logger logging.Logger) error 
 	resultsIfc = append(resultsIfc, summaryResult)
 
 	if _, err := coll.InsertMany(ctx, resultsIfc); err != nil {
-		logger.Errorw("error storing coverage results", "error", err)
+		logger.CErrorw(ctx, "error storing coverage results", "error", err)
 	}
 
 	mdOutput := generateMarkdownOutput(
@@ -548,7 +548,7 @@ func checkForResults(ctx context.Context, coll *mongo.Collection, gitSha string)
 		{"git_sha", gitSha},
 	})
 	if err != nil {
-		logger.Errorw("failed to find coverage for merge base", "git_sha", gitSha, "error", err)
+		logger.CErrorw(ctx, "failed to find coverage for merge base", "git_sha", gitSha, "error", err)
 	}
 	if resultCount == 0 {
 		return nil
@@ -558,11 +558,11 @@ func checkForResults(ctx context.Context, coll *mongo.Collection, gitSha string)
 		{"git_sha", gitSha},
 	})
 	if err != nil {
-		logger.Errorw("failed to find coverage for merge base", "git_sha", gitSha, "error", err)
+		logger.CErrorw(ctx, "failed to find coverage for merge base", "git_sha", gitSha, "error", err)
 	}
 	var results []coverageResult
 	if err := cur.All(ctx, &results); err != nil {
-		logger.Errorw("failed to find coverage for merge base", "git_sha", gitSha, "error", err)
+		logger.CErrorw(ctx, "failed to find coverage for merge base", "git_sha", gitSha, "error", err)
 	}
 	return results
 }

@@ -42,7 +42,7 @@ func uploadArbitraryFile(
 	logger logging.Logger,
 	bytesUploadingCounter *atomic.Uint64,
 ) (uint64, string, error) {
-	logger.Debugf("attempting to sync arbitrary file: %s", f.Name())
+	logger.CDebugf(ctx, "attempting to sync arbitrary file: %s", f.Name())
 	path, err := filepath.Abs(f.Name())
 	if err != nil {
 		return 0, "", errors.Wrap(err, "failed to get absolute path")
@@ -83,7 +83,7 @@ func uploadArbitraryFile(
 		return 0, "", errors.Wrap(err, "failed to get file times")
 	}
 
-	logger.Debugf("datasync.FileUpload request started for arbitrary file: %s", path)
+	logger.CDebugf(ctx, "datasync.FileUpload request started for arbitrary file: %s", path)
 	stream, err := conn.client.FileUpload(ctx)
 	if err != nil {
 		return 0, "", errors.Wrap(err, "error creating FileUpload client")
@@ -99,7 +99,7 @@ func uploadArbitraryFile(
 	for _, id := range inferredDatasetIDs {
 		uploadDatasetIDsSet.Add(id)
 	}
-	logger.Debugf(
+	logger.CDebugf(ctx,
 		"inferred upload metadata from path segments; file=%q tags=%v datasetIDs=%v",
 		path,
 		inferredTags,
@@ -108,7 +108,7 @@ func uploadArbitraryFile(
 	uploadFileExt := filepath.Ext(path)
 
 	// Send metadata FileUploadRequest.
-	logger.Debugf("datasync.FileUpload request sending metadata for arbitrary file: %s", path)
+	logger.CDebugf(ctx, "datasync.FileUpload request sending metadata for arbitrary file: %s", path)
 	if err := stream.Send(&v1.FileUploadRequest{
 		UploadPacket: &v1.FileUploadRequest_Metadata{
 			Metadata: &v1.UploadMetadata{
@@ -133,7 +133,7 @@ func uploadArbitraryFile(
 		return 0, "", errors.Wrap(err, "FileUpload failed to sync")
 	}
 
-	logger.Debugf("datasync.FileUpload closing for arbitrary file: %s", path)
+	logger.CDebugf(ctx, "datasync.FileUpload closing for arbitrary file: %s", path)
 	resp, err := stream.CloseAndRecv()
 	if err != nil {
 		return 0, "", errors.Wrap(err, "FileUpload  CloseAndRecv failed")
@@ -169,7 +169,7 @@ func sendFileUploadRequests(
 			return err
 		}
 
-		logger.Debugf("datasync.FileUpload sending chunk %d for file: %s", i, path)
+		logger.CDebugf(ctx, "datasync.FileUpload sending chunk %d for file: %s", i, path)
 		if err = stream.Send(uploadReq); err != nil {
 			return err
 		}

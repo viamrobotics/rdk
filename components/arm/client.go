@@ -82,7 +82,7 @@ func (c *client) MoveToPosition(ctx context.Context, pose spatialmath.Pose, extr
 		return err
 	}
 	if pose == nil {
-		c.logger.Warnf("%s MoveToPosition: pose parameter is nil", c.name)
+		c.logger.CWarnf(ctx, "%s MoveToPosition: pose parameter is nil", c.name)
 	}
 	_, err = c.client.MoveToPosition(ctx, &pb.MoveToPositionRequest{
 		Name:  c.name,
@@ -127,7 +127,7 @@ func (c *client) MoveThroughJointPositions(
 		return err
 	}
 	if positions == nil {
-		c.logger.Warnf("%s MoveThroughJointPositions: position argument is nil", c.name)
+		c.logger.CWarnf(ctx, "%s MoveThroughJointPositions: position argument is nil", c.name)
 	}
 	allJPs := make([]*pb.JointPositions, 0, len(positions))
 

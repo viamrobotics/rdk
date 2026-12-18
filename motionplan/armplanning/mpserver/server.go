@@ -2145,7 +2145,7 @@ func handleRenderPlan(logger logging.Logger) http.HandlerFunc {
 		}
 		ctx := beginRender()
 		if err := visualizeLinearTrajectory(ctx, req, steps, false, logger); err != nil {
-			logger.Warnf("visualization failed (motion-tools server may not be running): %v", err)
+			logger.CWarnf(ctx, "visualization failed (motion-tools server may not be running): %v", err)
 		}
 	}
 }
@@ -2173,7 +2173,7 @@ func handleRenderExecutedPlan(logger logging.Logger) http.HandlerFunc {
 		}
 		ctx := beginRender()
 		if err := visualizeLinearTrajectory(ctx, req, steps, false, logger); err != nil {
-			logger.Warnf("visualization failed (motion-tools server may not be running): %v", err)
+			logger.CWarnf(ctx, "visualization failed (motion-tools server may not be running): %v", err)
 		}
 	}
 }

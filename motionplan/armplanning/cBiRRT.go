@@ -134,7 +134,7 @@ func (mp *cBiRRTMotionPlanner) rrtRunner(
 	}
 	mp.logger.CDebugf(ctx, "goal node: %v\n", rrtMaps.optNode.inputs)
 	mp.logger.CDebugf(ctx, "start node: %v\n", seed)
-	mp.logger.Debug("DOF", mp.pc.lis.GetLimits())
+	mp.logger.CDebug(ctx, "DOF", mp.pc.lis.GetLimits())
 
 	interpConfig, err := referenceframe.InterpolateFS(mp.pc.fs, seed, rrtMaps.optNode.inputs, 0.5)
 	if err != nil {
@@ -302,8 +302,8 @@ func (mp *cBiRRTMotionPlanner) constrainNear(
 	target *referenceframe.LinearInputs,
 ) *referenceframe.LinearInputs {
 	if debugConstrainNear {
-		mp.logger.Infof("constrainNear called")
-		mp.logger.Infof("\t start: %v end: %v",
+		mp.logger.CInfof(ctx, "constrainNear called")
+		mp.logger.CInfof(ctx, "\t start: %v end: %v",
 			logging.FloatArrayFormat{"", seedInputs.GetLinearizedInputs()}, logging.FloatArrayFormat{"", target.GetLinearizedInputs()})
 	}
 
@@ -316,7 +316,7 @@ func (mp *cBiRRTMotionPlanner) constrainNear(
 	// Check if the arc of "seedInputs" to "target" is valid
 	failpos, err := mp.psc.Checker.CheckStateConstraintsAcrossSegmentFS(ctx, newArc, mp.pc.planOpts.Resolution, true)
 	if debugConstrainNear {
-		mp.logger.Infof("\t err %v", err)
+		mp.logger.CInfof(ctx, "\t err %v", err)
 	}
 	if err == nil {
 		return target
@@ -331,11 +331,11 @@ func (mp *cBiRRTMotionPlanner) constrainNear(
 	if mp.topoMetric != nil && mp.topoMetric(&motionplan.StateFS{FS: mp.pc.fs, Configuration: target}) > 0 {
 		projected := mp.psc.projectOntoConstraints(ctx, mp.fastGradDescent, mp.topoMetric, target)
 		if projected == nil {
-			mp.logger.Debugf("constrainNear: constraint projection failed")
+			mp.logger.CDebugf(ctx, "constrainNear: constraint projection failed")
 			return nil
 		}
 		if debugConstrainNear {
-			mp.logger.Infof("\t -> %v", logging.FloatArrayFormat{"", projected.GetLinearizedInputs()})
+			mp.logger.CInfof(ctx, "\t -> %v", logging.FloatArrayFormat{"", projected.GetLinearizedInputs()})
 		}
 		target = projected
 
@@ -350,7 +350,7 @@ func (mp *cBiRRTMotionPlanner) constrainNear(
 			true,
 		)
 		if debugConstrainNear {
-			mp.logger.Infof("\t failpos: %v err: %v", failpos != nil, err)
+			mp.logger.CInfof(ctx, "\t failpos: %v err: %v", failpos != nil, err)
 		}
 		if err == nil {
 			return target
@@ -374,7 +374,7 @@ func (mp *cBiRRTMotionPlanner) constrainNear(
 
 	target = failpos.EndConfiguration
 	if debugConstrainNear {
-		mp.logger.Infof("\t new target %v", logging.FloatArrayFormat{"", target.GetLinearizedInputs()})
+		mp.logger.CInfof(ctx, "\t new target %v", logging.FloatArrayFormat{"", target.GetLinearizedInputs()})
 	}
 	return target
 }
