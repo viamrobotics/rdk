@@ -1819,6 +1819,9 @@ func TestFTDCAfterModuleCrash(t *testing.T) {
 //
 // It is not parallel because it replaces the global MeterProvider.
 func TestProcessMetricsAfterModuleCrash(t *testing.T) {
+	// Use TCP sockets so the long test name does not overflow the Unix-socket path limit.
+	t.Setenv(rutils.ViamTCPSocketsEnvVar, "true")
+
 	reader := sdkmetric.NewManualReader()
 	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 	before := otel.GetMeterProvider()
