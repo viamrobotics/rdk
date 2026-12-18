@@ -37,7 +37,7 @@ runs:
           echo "gocache=$gocache"
           printf 'gocache_hash=%08x\n' "${gocache_crc%% *}"
           echo "goversion=$(go env GOVERSION)"
-          echo "restore_only=${{ github.ref_type == 'tag' || github.event_name == 'pull_request_target' }}"
+          echo "restore_only=${{ github.ref != 'refs/heads/main' || github.event_name == 'pull_request_target' }}"
         } >> "$GITHUB_OUTPUT"
 
     # How GitHub matches cache keys:
@@ -69,12 +69,13 @@ runs:
     # versions forward into each new entry. The month in the key forces a clean
     # start once a month so entries cannot grow without bound.
     #
-    # Tag and pull_request_target runs restore only. An entry saved from a tag
-    # cannot be restored by other refs but still counts against the repository
-    # cache quota. pull_request_target runs in the default branch's cache scope
-    # while executing PR code, so GitHub gives it a read-only cache token
-    # (cache-mode: read) to prevent cache poisoning; a save would compress the
-    # whole cache and then be denied.
+    # Only runs on main save. An entry saved from another branch or a tag is
+    # visible only to runs on that ref and pull requests into it, yet it counts
+    # against the repository cache quota and pushes out main's entries, which
+    # every run can restore. pull_request_target runs in the default branch's
+    # cache scope while executing PR code, so GitHub gives it a read-only cache
+    # token (cache-mode: read) to prevent cache poisoning; a save would compress
+    # the whole cache and then be denied.
     - name: Go module cache
       if: steps.info.outputs.restore_only != 'true' && inputs.save-modules != 'false'
       uses: actions/cache@v6

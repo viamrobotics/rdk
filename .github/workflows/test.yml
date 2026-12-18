@@ -691,8 +691,10 @@ jobs:
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" ~/arm32-cache
       # Saves are skipped when:
-      #   - the run is for a tag: the entry could not be restored by other refs
-      #     but would still count against the repository cache quota.
+      #   - the run is not on main: an entry saved from another branch or a tag
+      #     is visible only to runs on that ref and pull requests into it, yet
+      #     it counts against the repository cache quota and pushes out main's
+      #     entries.
       #   - the run is for pull_request_target: it runs in the default branch's
       #     cache scope while executing PR code, so GitHub gives it a read-only
       #     cache token (cache-mode: read) and the save is denied after
@@ -703,7 +705,7 @@ jobs:
       - name: Save go cache
         if: >-
           !cancelled()
-          && github.ref_type != 'tag'
+          && github.ref == 'refs/heads/main'
           && github.event_name != 'pull_request_target'
           && steps.gocache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -715,7 +717,7 @@ jobs:
       - name: Save mise cache
         if: >-
           !cancelled()
-          && github.ref_type != 'tag'
+          && github.ref == 'refs/heads/main'
           && github.event_name != 'pull_request_target'
           && steps.misecache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
