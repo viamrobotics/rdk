@@ -47,12 +47,13 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      # This job only runs go list and finishes first, so its saved entries
-      # would be near-empty ones that the real builds then hit exactly.
+      # This job only runs go list, which needs modules but compiles nothing,
+      # and it finishes first, so a module entry it saved would be missing
+      # whatever the real builds download.
       - uses: viamrobotics/rdk/.github/actions/go-cache@main
         with:
           save-modules: 'false'
-          save-build: 'false'
+          build-cache: 'false'
 
       - name: Determine which test suites can be skipped
         id: check

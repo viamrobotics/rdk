@@ -8,11 +8,12 @@ inputs:
       Set to 'false' to restore the module cache without saving it.
     required: false
     default: 'true'
-  save-build:
+  build-cache:
     description: >-
-      Set to 'false' to restore the build cache without saving it. For jobs that
-      compile little or nothing: an entry they save would be nearly empty, and
-      later jobs would restore it as an exact hit and so never save a full one.
+      Set to 'false' to skip the build cache entirely, for jobs that compile
+      nothing. Restoring it would only spend time downloading an entry they do
+      not use, and an entry they saved would be nearly empty, which later jobs
+      would restore as an exact hit and so never save a full one.
     required: false
     default: 'true'
 runs:
@@ -97,7 +98,7 @@ runs:
     # so carrying an older entry forward does not accumulate. The Go version is
     # in the key because entries built by another compiler version are never reused.
     - name: Go build cache
-      if: steps.info.outputs.restore_only != 'true' && inputs.save-build != 'false'
+      if: inputs.build-cache != 'false' && steps.info.outputs.restore_only != 'true'
       uses: actions/cache@v6
       with:
         path: ${{ steps.info.outputs.gocache }}
@@ -105,7 +106,7 @@ runs:
         restore-keys: |
           gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.info.outputs.gocache_hash }}-${{ steps.info.outputs.goversion }}-
     - name: Go build cache (restore only)
-      if: steps.info.outputs.restore_only == 'true' || inputs.save-build == 'false'
+      if: inputs.build-cache != 'false' && steps.info.outputs.restore_only == 'true'
       uses: actions/cache/restore@v6
       with:
         path: ${{ steps.info.outputs.gocache }}
