@@ -88,6 +88,11 @@ type Config struct {
 	LogPlannerErrors            bool   `json:"log_planner_errors"`
 	LogSlowPlanThresholdMS      int    `json:"log_slow_plan_threshold_ms"`
 
+	// PrepSmartSeed builds the planner's smart-seed cache in the background when the service starts, so the
+	// first plan doesn't pay for it. Each arm's cache takes seconds to tens of seconds of every core and up to
+	// about 2 GB, depending on its DoF; it is built for every frame with DoF and kept for the process's life.
+	PrepSmartSeed bool `json:"prep_smart_seed"`
+
 	// StreamDiagnosticsFilePath is the directory each arm-streaming session writes its diagnostics file under when it ends.
 	StreamDiagnosticsFilePath string `json:"stream_diagnostics_file_path"`
 	// StreamDiagnosticsMetadataKeysToUseAsFileTags names request metadata keys whose values become tag=<value>
@@ -319,7 +324,31 @@ func (ms *builtIn) BuiltInReconfigure(
 	ms.visionServices = visionServices
 	ms.components = components
 
+	if config.PrepSmartSeed && ms.fsService != nil {
+		go ms.prepSmartSeed()
+	}
+
 	return nil
+}
+
+// prepSmartSeed builds the smart-seed cache for the frame system plans will use. It runs once reconfiguration
+// releases the lock; a plan that starts meanwhile waits for the same build instead of starting its own.
+func (ms *builtIn) prepSmartSeed() {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	ms.mu.RLock()
+	fs, err := ms.getFrameSystem(ctx, nil)
+	ms.mu.RUnlock()
+	if err != nil {
+		ms.logger.Infof("not prepping smart seed cache; the first plan will build it: %v", err)
+		return
+	}
+	start := time.Now()
+	if err := armplanning.PrepSmartSeed(fs, ms.logger); err != nil {
+		ms.logger.Warnf("prepping smart seed cache: %v", err)
+		return
+	}
+	ms.logger.Infof("smart seed cache ready in %v", time.Since(start))
 }
 
 func (ms *builtIn) Close(ctx context.Context) error {
