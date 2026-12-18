@@ -620,23 +620,6 @@ func TestGenerateModuleAction(t *testing.T) {
 		test.That(t, err, test.ShouldBeNil)
 	})
 
-	t.Run("test generate stubs", func(t *testing.T) {
-		pythonCmd := findPythonCommand()
-		if pythonCmd == "" {
-			t.Skip("python not available")
-		}
-		if err := createPythonVenv(pythonCmd, filepath.Join(t.TempDir(), ".venv")); err != nil {
-			t.Skip("python venv creation not available")
-		}
-		setupDirectories(cCtx, testModule.ModuleName, globalArgs)
-		_ = os.Mkdir(filepath.Join(modulePath, "src"), 0o755)
-		_, err := os.Stat(filepath.Join(modulePath, "src"))
-		test.That(t, err, test.ShouldBeNil)
-
-		err = generateStubs(cCtx, testModule, globalArgs)
-		test.That(t, err, test.ShouldBeNil)
-	})
-
 	t.Run("test generate go stubs", func(t *testing.T) {
 		testModule.Language = "go"
 		testModule.SDKVersion = "0.44.0"
@@ -676,6 +659,15 @@ func TestGenerateModuleAction(t *testing.T) {
 			return http.NewRequestWithContext(context.Background(), http.MethodGet, serverResource.URL, nil)
 		}
 
+		// Resolve rdk from this checkout, as TestAppTemplateCompiles does. generateGolangStubs
+		// ends in go mod tidy, which would otherwise pull a second copy of rdk's dependency
+		// graph -- at released versions nothing else in CI uses -- over the module proxy.
+		goModPath := filepath.Join(modulePath, "go.mod")
+		goMod, err := os.ReadFile(goModPath)
+		test.That(t, err, test.ShouldBeNil)
+		goMod = append(goMod, []byte(fmt.Sprintf("\nreplace go.viam.com/rdk => %s\n", filepath.Dir(dir)))...)
+		test.That(t, os.WriteFile(goModPath, goMod, 0o600), test.ShouldBeNil)
+
 		err = generateGolangStubs(testModule)
 		test.That(t, err, test.ShouldBeNil)
 	})
@@ -694,7 +686,10 @@ func TestGenerateModuleAction(t *testing.T) {
 		_, err := os.Stat(filepath.Join(modulePath, "src"))
 		test.That(t, err, test.ShouldBeNil)
 
-		err = generatePythonStubs(testModule)
+		// Through generateStubs, so the language dispatch is covered too. Generating the
+		// python stubs builds a venv and installs the SDK into it, so this test pays for
+		// it once.
+		err = generateStubs(cCtx, testModule, globalArgs)
 		test.That(t, err, test.ShouldBeNil)
 	})
 
@@ -1223,6 +1218,27 @@ func main() {
 		// File must be unchanged — in particular the custom ENTRYPOINT value must be preserved.
 		test.That(t, string(result), test.ShouldEqual, original)
 	})
+}
+
+func TestSortGoImports(t *testing.T) {
+	// No t.Parallel(): goimports runs the go command to read the environment of the file
+	// it formats, and sibling tests mutate the process-wide CWD with t.Chdir.
+	modelPath := filepath.Join(t.TempDir(), "my_model_model.go")
+	source := "package mymodule\n\n" +
+		"import (\n\t\"os\"\n\t\"strings\"\n)\n\n" +
+		"func describe(name string) string {\n" +
+		"\treturn fmt.Sprintf(\"model %s\", strings.TrimSpace(name))\n" +
+		"}\n"
+	test.That(t, os.WriteFile(modelPath, []byte(source), 0o600), test.ShouldBeNil)
+
+	test.That(t, sortGoImports(modelPath), test.ShouldBeNil)
+
+	formatted, err := os.ReadFile(modelPath)
+	test.That(t, err, test.ShouldBeNil)
+	// The import the file never uses is gone, the one it needs was added.
+	test.That(t, string(formatted), test.ShouldNotContainSubstring, "\"os\"")
+	test.That(t, string(formatted), test.ShouldContainSubstring, "\"fmt\"")
+	test.That(t, string(formatted), test.ShouldContainSubstring, "\"strings\"")
 }
 
 func TestTransientGoFetchFailure(t *testing.T) {
