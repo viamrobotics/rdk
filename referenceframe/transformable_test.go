@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/golang/geo/r3"
+	commonpb "go.viam.com/api/common/v1"
 	"go.viam.com/test"
 
 	"go.viam.com/rdk/spatialmath"
@@ -227,6 +228,38 @@ func TestLinkInFrameProtoRoundTrip(t *testing.T) {
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, roundTripped.UUID(), test.ShouldResemble, []byte("abc"))
 		test.That(t, roundTripped.Metadata(), test.ShouldResemble, map[string]interface{}{"color": "red"})
+	})
+
+	t.Run("geometry without a center is not offset from the transform", func(t *testing.T) {
+		box := &commonpb.Geometry{
+			GeometryType: &commonpb.Geometry_Box{Box: &commonpb.RectangularPrism{DimsMm: &commonpb.Vector3{X: 1, Y: 2, Z: 3}}},
+		}
+		proto := &commonpb.Transform{
+			ReferenceFrame:      "child",
+			PoseInObserverFrame: &commonpb.PoseInFrame{ReferenceFrame: "parent", Pose: spatialmath.PoseToProtobuf(pose)},
+			PhysicalObject:      box,
+		}
+
+		// Without a center, the geometry sits at the transform's own origin. The transform's pose
+		// places the frame, not the geometry within it.
+		link, err := LinkInFrameFromTransformProtobuf(proto)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, link.Pose().Point(), test.ShouldResemble, r3.Vector{X: 1, Y: 2, Z: 3})
+		test.That(t, spatialmath.PoseAlmostEqual(link.Geometry().Pose(), spatialmath.NewZeroPose()), test.ShouldBeTrue)
+
+		// The message is not given a center in the process.
+		test.That(t, box.Center, test.ShouldBeNil)
+
+		// A center that is given is still used.
+		box.Center = spatialmath.PoseToProtobuf(spatialmath.NewPoseFromPoint(r3.Vector{Z: 5}))
+		link, err = LinkInFrameFromTransformProtobuf(proto)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, link.Geometry().Pose().Point(), test.ShouldResemble, r3.Vector{Z: 5})
+
+		// A geometry on its own still has to say where it is.
+		box.Center = nil
+		_, err = NewGeometryFromProto(box)
+		test.That(t, err, test.ShouldNotBeNil)
 	})
 
 	t.Run("unset fields stay unset", func(t *testing.T) {

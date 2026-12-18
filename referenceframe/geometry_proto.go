@@ -15,7 +15,12 @@ func NewGeometryFromProto(geometry *commonpb.Geometry) (spatialmath.Geometry, er
 	if geometry.Center == nil {
 		return nil, errors.New("cannot have nil pose for geometry")
 	}
-	pose := spatialmath.NewPoseFromProtobuf(geometry.Center)
+	return newGeometryFromProtoAt(geometry, spatialmath.NewPoseFromProtobuf(geometry.Center))
+}
+
+// newGeometryFromProtoAt converts a Geometry from protobuf, centered at the given pose rather
+// than at the message's own center.
+func newGeometryFromProtoAt(geometry *commonpb.Geometry, pose spatialmath.Pose) (spatialmath.Geometry, error) {
 	if box := geometry.GetBox().GetDimsMm(); box != nil {
 		return spatialmath.NewBox(pose, r3.Vector{X: box.X, Y: box.Y, Z: box.Z}, geometry.Label)
 	}

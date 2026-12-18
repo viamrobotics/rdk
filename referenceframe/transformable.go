@@ -260,7 +260,13 @@ func LinkInFrameFromTransformProtobuf(proto *commonpb.Transform) (*LinkInFrame, 
 	pose := spatialmath.NewPoseFromProtobuf(poseMsg)
 	var geometry spatialmath.Geometry
 	if proto.PhysicalObject != nil {
-		geometry, err = NewGeometryFromProto(proto.PhysicalObject)
+		// A transform's geometry is placed by the transform's own pose, so one without a center
+		// is simply not offset from it. On its own, a geometry has to say where it is.
+		center := spatialmath.NewZeroPose()
+		if proto.PhysicalObject.Center != nil {
+			center = spatialmath.NewPoseFromProtobuf(proto.PhysicalObject.Center)
+		}
+		geometry, err = newGeometryFromProtoAt(proto.PhysicalObject, center)
 		if err != nil {
 			return nil, err
 		}
