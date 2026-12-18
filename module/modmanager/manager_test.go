@@ -18,6 +18,9 @@ import (
 	"time"
 
 	"github.com/pion/rtp"
+	"go.opentelemetry.io/otel"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 	v1 "go.viam.com/api/module/v1"
@@ -35,6 +38,7 @@ import (
 	"go.viam.com/rdk/config"
 	gizmoapi "go.viam.com/rdk/examples/customresources/apis/gizmoapi"
 	"go.viam.com/rdk/ftdc"
+	"go.viam.com/rdk/ftdc/sys"
 	"go.viam.com/rdk/logging"
 	modlib "go.viam.com/rdk/module"
 	modmanageroptions "go.viam.com/rdk/module/modmanager/options"
@@ -1808,6 +1812,90 @@ func TestFTDCAfterModuleCrash(t *testing.T) {
 
 	// Assert that we saw at least one datapoint before considering the test a success.
 	test.That(t, numModuleElapsedTimeMetricsSeen, test.ShouldBeGreaterThan, 0)
+}
+
+// TestProcessMetricsAfterModuleCrash asserts that a module's OTel process metrics follow the
+// module's running process across a crash, and stop once the module is removed.
+//
+// It is not parallel because it replaces the global MeterProvider.
+func TestProcessMetricsAfterModuleCrash(t *testing.T) {
+	// Use TCP sockets so the long test name does not overflow the Unix-socket path limit.
+	t.Setenv(rutils.ViamTCPSocketsEnvVar, "true")
+
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	before := otel.GetMeterProvider()
+	otel.SetMeterProvider(provider)
+	defer func() {
+		otel.SetMeterProvider(before)
+		test.That(t, provider.Shutdown(context.Background()), test.ShouldBeNil)
+	}()
+
+	// moduleUptimes returns the reported uptime of every process labeled as the test module.
+	moduleUptimes := func(tb testing.TB) []float64 {
+		tb.Helper()
+		var rm metricdata.ResourceMetrics
+		test.That(tb, reader.Collect(context.Background(), &rm), test.ShouldBeNil)
+		var uptimes []float64
+		for _, scope := range rm.ScopeMetrics {
+			for _, m := range scope.Metrics {
+				if m.Name != "process.uptime" {
+					continue
+				}
+				gauge, ok := m.Data.(metricdata.Gauge[float64])
+				test.That(tb, ok, test.ShouldBeTrue)
+				for _, dp := range gauge.DataPoints {
+					if name, _ := dp.Attributes.Value(sys.ModuleNameAttribute); name.AsString() == "test-module" {
+						uptimes = append(uptimes, dp.Value)
+					}
+				}
+			}
+		}
+		return uptimes
+	}
+
+	logger := logging.NewTestLogger(t)
+	ctx := context.Background()
+	parentAddr := setupSocketWithRobot(t)
+	mgr := setupModManager(t, ctx, parentAddr, logger, modmanageroptions.Options{UntrustedEnv: false})
+
+	err := mgr.Add(ctx, config.Module{
+		Name: "test-module",
+		// testmodule2 has a `kill_module` DoCommand to force a module/process crash.
+		ExePath: rtestutils.BuildTempModule(t, "module/testmodule2"),
+		Type:    config.ModuleTypeLocal,
+	})
+	test.That(t, err, test.ShouldBeNil)
+	res, err := mgr.AddResource(ctx, resource.Config{
+		Name:  "foo",
+		API:   generic.API,
+		Model: resource.NewModel("rdk", "test", "helper2"),
+	}, nil)
+	test.That(t, err, test.ShouldBeNil)
+
+	uptimes := moduleUptimes(t)
+	test.That(t, len(uptimes), test.ShouldEqual, 1)
+	firstUptime, firstReadAt := uptimes[0], time.Now()
+
+	// Let the first process age, so that its uptime is clearly ahead of its replacement's.
+	const minAge = 2 * time.Second
+	time.Sleep(minAge)
+	_, _ = res.DoCommand(ctx, map[string]interface{}{"command": "kill_module"})
+
+	// The crashed process reports nothing, and had it kept running its uptime would be the first
+	// reading plus the time since. Its replacement started at least minAge later.
+	testutils.WaitForAssertionWithSleep(t, 100*time.Millisecond, 300, func(tb testing.TB) {
+		tb.Helper()
+		uptimes := moduleUptimes(tb)
+		test.That(tb, len(uptimes), test.ShouldEqual, 1)
+		if len(uptimes) == 1 {
+			firstProcessUptime := firstUptime + time.Since(firstReadAt).Seconds()
+			test.That(tb, uptimes[0], test.ShouldBeLessThan, firstProcessUptime-minAge.Seconds()/2)
+		}
+	})
+
+	test.That(t, mgr.Close(ctx), test.ShouldBeNil)
+	test.That(t, moduleUptimes(t), test.ShouldBeEmpty)
 }
 
 func TestFirstRun(t *testing.T) {
