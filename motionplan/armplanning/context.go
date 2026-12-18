@@ -310,7 +310,14 @@ func (psc *PlanSegmentContext) topoProjectionMetric() motionplan.StateFSMetric {
 				score += e.Score(o)
 			}
 		}
-		// Only the excess over tolerance, so samples already within it aren't pulled further.
+		// Penalize all deviation, not just the excess over tolerance. The earlier formulation
+		// contributed zero cost inside the tolerance band, so for constraints like a two-arm
+		// synced tilt the IK solver settled wherever was easiest for IK as long as it stayed
+		// within tolerance — with 15 mm tolerance the planner happily returned paths with
+		// 10-15 mm of planned link deviation (measured_drift ≈ planned_drift). Tolerance is
+		// still the hard feasibility bound via CheckAt / topoConstraint; the metric here only
+		// decides *where inside the feasible manifold* the solver converges, and we want it
+		// to converge toward the constraint's target.
 		for _, rp := range relPoses {
 			poseA, err := state.FS.TransformToDQ(state.Configuration, rp.FrameA, referenceframe.World)
 			if err != nil {
@@ -321,15 +328,7 @@ func (psc *PlanSegmentContext) topoProjectionMetric() motionplan.StateFSMetric {
 				panic(err)
 			}
 			distMM, angleDegs := spatialmath.RelativePoseDeviation(&poseA, &poseB, rp.Offset)
-			// dist^2 - tol^2 rather than (dist - tol)^2: the squared excess planned slower and less often in testing.
-			// Could revisit once this path sees more use.
-			if distMM > rp.PositionToleranceMM {
-				score += distMM*distMM - rp.PositionToleranceMM*rp.PositionToleranceMM
-			}
-			if angleDegs > rp.OrientationToleranceDegs {
-				delta := angleDegs - rp.OrientationToleranceDegs
-				score += delta * delta
-			}
+			score += distMM*distMM + angleDegs*angleDegs
 		}
 		return score
 	}
