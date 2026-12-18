@@ -345,7 +345,7 @@ func (s *Sync) runCloudConnManager(
 		}
 
 		// once we have a cloud service we determine if we can get a cloud connection
-		s.logger.Info("attempting to acquire cloud connection")
+		s.logger.CInfo(ctx, "attempting to acquire cloud connection")
 		partID, conn, err := newCloudConn(ctx, cloudConnSvc)
 
 		if errors.Is(err, cloud.ErrNotCloudManaged) {
@@ -353,7 +353,7 @@ func (s *Sync) runCloudConnManager(
 			// this will block syncing to the cloud as s.cloudConn.ready will never
 			// close, which will mean that both manual sync & scheduled sync
 			// won't run
-			s.logger.Error("datamanager can't sync as the robot is not cloud managed: " + err.Error())
+			s.logger.CError(ctx, "datamanager can't sync as the robot is not cloud managed: "+err.Error())
 			return
 		}
 
@@ -361,7 +361,7 @@ func (s *Sync) runCloudConnManager(
 		// continue retrying until newCloudConn succeeds or sync
 		// shuts down
 		if err != nil {
-			s.logger.Infof("hit transient error trying to get cloud connection, "+
+			s.logger.CInfof(ctx, "hit transient error trying to get cloud connection, "+
 				"will retry in %s err: %s", durationBetweenAcquireConnection, err.Error())
 			if goutils.SelectContextOrWait(ctx, durationBetweenAcquireConnection) {
 				continue
@@ -377,7 +377,7 @@ func (s *Sync) runCloudConnManager(
 		if !ok {
 			// should never happen, as rgrpc.AppConn (which is the underlying type of the connection)
 			// implements GetState explicitly.
-			s.logger.Errorf("cloud connection does not expose connectivity state, "+
+			s.logger.CErrorf(ctx, "cloud connection does not expose connectivity state, "+
 				"will retry in %s", durationBetweenAcquireConnection)
 			if goutils.SelectContextOrWait(ctx, durationBetweenAcquireConnection) {
 				continue
@@ -388,7 +388,7 @@ func (s *Sync) runCloudConnManager(
 		s.cloudConn.conn = checker
 		s.cloudConn.client = s.clientConstructor(conn)
 		s.cloudConn.dataClient = datapb.NewDataServiceClient(conn)
-		s.logger.Info("cloud connection ready")
+		s.logger.CInfo(ctx, "cloud connection ready")
 		close(s.cloudConn.ready)
 		// now that we have a connection ...
 		break
@@ -521,7 +521,7 @@ func (s *Sync) syncDataCaptureFile(f *os.File, captureDir string, logger logging
 		if err != nil {
 			return 0, errors.Wrap(err, errMetadata)
 		}
-		logger.Debugf("Background sync uploaded data capture file with %d bytes", bytesUploaded)
+		logger.CDebugf(ctx, "Background sync uploaded data capture file with %d bytes", bytesUploaded)
 		return bytesUploaded, nil
 	})
 
@@ -577,14 +577,14 @@ func (s *Sync) syncArbitraryFile(
 		if err != nil {
 			return 0, errors.Wrap(err, errMetadata)
 		}
-		logger.Debugf("uploadArbitraryFile uploaded: %d bytes", bytesUploaded)
+		logger.CDebugf(ctx, "uploadArbitraryFile uploaded: %d bytes", bytesUploaded)
 		return bytesUploaded, nil
 	})
 
 	bytesUploaded, err := retry.run()
 	if err != nil {
 		if closeErr := f.Close(); closeErr != nil {
-			logger.Error(errors.Wrap(closeErr, "error closing arbitrary file").Error())
+			logger.CError(ctx, errors.Wrap(closeErr, "error closing arbitrary file").Error())
 		}
 
 		// if we stopped due to a cancelled context,
@@ -595,21 +595,21 @@ func (s *Sync) syncArbitraryFile(
 
 		// otherwise we hit a terminal error, and we should move the file to the failed directory
 		if err := moveFailedData(f.Name(), path.Dir(f.Name()), err, logger); err != nil {
-			logger.Error(err.Error())
+			logger.CError(ctx, err.Error())
 		}
 		s.uploadStats.arbitrary.uploadFailedFileCount.Add(1)
 		return err
 	}
 
 	if err := f.Close(); err != nil {
-		logger.Error(errors.Wrap(err, "error closing arbitrary file").Error())
+		logger.CError(ctx, errors.Wrap(err, "error closing arbitrary file").Error())
 	}
 
 	if err := os.Remove(f.Name()); err != nil {
-		logger.Error(errors.Wrap(err, fmt.Sprintf("error deleting file %s", f.Name())).Error())
+		logger.CError(ctx, errors.Wrap(err, fmt.Sprintf("error deleting file %s", f.Name())).Error())
 	}
 
-	logger.Debugf("Deleted arbitrary file after successful upload %s", f.Name())
+	logger.CDebugf(ctx, "Deleted arbitrary file after successful upload %s", f.Name())
 	s.uploadStats.arbitrary.uploadedFileCount.Add(1)
 	s.uploadStats.arbitrary.completedUploadBytes.Add(bytesUploaded)
 	return nil
@@ -727,7 +727,7 @@ func (s *Sync) runScheduler(ctx context.Context, tkr *clock.Ticker, config Confi
 			if !shouldSync {
 				if now := s.clock.Now(); now.Sub(lastNotSyncedLog) >= time.Minute {
 					lastNotSyncedLog = now
-					s.logger.Info("data manager: NOT syncing data to the cloud as it's selective sync sensor is not ready to sync")
+					s.logger.CInfo(ctx, "data manager: NOT syncing data to the cloud as it's selective sync sensor is not ready to sync")
 				}
 				continue
 			}
@@ -753,7 +753,7 @@ func (s *Sync) walkDirsAndSendFilesToSync(ctx context.Context, config Config) er
 	s.flushCollectors()
 	var errs []error
 	for _, dir := range config.SyncPaths() {
-		s.logger.Debugf("syncing from: %s", dir)
+		s.logger.CDebugf(ctx, "syncing from: %s", dir)
 		loggedDirPaths := map[string]bool{}
 		// Retrieve all files in capture dir and send them to the syncer
 		err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {

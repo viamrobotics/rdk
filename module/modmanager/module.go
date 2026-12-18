@@ -175,7 +175,7 @@ func (m *module) checkReady(ctx context.Context, parentAddr string) error {
 				// also possible in UNIX mode if the process exits in between.
 				// (OUE is waiting on the same modmanager lock, so it can't try to restart).
 				if errors.Is(m.process.Status(), os.ErrProcessDone) {
-					m.logger.Debug("Module process exited unexpectedly while waiting for ready.")
+					m.logger.CDebug(perCallCtx, "Module process exited unexpectedly while waiting for ready.")
 					parentCtxCancelFunc()
 					return errors.New("module process exited unexpectedly")
 				}

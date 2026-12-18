@@ -187,8 +187,8 @@ func (server *Server) AddStream(ctx context.Context, req *streampb.AddStreamRequ
 	defer span.End()
 	// Get the peer connection to the caller.
 	pc, ok := rpc.ContextPeerConnection(ctx)
-	server.logger.Infow("Adding video stream", "name", req.Name, "peerConn", fmt.Sprintf("%p", pc))
-	defer server.logger.Warnf("AddStream END %s", req.Name)
+	server.logger.CInfow(ctx, "Adding video stream", "name", req.Name, "peerConn", fmt.Sprintf("%p", pc))
+	defer server.logger.CWarnf(ctx, "AddStream END %s", req.Name)
 
 	if !ok {
 		return nil, errors.New("can only add a stream over a WebRTC based connection")
@@ -196,7 +196,7 @@ func (server *Server) AddStream(ctx context.Context, req *streampb.AddStreamRequ
 
 	// A camera can be ready before the web service's reconfigure has registered its stream.
 	if err := server.ensureStream(ctx, req.Name); err != nil {
-		server.logger.Error(err.Error())
+		server.logger.CError(ctx, err.Error())
 		return nil, err
 	}
 
@@ -215,7 +215,7 @@ func (server *Server) AddStream(ctx context.Context, req *streampb.AddStreamRequ
 			availableStreams += fmt.Sprintf("%q", n)
 		}
 		err := fmt.Errorf("no stream for %q, available streams: %s", req.Name, availableStreams)
-		server.logger.Error(err.Error())
+		server.logger.CError(ctx, err.Error())
 		return nil, err
 	}
 
@@ -231,7 +231,7 @@ func (server *Server) AddStream(ctx context.Context, req *streampb.AddStreamRequ
 		nameToPeerState = pcStreams
 		if _, isStreaming := pcStreams[req.Name]; isStreaming {
 			err := errors.New("stream already active")
-			server.logger.Error(err.Error())
+			server.logger.CError(ctx, err.Error())
 			return nil, err
 		}
 	} else {
@@ -257,7 +257,7 @@ func (server *Server) AddStream(ctx context.Context, req *streampb.AddStreamRequ
 		// marked invalid and fails any later re-evaluation.
 		authCaller, err := rdkgrpc.CallerFromContext(ctx)
 		if err != nil {
-			server.logger.Debugw("invalid proxy caller metadata on AddStream", "name", req.Name, "error", err)
+			server.logger.CDebugw(ctx, "invalid proxy caller metadata on AddStream", "name", req.Name, "error", err)
 		}
 		ps = &peerState{streamState: streamStateToAdd, authCaller: authCaller}
 		nameToPeerState[req.Name] = ps
@@ -283,12 +283,12 @@ func (server *Server) AddStream(ctx context.Context, req *streampb.AddStreamRequ
 	// if the stream supports video, add the video track
 	if trackLocal, haveTrackLocal := streamStateToAdd.Stream.VideoTrackLocal(); haveTrackLocal {
 		if err := addTrack(trackLocal); err != nil {
-			server.logger.Error(err.Error())
+			server.logger.CError(ctx, err.Error())
 			return nil, err
 		}
 	}
 	if err := streamStateToAdd.Increment(); err != nil {
-		server.logger.Error(err.Error())
+		server.logger.CError(ctx, err.Error())
 		return nil, err
 	}
 
@@ -301,7 +301,7 @@ func (server *Server) RemoveStream(ctx context.Context, req *streampb.RemoveStre
 	ctx, span := trace.StartSpan(ctx, "stream::server::RemoveStream")
 	defer span.End()
 	pc, ok := rpc.ContextPeerConnection(ctx)
-	server.logger.Infow("Removing video stream", "name", req.Name, "peerConn", fmt.Sprintf("%p", pc))
+	server.logger.CInfow(ctx, "Removing video stream", "name", req.Name, "peerConn", fmt.Sprintf("%p", pc))
 	if !ok {
 		return nil, errors.New("can only remove a stream over a WebRTC based connection")
 	}
@@ -326,12 +326,12 @@ func (server *Server) RemoveStream(ctx context.Context, req *streampb.RemoveStre
 		errs = multierr.Combine(errs, pc.RemoveTrack(sender))
 	}
 	if errs != nil {
-		server.logger.Error(errs.Error())
+		server.logger.CError(ctx, errs.Error())
 		return nil, errs
 	}
 
 	if err := streamToRemove.Decrement(); err != nil {
-		server.logger.Error(err.Error())
+		server.logger.CError(ctx, err.Error())
 		return nil, err
 	}
 
@@ -377,10 +377,10 @@ func (server *Server) availableResolutions(ctx context.Context, name string) ([]
 	var width, height int
 	camProps, err := cam.Properties(ctx)
 	if err != nil {
-		server.logger.Debug("failed to get camera properties:", err)
+		server.logger.CDebug(ctx, "failed to get camera properties:", err)
 	}
 	if err != nil || camProps.IntrinsicParams == nil || camProps.IntrinsicParams.Width == 0 || camProps.IntrinsicParams.Height == 0 {
-		server.logger.Debug("width and height not found in camera properties")
+		server.logger.CDebug(ctx, "width and height not found in camera properties")
 		width, height, err = sampleFrameSize(ctx, cam, server.logger)
 		if err != nil {
 			return nil, fmt.Errorf("failed to sample frame size: %w", err)
@@ -467,7 +467,7 @@ func (server *Server) resizeVideoSource(ctx context.Context, name string, width,
 	}
 	cam, err := camera.FromProvider(server.robot, name)
 	if err != nil {
-		server.logger.Errorf("error getting camera %q from robot", name)
+		server.logger.CErrorf(ctx, "error getting camera %q from robot", name)
 		return err
 	}
 	streamState, ok := server.nameToStreamState[name]
@@ -479,7 +479,7 @@ func (server *Server) resizeVideoSource(ctx context.Context, name string, width,
 		return fmt.Errorf("failed to create video source from camera: %w", err)
 	}
 	resizer := gostream.NewResizeVideoSource(vs, width, height)
-	server.logger.Infof(
+	server.logger.CInfof(ctx,
 		"resizing video source (%s) to width %d and height %d",
 		name, width, height,
 	)
@@ -499,13 +499,13 @@ func (server *Server) resetVideoSource(ctx context.Context, name string) error {
 	}
 	cam, err := camera.FromProvider(server.robot, name)
 	if err != nil {
-		server.logger.Errorf("error getting camera %q from robot", name)
+		server.logger.CErrorf(ctx, "error getting camera %q from robot", name)
 	}
 	streamState, ok := server.nameToStreamState[name]
 	if !ok {
 		return fmt.Errorf("stream state not found with name %q", name)
 	}
-	server.logger.Debug("resetting video source")
+	server.logger.CDebug(ctx, "resetting video source")
 	vs, err := camerautils.VideoSourceFromCamera(ctx, cam)
 	if err != nil {
 		return fmt.Errorf("failed to create video source from camera: %w", err)
@@ -537,7 +537,7 @@ func (server *Server) AddNewStreams(ctx context.Context) error {
 		// The `streamConfig` dictates the video encoder library to use. We can't do
 		// much if none is present.
 		if len(sources) != 0 {
-			server.logger.Warn("not starting streams due to no stream config being set")
+			server.logger.CWarn(ctx, "not starting streams due to no stream config being set")
 		}
 		return nil
 	}
@@ -545,7 +545,7 @@ func (server *Server) AddNewStreams(ctx context.Context) error {
 	for name, src := range sources {
 		if runtime.GOOS == "windows" {
 			// TODO(RSDK-1771): support video on windows
-			server.logger.Warn("video streaming not supported on Windows yet")
+			server.logger.CWarn(ctx, "video streaming not supported on Windows yet")
 			break
 		}
 		// Skip streams already registered, including by AddStream.
@@ -618,7 +618,7 @@ func (server *Server) newStreamConfig(ctx context.Context, name string) gostream
 	// TODO(RSDK-9079) Add reliable framerate fetcher for stream videosources
 	framerate, err := server.getFramerateFromCamera(ctx, name)
 	if err != nil {
-		server.logger.Debugf("error getting framerate from camera %q: %v", name, err)
+		server.logger.CDebugf(ctx, "error getting framerate from camera %q: %v", name, err)
 	}
 	return gostream.StreamConfig{
 		Name:                name,
@@ -756,7 +756,7 @@ func (server *Server) refreshVideoSources(ctx context.Context) {
 		}
 		src, err := camerautils.VideoSourceFromCamera(ctx, cam)
 		if err != nil {
-			server.logger.Errorf("error creating video source from camera: %v", err)
+			server.logger.CErrorf(ctx, "error creating video source from camera: %v", err)
 			continue
 		}
 		server.setVideoSource(cam.Name().Name, src)
@@ -893,7 +893,7 @@ func GenerateResolutions(width, height int32, logger logging.Logger) []Resolutio
 // sampleFrameSize takes in a camera.Camera, starts a stream, attempts to
 // pull a frame, and returns the width and height.
 func sampleFrameSize(ctx context.Context, cam camera.Camera, logger logging.Logger) (int, int, error) {
-	logger.Debug("sampling frame size")
+	logger.CDebug(ctx, "sampling frame size")
 	// Attempt to get a frame from the stream with a maximum of 5 retries.
 	// This is useful if cameras have a warm-up period before they can start streaming.
 	var lastErr error
@@ -905,14 +905,14 @@ func sampleFrameSize(ctx context.Context, cam camera.Camera, logger logging.Logg
 		default:
 			namedImage, err := camerautils.GetStreamableNamedImageFromCamera(ctx, cam)
 			if err != nil {
-				logger.Debugf("failed to get streamable named image from camera: %v", err)
+				logger.CDebugf(ctx, "failed to get streamable named image from camera: %v", err)
 				lastErr = err
 				time.Sleep(retryDelay)
 				continue
 			}
 			frame, err := namedImage.Image(ctx)
 			if err != nil {
-				logger.Debugf("failed to get frame from named image: %v", err)
+				logger.CDebugf(ctx, "failed to get frame from named image: %v", err)
 				lastErr = err
 				time.Sleep(retryDelay)
 				continue

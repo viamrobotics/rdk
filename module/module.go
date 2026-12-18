@@ -243,14 +243,14 @@ func NewModule(ctx context.Context, address string, logger logging.Logger) (*Mod
 	// attempt to construct a PeerConnection
 	pc, err := rgrpc.NewLocalPeerConnection(logger)
 	if err != nil {
-		logger.Debugw("Unable to create optional peer connection for module. Skipping WebRTC for module.", "err", err)
+		logger.CDebugw(ctx, "Unable to create optional peer connection for module. Skipping WebRTC for module.", "err", err)
 		return m, nil
 	}
 
 	// attempt to configure PeerConnection
 	pcReady, pcClosed, err := rpc.ConfigureForRenegotiation(pc, rpc.PeerRoleServer, logger)
 	if err != nil {
-		logger.Debugw("Error creating renegotiation channel for module. Unable to create optional peer connection "+
+		logger.CDebugw(ctx, "Error creating renegotiation channel for module. Unable to create optional peer connection "+
 			"for module. Skipping WebRTC for module.", "err", err)
 		return m, nil
 	}
@@ -448,7 +448,7 @@ func (m *Module) Ready(ctx context.Context, req *pb.ReadyRequest) (*pb.ReadyResp
 	if err == nil {
 		resp.WebrtcAnswer = encodedAnswer
 	} else {
-		m.logger.Debugw("Unable to create optional peer connection for module. Skipping WebRTC for module.", "err", err)
+		m.logger.CDebugw(ctx, "Unable to create optional peer connection for module. Skipping WebRTC for module.", "err", err)
 		pcFailed := make(chan struct{})
 		close(pcFailed)
 		m.pcFailed = pcFailed
@@ -475,7 +475,7 @@ func (m *Module) Ready(ctx context.Context, req *pb.ReadyRequest) (*pb.ReadyResp
 		if moduleLogger, ok := m.logger.(*moduleLogger); ok {
 			moduleLogger.startLoggingViaGRPC(m)
 		}
-		m.logger.Debug("successfully created connection to parent")
+		m.logger.CDebug(ctx, "successfully created connection to parent")
 	}
 
 	resp.Ready = m.ready

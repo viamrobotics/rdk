@@ -204,7 +204,7 @@ func fetchAndProcessCloudConfig(
 	if err != nil {
 		if cached {
 			// We could not process the cached config; clear it so we don't keep reusing a bad cache.
-			logger.Warn("Detected failure to process the cached config, clearing cache.")
+			logger.CWarn(ctx, "Detected failure to process the cached config, clearing cache.")
 			clearCache(machineID)
 			return cloudReadResult{}, err
 		}
@@ -261,7 +261,7 @@ func firstReadFromCloud(
 	logger logging.Logger,
 	conn rpc.ClientConn,
 ) (*Config, error) {
-	logger.Debug("reading first configuration from the cloud")
+	logger.CDebug(ctx, "reading first configuration from the cloud")
 	machineID := originalCloudCfg.ID
 
 	// No robot exists yet on startup, so there is no module or reconfigure state to report.
@@ -278,7 +278,7 @@ func firstReadFromCloud(
 	if !res.processed.Cloud.SignalingInsecure {
 		// Prefer the cloud's cert, but falling back to the cache here is not an error: a machine
 		// that boots offline still has to come up with the cert it last had.
-		logger.Debug("reading tlsCertificate from the cloud")
+		logger.CDebug(ctx, "reading tlsCertificate from the cloud")
 
 		ctxWithTimeout, cancel := contextutils.GetTimeoutCtx(ctx, true, machineID, logger)
 		certData, certErr := readCertificateDataFromCloudGRPC(ctxWithTimeout, machineID, conn)
@@ -307,7 +307,7 @@ func firstReadFromCloud(
 			return nil, errors.New(msg)
 		}
 		if certErr != nil {
-			logger.Warnw("failed to fetch certificate data; using cached certificate for now", "error", certErr)
+			logger.CWarnw(ctxWithTimeout, "failed to fetch certificate data; using cached certificate for now", "error", certErr)
 		}
 	}
 
@@ -334,7 +334,7 @@ func readFromCloud(
 	if prevCloudCfg == nil {
 		return nil, errors.New("expected prevCloudCfg to not be nil")
 	}
-	logger.Debug("reading configuration from the cloud")
+	logger.CDebug(ctx, "reading configuration from the cloud")
 
 	res, err := fetchAndProcessCloudConfig(ctx, machineID, false, logger, conn, fillAgentInfo)
 	if err != nil {
@@ -358,7 +358,7 @@ func readFromCloud(
 			!hasPrevCert
 
 		if refetch {
-			logger.Debug("reading tlsCertificate from the cloud")
+			logger.CDebug(ctx, "reading tlsCertificate from the cloud")
 			ctxWithTimeout, cancel := contextutils.GetTimeoutCtx(ctx, false, machineID, logger)
 			certData, err := readCertificateDataFromCloudGRPC(ctxWithTimeout, machineID, conn)
 			cancel()
@@ -369,7 +369,7 @@ func readFromCloud(
 				if !hasPrevCert {
 					return nil, err
 				}
-				logger.Warnw("failed to refresh certificate data; using last fetched certificate for now", "error", err)
+				logger.CWarnw(ctxWithTimeout, "failed to refresh certificate data; using last fetched certificate for now", "error", err)
 			} else {
 				tls = certData
 			}

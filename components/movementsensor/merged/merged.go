@@ -141,7 +141,7 @@ func (m *merged) reconfigure(ctx context.Context, deps resource.Dependencies, co
 			}
 
 			// we've found the sensor that reports everything we want
-			m.logger.Debugf("using sensor %v as %s sensor", msName, propname)
+			m.logger.CDebugf(ctx, "using sensor %v as %s sensor", msName, propname)
 			return ms, nil
 		}
 

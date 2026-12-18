@@ -221,18 +221,18 @@ func NewSolutionSolvingState(ctx context.Context, psc *PlanSegmentContext, logge
 			if errors.Is(err, &tooFarError{}) {
 				return nil, err
 			}
-			logger.Warnf("findSeeds failed, ignoring: %v", err)
+			logger.CWarnf(ctx, "findSeeds failed, ignoring: %v", err)
 		}
 
-		logger.Debugf("got %d altSeeds", len(altSeeds))
-		logger.Debugf("\t altLimitDivisors %v", logging.FloatArrayFormat{"", altLimitDivisors})
+		logger.CDebugf(ctx, "got %d altSeeds", len(altSeeds))
+		logger.CDebugf(ctx, "\t altLimitDivisors %v", logging.FloatArrayFormat{"", altLimitDivisors})
 		for seedCacheIndex, s := range altSeeds {
 			si := s.GetLinearizedInputs()
 			sss.LinearSeeds = append(sss.LinearSeeds, si)
 			ll := ik.ComputeAdjustLimitsArray(si, sss.SeedLimits[0], altLimitDivisors)
 			sss.SeedLimits = append(sss.SeedLimits, ll)
 			sss.SeedDescriptions = append(sss.SeedDescriptions, fmt.Sprintf("Seed cache %d", seedCacheIndex))
-			logger.Debugf("\t ss (%d): %v", len(sss.LinearSeeds)-1, logging.FloatArrayFormat{"", si})
+			logger.CDebugf(ctx, "\t ss (%d): %v", len(sss.LinearSeeds)-1, logging.FloatArrayFormat{"", si})
 		}
 	} else {
 		sss.LinearSeeds = append(sss.LinearSeeds, sss.LinearSeeds[0])
@@ -380,7 +380,7 @@ func (sss *SolutionSolvingState) processInternal(ctx context.Context, stepSoluti
 
 	step, err := sss.psc.pc.lis.FloatsToInputs(stepSolution.Configuration)
 	if err != nil {
-		sss.logger.Warnf("bad stepSolution.Configuration %v %v", stepSolution.Configuration, err)
+		sss.logger.CWarnf(ctx, "bad stepSolution.Configuration %v %v", stepSolution.Configuration, err)
 		return false
 	}
 
@@ -423,7 +423,7 @@ func (sss *SolutionSolvingState) processInternal(ctx context.Context, stepSoluti
 	}
 
 	if myCost > sss.bestScoreNoProblem {
-		sss.logger.Debugf("got score %0.4f worse than bestScoreNoProblem", myCost)
+		sss.logger.CDebugf(ctx, "got score %0.4f worse than bestScoreNoProblem", myCost)
 		return false
 	}
 
@@ -470,7 +470,7 @@ func (sss *SolutionSolvingState) processInternal(ctx context.Context, stepSoluti
 	} else {
 		myNode.checkPathError = sss.psc.CheckPath(ctx, sss.psc.start, step, false, nil)
 	}
-	sss.logger.Debugf("got score %0.4f @ %v - %s - result: %v",
+	sss.logger.CDebugf(ctx, "got score %0.4f @ %v - %s - result: %v",
 		myNode.cost, now, stepSolution.Meta, myNode.checkPathError)
 
 	myNode.checkPath = myNode.checkPathError == nil
@@ -616,7 +616,7 @@ func probeTightSeed(
 			sort.Slice(sss.solutions, func(i, j int) bool {
 				return sss.solutions[i].cost < sss.solutions[j].cost
 			})
-			logger.Debugf("probeTightSeed succeeded with cost %0.4f, skipping multi-thread search", sss.solutions[0].cost)
+			logger.CDebugf(ctx, "probeTightSeed succeeded with cost %0.4f, skipping multi-thread search", sss.solutions[0].cost)
 			return sss.solutions, true
 		}
 	}
@@ -716,7 +716,7 @@ solutionLoop:
 			return nil, ctx.Err()
 		case stepSolution, ok := <-solutionGen:
 			if !ok {
-				logger.Debugf(
+				logger.CDebugf(ctxWithCancel,
 					"Stopping because input channel is closed. Best score: %v With problem: %v",
 					solvingState.bestScoreNoProblem, solvingState.bestScoreWithProblem,
 				)

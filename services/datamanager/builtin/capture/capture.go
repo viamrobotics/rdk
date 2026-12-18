@@ -183,7 +183,7 @@ func (c *Capture) mongoSetup(ctx context.Context, newConfig MongoConfig) *mongo.
 	// Create a new client and connect to the server
 	client, err := mongo.Connect(ctx, options.Client().ApplyURI(newConfig.URI).SetServerAPIOptions(serverAPI))
 	if err != nil {
-		c.logger.Warn("failed to create mongo connection with mongo_capture_config.uri")
+		c.logger.CWarn(ctx, "failed to create mongo connection with mongo_capture_config.uri")
 		return nil
 	}
 	database := defaultIfZeroVal(newConfig.Database, defaultMongoDatabaseName)
@@ -193,7 +193,7 @@ func (c *Capture) mongoSetup(ctx context.Context, newConfig MongoConfig) *mongo.
 		collection: client.Database(database).Collection(collection),
 		config:     &newConfig,
 	}
-	c.logger.Info("mongo client created")
+	c.logger.CInfo(ctx, "mongo client created")
 	return c.mongo.collection
 }
 
@@ -234,25 +234,25 @@ func (c *Capture) Reconfigure(
 	deps resource.Dependencies,
 	config Config,
 ) {
-	c.logger.Debug("Reconfigure START")
-	defer c.logger.Debug("Reconfigure END")
+	c.logger.CDebug(ctx, "Reconfigure START")
+	defer c.logger.CDebug(ctx, "Reconfigure END")
 
 	// The frame system is required for any collectors that capture data via the frame system, so we set it on the Capture struct.
 	c.frameSystem = frameSystem
 
 	// Service is disabled, so close all collectors and clear the map so we can instantiate new ones if we enable this service.
 	if config.CaptureDisabled {
-		c.logger.Info("Capture Disabled")
+		c.logger.CInfo(ctx, "Capture Disabled")
 		c.Close(ctx)
 		return
 	}
 
 	if c.captureDir != config.CaptureDir {
-		c.logger.Infof("capture_dir old: %s, new: %s", c.captureDir, config.CaptureDir)
+		c.logger.CInfof(ctx, "capture_dir old: %s, new: %s", c.captureDir, config.CaptureDir)
 	}
 
 	if c.maxCaptureFileSize != config.MaximumCaptureFileSizeBytes {
-		c.logger.Infof("maximum_capture_file_size_bytes old: %d, new: %d", c.maxCaptureFileSize, config.MaximumCaptureFileSizeBytes)
+		c.logger.CInfof(ctx, "maximum_capture_file_size_bytes old: %d, new: %d", c.maxCaptureFileSize, config.MaximumCaptureFileSizeBytes)
 	}
 
 	collection := c.mongoReconfigure(ctx, config.MongoConfig)
@@ -261,7 +261,7 @@ func (c *Capture) Reconfigure(
 	c.collectorsMu.Lock()
 	for md, collAndConfig := range c.collectors {
 		if _, present := newCollectors[md]; !present {
-			c.logger.Infof("%s closing collector which is no longer in config", md.String())
+			c.logger.CInfof(ctx, "%s closing collector which is no longer in config", md.String())
 			collAndConfig.Collector.Close()
 		}
 	}
@@ -282,7 +282,7 @@ func (c *Capture) Close(ctx context.Context) {
 	c.mongoMU.Lock()
 	defer c.mongoMU.Unlock()
 	if c.mongo.client != nil {
-		c.logger.Info("closing mongo connection")
+		c.logger.CInfo(ctx, "closing mongo connection")
 		goutils.UncheckedError(c.mongo.client.Disconnect(ctx))
 		c.mongo = captureMongo{}
 	}
@@ -294,7 +294,7 @@ func (c *Capture) closeNoMongoMutex(ctx context.Context) {
 	c.FlushCollectors()
 	c.closeCollectors()
 	if c.mongo.client != nil {
-		c.logger.Info("closing mongo connection")
+		c.logger.CInfo(ctx, "closing mongo connection")
 		goutils.UncheckedError(c.mongo.client.Disconnect(ctx))
 		c.mongo = captureMongo{}
 	}

@@ -44,7 +44,7 @@ var (
 func uploadDataCaptureFile(
 	ctx context.Context, f *data.CaptureFile, conn cloudConn, logger logging.Logger, bytesUploadingCounter *atomic.Uint64,
 ) (uint64, error) {
-	logger.Debugf("preparing to upload data capture file: %s, size: %d", f.GetPath(), f.Size())
+	logger.CDebugf(ctx, "preparing to upload data capture file: %s, size: %d", f.GetPath(), f.Size())
 
 	md := f.ReadMetadata()
 
@@ -58,7 +58,7 @@ func uploadDataCaptureFile(
 			// (like legacy camera.GetImages file) - fall through to in-memory path.
 		case errors.Is(err, data.ErrSensorMetadataTooLarge) || errors.Is(err, data.ErrUnparsableBinaryCapture):
 			// File cannot be streamed due to unexpected format. Fall back with a warning.
-			logger.Warnf("cannot stream binary payload for %s, falling back to in-memory upload: %v", f.GetPath(), err)
+			logger.CWarnf(ctx, "cannot stream binary payload for %s, falling back to in-memory upload: %v", f.GetPath(), err)
 		default:
 			return 0, err
 		}
@@ -100,13 +100,13 @@ func uploadBinaryPayloads(
 		}
 		clonedMD := proto.Clone(uploadMD).(*datasyncPB.UploadMetadata)
 		if payloadLen > MaxUnaryFileSize {
-			logger.Debugf("streaming large binary payload (%d bytes), message %d: %s", payloadLen, msgIdx, f.GetPath())
+			logger.CDebugf(ctx, "streaming large binary payload (%d bytes), message %d: %s", payloadLen, msgIdx, f.GetPath())
 			if err := uploadLargeBinaryFromReader(ctx, conn.client, clonedMD, sensorMeta, r, f.GetPath(),
 				logger, bytesUploadingCounter); err != nil {
 				return 0, err
 			}
 		} else {
-			logger.Debugf("uploading small binary payload (%d bytes), message %d: %s", payloadLen, msgIdx, f.GetPath())
+			logger.CDebugf(ctx, "uploading small binary payload (%d bytes), message %d: %s", payloadLen, msgIdx, f.GetPath())
 			payload, err := io.ReadAll(r)
 			if err != nil {
 				return 0, errors.Wrap(err, "reading binary payload into memory")
@@ -144,7 +144,7 @@ func uploadFromMemory(
 
 	// Do not attempt to upload a file without any sensor readings.
 	if len(sensorData) == 0 {
-		logger.Warnf("ignoring and deleting empty capture file without syncing it: %s", f.GetPath())
+		logger.CWarnf(ctx, "ignoring and deleting empty capture file without syncing it: %s", f.GetPath())
 		// log here as this will delete a .capture file without uploading it and without moving it to the failed directory
 		return 0, nil
 	}
@@ -156,7 +156,7 @@ func uploadFromMemory(
 
 	_, isTabular := sensorDataTypeSet[data.CaptureTypeTabular]
 	if isLegacyGetImagesCaptureFile(md, isTabular) {
-		logger.Debugf("attemping to upload legacy camera.GetImages data: %s", f.GetPath())
+		logger.CDebugf(ctx, "attemping to upload legacy camera.GetImages data: %s", f.GetPath())
 		return uint64(f.Size()), legacyUploadGetImages(ctx, conn, md, sensorData[0], f.Size(), f.GetPath(), logger, bytesUploadingCounter)
 	}
 
@@ -247,7 +247,7 @@ func legacyUploadGetImages(
 				},
 			},
 		}
-		logger.Debugf("attempting to upload camera.GetImages response, index: %d", i)
+		logger.CDebugf(ctx, "attempting to upload camera.GetImages response, index: %d", i)
 		metadata := uploadMetadata(conn.partID, md)
 		metadata.FileExtension = getFileExtFromImageMimeType(img.GetMimeType())
 		// TODO: This is wrong as the size describes the size of the entire GetImages response, but we are only
@@ -298,7 +298,7 @@ func uploadSensorData(
 		return uploadMultipleBinarySensorData(ctx, client, uploadMD, sensorData, path, logger, bytesUploadingCounter)
 	case datasyncPB.DataType_DATA_TYPE_TABULAR_SENSOR:
 		// Otherwise use the unary endpoint
-		logger.Debugf("attempting to upload small binary file using DataCaptureUpload, file: %s", path)
+		logger.CDebugf(ctx, "attempting to upload small binary file using DataCaptureUpload, file: %s", path)
 		_, err := client.DataCaptureUpload(ctx, &datasyncPB.DataCaptureUploadRequest{
 			Metadata:       uploadMD,
 			SensorContents: sensorData,
@@ -309,7 +309,7 @@ func uploadSensorData(
 	case datasyncPB.DataType_DATA_TYPE_UNSPECIFIED:
 		fallthrough
 	default:
-		logger.Errorf("%s: %s", errInvalidCaptureFileType.Error(), captureFileType)
+		logger.CErrorf(ctx, "%s: %s", errInvalidCaptureFileType.Error(), captureFileType)
 		return errInvalidCaptureFileType
 	}
 }
@@ -353,14 +353,14 @@ func uploadMultipleBinarySensorData(
 ) error {
 	// this is the common case
 	if len(sensorData) == 1 {
-		logger.Debugf("attempting to upload small binary file using DataCaptureUpload, sensor data, file: %s", path)
+		logger.CDebugf(ctx, "attempting to upload small binary file using DataCaptureUpload, sensor data, file: %s", path)
 		return uploadBinarySensorData(ctx, client, uploadMD, sensorData[0], bytesUploadingCounter)
 	}
 
 	// we only go down this path if the capture method returned multiple binary
 	// responses, which at time of writing, only includes camera.GetImages data.
 	for i, sd := range sensorData {
-		logger.Debugf("attempting to upload small binary file using DataCaptureUpload, sensor data index: %d, file: %s", i, path)
+		logger.CDebugf(ctx, "attempting to upload small binary file using DataCaptureUpload, sensor data index: %d, file: %s", i, path)
 		// we clone as the uploadMD may be changed for each sensor data
 		// and I'm not confident that it is safe to reuse grpc request structs
 		// between calls if the data in the request struct changes
@@ -382,12 +382,12 @@ func uploadMultipleLargeBinarySensorData(
 	bytesUploadingCounter *atomic.Uint64,
 ) error {
 	if len(sensorData) == 1 {
-		logger.Debugf("attempting to upload large binary file using StreamingDataCaptureUpload, sensor data file: %s", path)
+		logger.CDebugf(ctx, "attempting to upload large binary file using StreamingDataCaptureUpload, sensor data file: %s", path)
 		return uploadLargeBinarySensorData(ctx, client, uploadMD, sensorData[0], path, logger, bytesUploadingCounter)
 	}
 
 	for i, sd := range sensorData {
-		logger.Debugf("attempting to upload large binary file using StreamingDataCaptureUpload, sensor data index: %d, file: %s", i, path)
+		logger.CDebugf(ctx, "attempting to upload large binary file using StreamingDataCaptureUpload, sensor data index: %d, file: %s", i, path)
 		// we clone as the uploadMD may be changed for each sensor data
 		// and I'm not confident that it is safe to reuse grpc request structs
 		// between calls if the data in the request struct changes
@@ -506,7 +506,7 @@ func sendStreamingDCRequests(
 						Data: buf[:n],
 					},
 				}
-				logger.Debugf("datasync.StreamingDataCaptureUpload sending chunk %d for file: %s", chunkCount, path)
+				logger.CDebugf(ctx, "datasync.StreamingDataCaptureUpload sending chunk %d for file: %s", chunkCount, path)
 				if sendErr := stream.Send(uploadReq); sendErr != nil {
 					return sendErr
 				}

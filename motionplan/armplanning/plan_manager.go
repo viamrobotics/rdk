@@ -81,12 +81,12 @@ func (pm *planManager) planMultiWaypoint(ctx context.Context) ([]*referenceframe
 		}
 
 		if i > 0 {
-			pm.logger.Infof("planning step %d of %d, current linearTraj size: %d",
+			pm.logger.CInfof(ctx, "planning step %d of %d, current linearTraj size: %d",
 				i, len(pm.request.Goals), len(linearTraj))
 		}
 
 		for k, v := range to {
-			pm.logger.Debug(k, v)
+			pm.logger.CDebug(ctx, k, v)
 		}
 
 		if len(g.Configuration()) > 0 {
@@ -103,10 +103,10 @@ func (pm *planManager) planMultiWaypoint(ctx context.Context) ([]*referenceframe
 			pm.pc.planMeta.SubgoalsPerGoal[i] = len(subGoals)
 
 			if len(subGoals) > 1 {
-				pm.logger.Debugf("\t generateWaypoint turned into %d subGoals cbirrtAllowed: %v", len(subGoals), cbirrtAllowed)
-				pm.logger.Debugf("\t to: %v\n", to)
+				pm.logger.CDebugf(ctx, "\t generateWaypoint turned into %d subGoals cbirrtAllowed: %v", len(subGoals), cbirrtAllowed)
+				pm.logger.CDebugf(ctx, "\t to: %v\n", to)
 				for _, sg := range subGoals {
-					pm.logger.Debugf("\t\t sg: %v", sg)
+					pm.logger.CDebugf(ctx, "\t\t sg: %v", sg)
 				}
 			}
 
@@ -114,10 +114,10 @@ func (pm *planManager) planMultiWaypoint(ctx context.Context) ([]*referenceframe
 				singleGoalStart := time.Now()
 				newTraj, err := pm.planSingleGoal(ctx, linearTraj[len(linearTraj)-1], to, sg, cbirrtAllowed)
 				if err != nil {
-					pm.logger.Infof("\t subgoal %d failed after %v with: %v", subGoalIdx, time.Since(singleGoalStart), err)
+					pm.logger.CInfof(ctx, "\t subgoal %d failed after %v with: %v", subGoalIdx, time.Since(singleGoalStart), err)
 					return linearTraj, i, err
 				}
-				pm.logger.Debugf("\t subgoal %d took %v", subGoalIdx, time.Since(singleGoalStart))
+				pm.logger.CDebugf(ctx, "\t subgoal %d took %v", subGoalIdx, time.Since(singleGoalStart))
 				linearTraj = append(linearTraj, newTraj...)
 			}
 		}
@@ -175,7 +175,7 @@ func (pm *planManager) planToDirectJoints(
 		return []*referenceframe.LinearInputs{fullConfig}, nil
 	}
 
-	pm.logger.Debugf("want to go to specific joint positions, but path is blocked: %v", err)
+	pm.logger.CDebugf(ctx, "want to go to specific joint positions, but path is blocked: %v", err)
 	_, err = psc.Checker.CheckStateFSConstraints(ctx, &motionplan.StateFS{
 		Configuration: fullConfig,
 		FS:            psc.pc.fs,
@@ -220,8 +220,8 @@ func (pm *planManager) planSingleGoal(
 ) ([]*referenceframe.LinearInputs, error) {
 	ctx, span := trace.StartSpan(ctx, "planSingleGoal")
 	defer span.End()
-	pm.logger.Debug("start configuration", logging.FloatArrayFormat{"", start.GetLinearizedInputs()})
-	pm.logger.Debug("going to", goalInWorld)
+	pm.logger.CDebug(ctx, "start configuration", logging.FloatArrayFormat{"", start.GetLinearizedInputs()})
+	pm.logger.CDebug(ctx, "going to", goalInWorld)
 
 	psc, err := newPlanSegmentContext(ctx, pm.pc, start, framedGoal, goalInWorld)
 	if err != nil {
@@ -230,7 +230,7 @@ func (pm *planManager) planSingleGoal(
 	psc.rejectedSolutions = pm.rejectedSolutions
 
 	for x := range goalInWorld {
-		pm.logger.Debugf("start (%s) from %v", x, psc.startPoses[x])
+		pm.logger.CDebugf(ctx, "start (%s) from %v", x, psc.startPoses[x])
 	}
 
 	planSeed, err := initRRTSolutions(ctx, psc, pm.logger.Sublogger("solve"))
@@ -239,7 +239,7 @@ func (pm *planManager) planSingleGoal(
 	}
 
 	if planSeed.steps != nil {
-		pm.logger.Debugf("found an ideal ik solution")
+		pm.logger.CDebugf(ctx, "found an ideal ik solution")
 		pm.harvestPlan(psc, append([]*referenceframe.LinearInputs{psc.start}, planSeed.steps...), pm.logger)
 		return planSeed.steps, nil
 	}
@@ -248,7 +248,7 @@ func (pm *planManager) planSingleGoal(
 		return nil, fmt.Errorf("linear with cbirrt not allowed and no direct solutions found")
 	}
 
-	pm.logger.Debugf("initRRTSolutions goalMap size: %d", len(planSeed.maps.goalMap))
+	pm.logger.CDebugf(ctx, "initRRTSolutions goalMap size: %d", len(planSeed.maps.goalMap))
 
 	// Before paying for a full bidirectional RRT search, try repairing the
 	// straight-line path with small nudges off whatever it grazes — the common
@@ -256,12 +256,12 @@ func (pm *planManager) planSingleGoal(
 	if nudged := tryNudgedStraightLine(ctx, psc, planSeed.maps.goalMap, pm.pc.randseed, pm.logger.Sublogger("nudge")); nudged != nil {
 		steps, compact, err := smoothPath(ctx, psc, nudged)
 		if err == nil {
-			pm.logger.Debugf("solved with nudged straight line: %d -> %d waypoints", len(nudged), len(steps))
+			pm.logger.CDebugf(ctx, "solved with nudged straight line: %d -> %d waypoints", len(nudged), len(steps))
 			pm.pc.planMeta.GoalsNudgeSolved++
 			pm.harvestPlan(psc, compact, pm.logger)
 			return steps, nil
 		}
-		pm.logger.Debugf("nudged path failed to smooth, falling back to cbirrt: %v", err)
+		pm.logger.CDebugf(ctx, "nudged path failed to smooth, falling back to cbirrt: %v", err)
 	}
 
 	// Roadmap: reusable configuration-space graph with per-scene lazily
@@ -292,7 +292,7 @@ func (pm *planManager) planSingleGoal(
 		))
 		const reconfigWallRad = 1.5
 		if eeDelta >= 0 && eeDelta < 50 && lc <= 50 && reconfigL2 > reconfigWallRad {
-			pm.logger.Warnf("goal is %0.1fmm of end-effector motion but the nearest valid goal configuration is "+
+			pm.logger.CWarnf(ctx, "goal is %0.1fmm of end-effector motion but the nearest valid goal configuration is "+
 				"%0.2f rad (joint-space L2) away; a linear constraint of %0.0fmm likely cannot accommodate that "+
 				"reconfiguration. Giving up.",
 				eeDelta, reconfigL2, lc)
@@ -335,7 +335,7 @@ func (pm *planManager) planSingleGoal(
 			}
 		}
 		if maxReorient > tol {
-			pm.logger.Infof("goal requires %0.1f deg of reorientation under a %0.0f deg orientation constraint; "+
+			pm.logger.CInfof(ctx, "goal requires %0.1f deg of reorientation under a %0.0f deg orientation constraint; "+
 				"the search must stay within a %0.0f deg tube around the direct reorientation path, which can "+
 				"slow planning. Consider relaxing the tolerance if the path need not track the reorientation closely.",
 				maxReorient, tol, tol)
@@ -355,7 +355,7 @@ func (pm *planManager) planSingleGoal(
 		// The roadmap won the race but its path will not smooth. The searches
 		// were cancelled when it won, so re-race without it rather than fail a
 		// plan the searches were still working on.
-		pm.logger.Debug("roadmap path failed to smooth, re-racing searches only")
+		pm.logger.CDebug(ctx, "roadmap path failed to smooth, re-racing searches only")
 		rawSteps, _, err = pm.raceCBiRRT(ctx, psc, planSeed.maps, nil, allowRelaunch)
 		if err != nil {
 			return nil, err
@@ -403,7 +403,7 @@ func (pm *planManager) generateWaypoints(
 	tighestConstraint = max(tighestConstraint, 0)
 
 	stepSize := defaultStepSizeMM / max(1, ((10-tighestConstraint)/2))
-	pm.logger.Debugf("stepSize: %0.2f tighestConstraint: %0.2f", stepSize, tighestConstraint)
+	pm.logger.CDebugf(ctx, "stepSize: %0.2f tighestConstraint: %0.2f", stepSize, tighestConstraint)
 
 	numSteps := 0
 	for frame, pif := range goal {
@@ -417,7 +417,7 @@ func (pm *planManager) generateWaypoints(
 		}
 	}
 
-	pm.logger.Debugf("numSteps: %d", numSteps)
+	pm.logger.CDebugf(ctx, "numSteps: %d", numSteps)
 
 	waypoints := []referenceframe.FrameSystemPoses{}
 
@@ -479,7 +479,7 @@ func initRRTSolutions(ctx context.Context, psc *PlanSegmentContext, logger loggi
 	}
 
 	rrt.maps.optNode = goalNodes[0]
-	logger.Debugf("optNode cost: %v", rrt.maps.optNode.cost)
+	logger.CDebugf(ctx, "optNode cost: %v", rrt.maps.optNode.cost)
 	// `defaultOptimalityMultiple` is > 1.0
 	reasonableCost := max(.01, goalNodes[0].cost) * defaultOptimalityMultiple
 
@@ -609,17 +609,17 @@ func (pm *planManager) finishRoadmapPath(
 		// close-obstacle-expanded trajectory is deterministic and was
 		// validated when first computed - skip recomputing it.
 		if cached := rm.cachedSmoothed(psc, sceneKey, path); cached != nil {
-			pm.logger.Debugf("solved via roadmap (cached smooth): %d waypoints", len(cached))
+			pm.logger.CDebugf(ctx, "solved via roadmap (cached smooth): %d waypoints", len(cached))
 			pm.pc.planMeta.GoalsRoadmapSolved++
 			return cached, true, nil
 		}
 	}
 	smoothed, compact, err := smoothPath(ctx, psc, path)
 	if err != nil {
-		pm.logger.Debugf("roadmap path failed to smooth: %v", err)
+		pm.logger.CDebugf(ctx, "roadmap path failed to smooth: %v", err)
 		return nil, false, nil
 	}
-	pm.logger.Debugf("solved via roadmap: %d -> %d waypoints", len(path), len(smoothed))
+	pm.logger.CDebugf(ctx, "solved via roadmap: %d -> %d waypoints", len(path), len(smoothed))
 	pm.pc.planMeta.GoalsRoadmapSolved++
 	if rm != nil {
 		rm.storeSmoothed(sceneKey, path, smoothed)
@@ -740,9 +740,9 @@ func (pm *planManager) raceCBiRRT(
 		inFlight--
 		if r.err == nil {
 			if r.viaRoadmap {
-				pm.logger.Debugf("race: roadmap finished first (%d waypoints)", len(r.steps))
+				pm.logger.CDebugf(raceCtx, "race: roadmap finished first (%d waypoints)", len(r.steps))
 			} else {
-				pm.logger.Debugf("cbirrt race: attempt %d finished first (%d raw nodes)", r.attempt, len(r.steps))
+				pm.logger.CDebugf(raceCtx, "cbirrt race: attempt %d finished first (%d raw nodes)", r.attempt, len(r.steps))
 			}
 			return r.steps, r.viaRoadmap, nil
 		}
@@ -750,11 +750,11 @@ func (pm *planManager) raceCBiRRT(
 		// (there is nothing to redraw - the query is deterministic for the
 		// scene) nor counts as the failure to report.
 		if r.viaRoadmap {
-			pm.logger.Debugf("race: roadmap found no path; leaving it to the searches")
+			pm.logger.CDebugf(raceCtx, "race: roadmap found no path; leaving it to the searches")
 			continue
 		}
 		if allowRelaunch && raceCtx.Err() == nil && totalLaunched < maxTotalAttempts {
-			pm.logger.Debugf("cbirrt race: attempt %d exhausted (%v); relaunching as attempt %d", r.attempt, r.err, totalLaunched)
+			pm.logger.CDebugf(raceCtx, "cbirrt race: attempt %d exhausted (%v); relaunching as attempt %d", r.attempt, r.err, totalLaunched)
 			launch(totalLaunched)
 			totalLaunched++
 			inFlight++
