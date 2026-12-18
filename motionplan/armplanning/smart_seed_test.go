@@ -5,6 +5,7 @@ package armplanning
 import (
 	"context"
 	"math"
+	"sync"
 	"testing"
 	"time"
 
@@ -447,7 +448,11 @@ func TestBuildCacheHelperZeroWidthLimit(t *testing.T) {
 	frame, err := referenceframe.NewTranslationalFrame("pinned", r3.Vector{X: 1}, referenceframe.Limit{Min: 0.5, Max: 0.5})
 	test.That(t, err, test.ShouldBeNil)
 
-	cache := &cacheForFrame{entriesForCacheBuilding: make([][]smartSeedCacheEntry, defaultNumThreads)}
+	cache := &cacheForFrame{
+		dof:                     1,
+		entriesForCacheBuilding: make([][]smartSeedCacheEntry, defaultNumThreads),
+		inputs:                  make([][]float64, defaultNumThreads),
+	}
 
 	// A regression here loops forever and grows memory until the process is killed, so run it in a
 	// goroutine to fail fast.
@@ -464,6 +469,39 @@ func TestBuildCacheHelperZeroWidthLimit(t *testing.T) {
 	}
 
 	test.That(t, cache.entriesForCacheBuilding[0], test.ShouldHaveLength, 1)
-	test.That(t, cache.entriesForCacheBuilding[0][0].inputs, test.ShouldResemble, []referenceframe.Input{0.5})
+	test.That(t, cache.inputs[0], test.ShouldResemble, []referenceframe.Input{0.5})
 	test.That(t, cache.entriesForCacheBuilding[0][0].pt, test.ShouldResemble, r3.Vector{X: 0.5})
+}
+
+func TestBuildCacheForFrameSharesConcurrentBuilds(t *testing.T) {
+	ClearSeedCache()
+	defer ClearSeedCache()
+
+	// Each caller has its own frame system, as each plan does; the frame is the same, so its hash is.
+	frameSystems := make([]*referenceframe.FrameSystem, 8)
+	for i := range frameSystems {
+		fs := referenceframe.NewEmptyFrameSystem("test")
+		slider, err := referenceframe.NewTranslationalFrame("slider", r3.Vector{X: 1}, referenceframe.Limit{Min: 0, Max: 10})
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, fs.AddFrame(slider, fs.World()), test.ShouldBeNil)
+		frameSystems[i] = fs
+	}
+
+	caches := make([]*smartSeedCache, len(frameSystems))
+	errs := make([]error, len(caches))
+	logger := logging.NewTestLogger(t)
+	var wg sync.WaitGroup
+	for i := range caches {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			caches[i], errs[i] = smartSeed(frameSystems[i], logger)
+		}()
+	}
+	wg.Wait()
+
+	for i := range caches {
+		test.That(t, errs[i], test.ShouldBeNil)
+		test.That(t, caches[i].rawCache["slider"], test.ShouldEqual, caches[0].rawCache["slider"])
+	}
 }
