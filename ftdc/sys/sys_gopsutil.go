@@ -22,31 +22,28 @@ func newSysUsageStatser(pid int) (*UsageStatser, error) {
 	return &UsageStatser{proc}, nil
 }
 
-// Stats returns Stats.
-func (sys *UsageStatser) Stats() any {
+func (sys *UsageStatser) usage() (processUsage, error) {
 	cpuTimes, err := sys.proc.Times()
 	if err != nil {
-		return stats{}
+		return processUsage{}, err
 	}
 
 	memInfo, err := sys.proc.MemoryInfo()
 	if err != nil {
-		return stats{}
+		return processUsage{}, err
 	}
 
 	// CreateTime returns process creations time, in ms.
 	createTime, err := sys.proc.CreateTime()
 	if err != nil {
-		return stats{}
+		return processUsage{}, err
 	}
 
-	elapsedTimeSecs := float64(time.Now().UnixMilli()-createTime) / 1000.0
-
-	return stats{
-		UserCPUSecs:     cpuTimes.User,
-		SystemCPUSecs:   cpuTimes.System,
-		ElapsedTimeSecs: elapsedTimeSecs,
-		VssMB:           float64(memInfo.VMS) / 1_000_000.0,
-		RssMB:           float64(memInfo.RSS) / 1_000_000.0,
-	}
+	return processUsage{
+		userCPUSecs:   cpuTimes.User,
+		systemCPUSecs: cpuTimes.System,
+		uptimeSecs:    float64(time.Now().UnixMilli()-createTime) / 1000.0,
+		vssBytes:      int64(memInfo.VMS),
+		rssBytes:      int64(memInfo.RSS),
+	}, nil
 }

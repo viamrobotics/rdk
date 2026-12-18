@@ -69,6 +69,9 @@ type module struct {
 
 	logger logging.Logger
 	ftdc   *ftdc.FTDC
+	// unregisterMetrics stops reporting the module process' OTel metrics. It is nil when they are
+	// not being reported.
+	unregisterMetrics func()
 }
 
 // dial will Dial the module and replace the underlying connection (if it exists) in m.conn.
@@ -326,6 +329,7 @@ func (m *module) startProcess(
 	// Turn on process cpu/memory diagnostics for the module process. If there's an error, we
 	// continue normally, just without FTDC.
 	m.registerProcessWithFTDC()
+	m.registerProcessMetrics()
 
 	checkTicker := time.NewTicker(100 * time.Millisecond)
 	defer checkTicker.Stop()
@@ -389,6 +393,7 @@ func (m *module) stopProcess() error {
 		if m.ftdc != nil {
 			m.ftdc.Remove(m.getFTDCName())
 		}
+		m.unregisterProcessMetrics()
 	}()
 
 	return stopManagedProcess(m.process)
@@ -504,6 +509,7 @@ func (m *module) cleanupAfterCrash(mgr *Manager) {
 	if mgr.ftdc != nil {
 		mgr.ftdc.Remove(m.getFTDCName())
 	}
+	m.unregisterProcessMetrics()
 }
 
 func (m *module) getFullEnvironment(viamHomeDir, packagesDir string) map[string]string {
@@ -532,6 +538,32 @@ func (m *module) registerProcessWithFTDC() {
 	}
 
 	m.ftdc.Add(m.getFTDCName(), statser)
+}
+
+// registerProcessMetrics reports the module process' cpu/memory usage as OTel metrics, replacing
+// the registration of any earlier process of this module.
+func (m *module) registerProcessMetrics() {
+	m.unregisterProcessMetrics()
+
+	pid, err := m.process.UnixPid()
+	if err != nil {
+		m.logger.Warnw("Module process has no pid. Cannot report process metrics.", "err", err)
+		return
+	}
+
+	unregister, err := sys.RegisterProcessMetrics(pid, sys.ModuleNameAttribute.String(m.cfg.Name))
+	if err != nil {
+		m.logger.Warnw("Cannot report process metrics for module with pid", "pid", pid, "err", err)
+		return
+	}
+	m.unregisterMetrics = unregister
+}
+
+func (m *module) unregisterProcessMetrics() {
+	if m.unregisterMetrics != nil {
+		m.unregisterMetrics()
+		m.unregisterMetrics = nil
+	}
 }
 
 // Return an address string with an auto-assigned port.
