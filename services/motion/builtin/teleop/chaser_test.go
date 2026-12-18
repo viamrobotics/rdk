@@ -29,27 +29,92 @@ func splineAccel(p0, v0, a0, p1, v1, a1, h, t float64) float64 {
 	return a0 + 6*c3*t + 12*c4*t*t + 20*c5*t*t*t
 }
 
-func checkLimits(t *testing.T, c *jointChaser, n int, each func(i int)) []float64 {
+func stepWithinLimits(t *testing.T, c *jointChaser) {
 	t.Helper()
 	h := chaserTestStep.Seconds()
-	maxAccStep := c.accMax[0]*h/chaseAccelRampTime.Seconds() + 1e-9
+	prevPos := append([]float64(nil), c.pos...)
+	prevVel := append([]float64(nil), c.vel...)
+	prevAcc := append([]float64(nil), c.acc...)
+	c.step(chaserTestStep)
+	for j := range c.pos {
+		maxAccStep := c.accMax[j]*h/chaseAccelRampTime.Seconds() + 1e-9
+		test.That(t, math.Abs(c.vel[j]), test.ShouldBeLessThanOrEqualTo, c.velMax[j]+1e-9)
+		test.That(t, math.Abs(c.acc[j]), test.ShouldBeLessThanOrEqualTo, c.accMax[j]+1e-9)
+		test.That(t, math.Abs(c.acc[j]-prevAcc[j]), test.ShouldBeLessThanOrEqualTo, maxAccStep)
+		for _, frac := range []float64{0.1, 0.25, 0.5, 0.75, 0.9} {
+			mid := splineAccel(prevPos[j], prevVel[j], prevAcc[j], c.pos[j], c.vel[j], c.acc[j], h, frac*h)
+			test.That(t, math.Abs(mid), test.ShouldBeLessThanOrEqualTo, c.accMax[j]*1.001)
+		}
+	}
+}
+
+func checkLimits(t *testing.T, c *jointChaser, n int, each func(i int)) []float64 {
+	t.Helper()
 	positions := make([]float64, 0, n)
 	for i := range n {
 		if each != nil {
 			each(i)
 		}
-		prevPos, prevVel, prevAcc := c.pos[0], c.vel[0], c.acc[0]
-		c.step(chaserTestStep)
-		test.That(t, math.Abs(c.vel[0]), test.ShouldBeLessThanOrEqualTo, c.velMax[0]+1e-9)
-		test.That(t, math.Abs(c.acc[0]), test.ShouldBeLessThanOrEqualTo, c.accMax[0]+1e-9)
-		test.That(t, math.Abs(c.acc[0]-prevAcc), test.ShouldBeLessThanOrEqualTo, maxAccStep)
-		for _, frac := range []float64{0.1, 0.25, 0.5, 0.75, 0.9} {
-			mid := splineAccel(prevPos, prevVel, prevAcc, c.pos[0], c.vel[0], c.acc[0], h, frac*h)
-			test.That(t, math.Abs(mid), test.ShouldBeLessThanOrEqualTo, c.accMax[0]*1.001)
-		}
+		stepWithinLimits(t, c)
 		positions = append(positions, c.pos[0])
 	}
 	return positions
+}
+
+func checkJointsInStep(t *testing.T, c *jointChaser, target []float64, tol float64) {
+	t.Helper()
+	start := append([]float64(nil), c.pos...)
+	c.setTarget(target)
+	worst := 0.0
+	for range 400 {
+		stepWithinLimits(t, c)
+		lo, hi := math.Inf(1), math.Inf(-1)
+		for j := range c.pos {
+			frac := (c.pos[j] - start[j]) / (target[j] - start[j])
+			lo, hi = math.Min(lo, frac), math.Max(hi, frac)
+		}
+		worst = math.Max(worst, hi-lo)
+	}
+	t.Logf("largest spread in fraction of the move done across joints: %.4f", worst)
+	test.That(t, worst, test.ShouldBeLessThan, tol)
+	test.That(t, c.atRest(), test.ShouldBeTrue)
+}
+
+func TestJointChaserCappedJointHoldsOthersInStep(t *testing.T) {
+	c := newJointChaser([]float64{0, 0}, []float64{1.2, 3}, []float64{8, 8}, DefaultGainPerSec)
+	checkJointsInStep(t, c, []float64{1.0, -0.3}, 0.06)
+}
+
+func TestJointChaserBrakingCurveHoldsJointsInStep(t *testing.T) {
+	const deg = math.Pi / 180
+	n := 5
+	velMax, accMax := make([]float64, n), make([]float64, n)
+	for j := range n {
+		velMax[j], accMax[j] = 300*deg, 950*deg
+	}
+	c := newJointChaser(make([]float64, n), velMax, accMax, DefaultGainPerSec)
+	checkJointsInStep(t, c, []float64{0.5 * deg, -2 * deg, 3.5 * deg, -6 * deg, 10 * deg}, 0.32)
+}
+
+func TestJointChaserLimitingJointUnchanged(t *testing.T) {
+	alone := newJointChaser([]float64{0.2}, []float64{1.2}, []float64{8}, DefaultGainPerSec)
+	grouped := newJointChaser([]float64{0.2, 0, -0.5}, []float64{1.2, 3, 2}, []float64{8, 8, 10}, DefaultGainPerSec)
+	alone.setTarget([]float64{1.4})
+	grouped.setTarget([]float64{1.4, 0.4, -0.2})
+	aloneSettled, groupedSettled := -1, -1
+	for i := range 400 {
+		alone.step(chaserTestStep)
+		stepWithinLimits(t, grouped)
+		test.That(t, grouped.pos[0], test.ShouldAlmostEqual, alone.pos[0], 1e-9)
+		if aloneSettled < 0 && alone.atRest() {
+			aloneSettled = i
+		}
+		if groupedSettled < 0 && grouped.atRest() {
+			groupedSettled = i
+		}
+	}
+	test.That(t, aloneSettled, test.ShouldBeGreaterThan, 0)
+	test.That(t, groupedSettled, test.ShouldEqual, aloneSettled)
 }
 
 func TestJointChaserStepToTarget(t *testing.T) {
