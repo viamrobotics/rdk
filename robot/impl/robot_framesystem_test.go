@@ -32,7 +32,7 @@ import (
 
 func TestFrameSystemConfigWithRemote(t *testing.T) {
 	t.Parallel()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	// make the remote robots
 	remoteConfig, err := config.Read(context.Background(), rutils.ResolveFile("robot/impl/data/fake.json"), logger.Sublogger("remote"), nil)
 	test.That(t, err, test.ShouldBeNil)
@@ -208,7 +208,7 @@ func TestFrameSystemConfigWithRemote(t *testing.T) {
 
 func TestServiceWithUnavailableRemote(t *testing.T) {
 	t.Parallel()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	o1 := &spatialmath.R4AA{math.Pi / 2., 0, 0, 1}
 	o1Cfg, err := spatialmath.NewOrientationConfig(o1)
 	test.That(t, err, test.ShouldBeNil)
@@ -256,7 +256,7 @@ func TestServiceWithUnavailableRemote(t *testing.T) {
 // prefix-concatenated name ("prefixName"), causing lookup failures.
 func TestRemoteFrameSystemCurrentInputs(t *testing.T) {
 	t.Parallel()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	// Set up a remote robot with a fake arm (which has DoF > 0).
@@ -331,7 +331,7 @@ func TestModularFramesystemDependency(t *testing.T) {
 	// Primarily a regression test for RSDK-9430/12124. Ensures that a modular resource can
 	// depend on the framesystem service and use the service through that dependency,
 	// whether through the constructor or the Reconfigure method.
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	testFSDependentModel := resource.NewModel("rdk", "test", "fsdep")
@@ -402,7 +402,7 @@ func TestObserveArmKinematicReconfiguration(t *testing.T) {
 	// test instead opts for changing a fake arm from a lite6 to a ur5e and reads out the geometries
 	// from a couple of code paths to assert the frame system's understanding of the arm kinematics
 	// have been updated.
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	// This module is just a wrapper around the existing RDK fake arm. We need modules here because
@@ -491,7 +491,7 @@ func TestObserveArmKinematicReconfiguration(t *testing.T) {
 
 func TestResourcesImplementingGeometriesInFrameSystem(t *testing.T) {
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	// RSDK-14034: The fake camera implements a `Geometries` method. We want to assert that
 	// component's geometry shows up when constructing a frame system from the robot's frame system
@@ -573,7 +573,7 @@ func TestResourcesImplementingGeometriesInFrameSystem(t *testing.T) {
 
 func TestObstacleModelInFrameSystem(t *testing.T) {
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	// An obstacle described by a list of geometries reaches the frame system as a zero-DoF model:
 	// every geometry becomes "<component>:<label>", positioned by the component's frame, and other

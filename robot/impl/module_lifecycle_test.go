@@ -162,7 +162,7 @@ func TestRenamedModuleDependentRecovery(t *testing.T) {
 	// and a builtin resource ('h3') that depends on a modular resource ('h') on 'mod'
 	// continues to exist and work.
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	r, cfg := setupModuleTest(t, ctx, false, logger)
 
 	// rename 'mod' to 'mod1'.
@@ -192,7 +192,7 @@ func TestRenamedModuleDependentRecoveryAfterFailedFirstConstruction(t *testing.T
 	//
 	// 'h' is setup to always fail on the its first construction on the module.
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	r, cfg := setupModuleTest(t, ctx, true, logger)
 
 	// rename 'mod' to 'mod1'.
@@ -234,7 +234,7 @@ func TestReconfiguredModuleDependentRecovery(t *testing.T) {
 	// and a builtin resource ('h3') that depends on a modular resource ('h') on 'mod'
 	// continues to exist and work.
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	r, cfg := setupModuleTest(t, ctx, false, logger)
 
 	// reconfigure 'mod'
@@ -264,7 +264,7 @@ func TestReconfiguredModuleDependentRecoveryAfterFailedFirstConstruction(t *test
 	//
 	// 'h' is setup to always fail on the its first construction on the module.
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	r, cfg := setupModuleTest(t, ctx, true, logger)
 
 	// reconfigure 'mod'
@@ -306,7 +306,7 @@ func TestRestartModuleDependentRecovery(t *testing.T) {
 	// and a builtin resource ('h3') that depends on a modular resource ('h') on 'mod'
 	// continues to exist and work.
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	r, _ := setupModuleTest(t, ctx, false, logger)
 
 	r.RestartModule(ctx, robot.RestartModuleRequest{ModuleName: "mod"})
@@ -351,7 +351,7 @@ func TestRestartModuleDependentRecoveryAfterFailedFirstConstruction(t *testing.T
 	//
 	// 'h' is setup to always fail on the its first construction on the module.
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	r, _ := setupModuleTest(t, ctx, true, logger)
 
 	r.RestartModule(ctx, robot.RestartModuleRequest{ModuleName: "mod"})
@@ -731,7 +731,7 @@ func TestImplicitDependencyUpdatesAfterModuleStartupCrash(t *testing.T) {
 	// test that implicit dependencies are added correctly if resource config
 	// is unchanged.
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	// Precompile modules to avoid timeout issues when building takes too long.
 	testPath := rtestutils.BuildTempModule(t, "module/testmodule")
@@ -804,7 +804,7 @@ func TestImplicitDependencyUpdatesAfterModuleStartupCrashAndConfigMod(t *testing
 	// test that implicit dependencies are added correctly even if the resource config
 	// was modified.
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	// Precompile modules to avoid timeout issues when building takes too long.
 	testPath := rtestutils.BuildTempModule(t, "module/testmodule")
@@ -878,7 +878,7 @@ func TestImplicitDependencyUpdatesAfterModuleRestart(t *testing.T) {
 	// test that implicit dependencies are added correctly if the resource config
 	// is unchanged.
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	// Precompile modules to avoid timeout issues when building takes too long.
 	// testmodule2's sensor does not have implicit deps while testmodule's does
@@ -1012,7 +1012,7 @@ func TestModuleAndResourceRemoval(t *testing.T) {
 
 func TestModuleDataSurvivesFailedReconfigure(t *testing.T) {
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	testPath := rtestutils.BuildTempModule(t, "module/testmodule")
 

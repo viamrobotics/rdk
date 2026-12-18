@@ -261,7 +261,7 @@ func TestModuleStatusVersionRegistry(t *testing.T) {
 			MaintenanceConfig: &config.MaintenanceConfig{SensorName: "rdk:component:sensor/maint", MaintenanceAllowedKey: "allowed"},
 		}
 	}
-	r := setupLocalRobot(t, ctx, cfg("1.0.0"), logging.NewTestLogger(t))
+	r := setupLocalRobot(t, ctx, cfg("1.0.0"), logging.NewInMemoryLogger(t))
 	versionOf := func() string {
 		t.Helper()
 		mStatus, err := r.MachineStatus(ctx)

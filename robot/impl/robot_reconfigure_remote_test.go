@@ -44,7 +44,7 @@ func TestRemoteRobotsGold(t *testing.T) {
 	//    resources from Remote 2.
 	// 5) Remote 3 comes online at the same address as Remote 2, and the main robot should treat it the same as
 	//    if Remote 2 came online again and re-add all the removed resources.
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	remoteConfig := &config.Config{
 		Components: []resource.Config{
 			{
@@ -171,7 +171,7 @@ func TestRemoteRobotsUpdate(t *testing.T) {
 	t.Parallel()
 	// The test tests that the robot is able to update when multiple remote robot
 	// updates happen at the same time.
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	remoteConfig := &config.Config{
 		Components: []resource.Config{
 			{
@@ -241,7 +241,7 @@ func TestInferRemoteRobotDependencyConnectAtStartup(t *testing.T) {
 	// The test tests that the robot is able to infer remote dependencies
 	// if remote name is not part of the specified dependency
 	// and the remote is online at start up.
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	fooCfg := &config.Config{
 		Components: []resource.Config{
@@ -319,7 +319,7 @@ func TestInferRemoteRobotDependencyConnectAfterStartup(t *testing.T) {
 	// The test tests that the robot is able to infer remote dependencies
 	// if remote name is not part of the specified dependency
 	// and the remote is offline at start up.
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	fooCfg := &config.Config{
 		Components: []resource.Config{
@@ -388,7 +388,7 @@ func TestInferRemoteRobotDependencyAmbiguous(t *testing.T) {
 	// The test tests that the robot will not build a resource if the dependency
 	// is ambiguous. In this case, "pieceArm" can refer to both "foo:pieceArm"
 	// and "bar:pieceArm".
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	remoteCfg := &config.Config{
 		Components: []resource.Config{
@@ -564,7 +564,7 @@ func testRemoteCaptureMethodsName(t *testing.T, machineAPrefix string) {
 func TestRemoteForwardCallerReconfigure(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	remote := setupLocalRobot(t, ctx, &config.Config{}, logger.Sublogger("remote"))
 	options, _, addr := robottestutils.CreateBaseOptionsAndListener(t)
