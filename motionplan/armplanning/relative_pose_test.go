@@ -83,6 +83,25 @@ func TestRelativePoseTwoArmMove(t *testing.T) {
 	test.That(t, angleDegs, test.ShouldBeLessThanOrEqualTo, rp.OrientationToleranceDegs)
 }
 
+// The planner aims for the link's offset, not anywhere in the band: before, every seed of this move
+// drifted 2.3-3.0mm against a 3mm tolerance.
+func TestRelativePoseHeldNearOffset(t *testing.T) {
+	if IsTooSmallForCache() {
+		t.Skip()
+		return
+	}
+	for seed := range 3 {
+		req := readTwoArmRequest(t)
+		req.PlannerOptions.RandomSeed = seed
+		plan, _, err := PlanMotion(context.Background(), logging.NewTestLogger(t), req)
+		test.That(t, err, test.ShouldBeNil)
+		rp := req.Constraints.RelativePoseConstraint[0]
+		distMM, angleDegs := relativePoseDrift(t, req, plan, rp)
+		test.That(t, distMM, test.ShouldBeLessThanOrEqualTo, 2*relativePoseHoldFraction*rp.PositionToleranceMM)
+		test.That(t, angleDegs, test.ShouldBeLessThanOrEqualTo, 2*relativePoseHoldFraction*rp.OrientationToleranceDegs)
+	}
+}
+
 func TestRelativePoseIsEnforced(t *testing.T) {
 	if IsTooSmallForCache() {
 		t.Skip()

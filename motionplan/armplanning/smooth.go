@@ -25,6 +25,9 @@ func simpleSmoothStep(ctx context.Context, psc *PlanSegmentContext, steps []*ref
 		if err != nil {
 			continue
 		}
+		if psc.loosensLink(steps[i-step-1:i+1], []*referenceframe.LinearInputs{steps[i-step-1], steps[i]}) {
+			continue
+		}
 		// we can merge
 		steps = append(steps[0:i-step], steps[i:]...)
 		i -= step
@@ -35,7 +38,8 @@ func simpleSmoothStep(ctx context.Context, psc *PlanSegmentContext, steps []*ref
 func smoothMultiArms(
 	ctx context.Context, psc *PlanSegmentContext, steps []*referenceframe.LinearInputs,
 ) {
-	if len(psc.pc.movableFrames) == 1 {
+	// Straightening one arm while the other keeps its path pulls a relative-pose link apart.
+	if len(psc.pc.movableFrames) == 1 || len(psc.relativePoses()) > 0 {
 		return
 	}
 
@@ -171,6 +175,9 @@ func vertexPullStep(ctx context.Context, psc *PlanSegmentContext, steps []*refer
 				if psc.CheckPath(ctx, prev, cand, false, nil) != nil || psc.CheckPath(ctx, cand, next, false, nil) != nil {
 					continue
 				}
+				if psc.loosensLink([]*referenceframe.LinearInputs{prev, cur, next}, []*referenceframe.LinearInputs{prev, cand, next}) {
+					continue
+				}
 				steps[i] = cand
 				improved = true
 				break
@@ -233,10 +240,12 @@ func smoothPath(
 	// `compact` is modified in place.
 	smoothMultiArms(ctx, psc, compact)
 
+	// Held waypoints are interpolation guards like the close-obstacle ones, so compact stays as is.
+	held := holdRelativePoses(ctx, psc, compact)
 	if psc.pc.request.myTestOptions.doNotCloseObstacles {
-		return compact, compact, nil
+		return held, compact, nil
 	}
-	final, err = addCloseObstacleWaypoints(ctx, psc, compact)
+	final, err = addCloseObstacleWaypoints(ctx, psc, held)
 	return final, compact, err
 }
 

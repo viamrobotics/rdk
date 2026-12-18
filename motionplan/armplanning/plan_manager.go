@@ -240,8 +240,9 @@ func (pm *planManager) planSingleGoal(
 
 	if planSeed.steps != nil {
 		pm.logger.Debugf("found an ideal ik solution")
-		pm.harvestPlan(psc, append([]*referenceframe.LinearInputs{psc.start}, planSeed.steps...), pm.logger)
-		return planSeed.steps, nil
+		path := append([]*referenceframe.LinearInputs{psc.start}, planSeed.steps...)
+		pm.harvestPlan(psc, path, pm.logger)
+		return holdRelativePoses(ctx, psc, path)[1:], nil
 	}
 
 	if !cbirrtAllowed {
