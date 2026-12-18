@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,8 +18,8 @@ import (
 	"github.com/pkg/errors"
 	v1 "go.viam.com/api/app/datasync/v1"
 	"go.viam.com/test"
-	goutils "go.viam.com/utils"
 	"go.viam.com/utils/rpc"
+	"go.viam.com/utils/testutils"
 	"google.golang.org/grpc"
 
 	"go.viam.com/rdk/components/arm"
@@ -540,14 +539,21 @@ func TestSync(t *testing.T) {
 
 			// Get all captured data.
 			filePaths := getAllFilePaths(tmpDir)
-			numFiles, capturedData, err := getCapturedData(filePaths)
+			_, capturedData, err := getCapturedData(filePaths)
 			test.That(t, err, test.ShouldBeNil)
 			test.That(t, len(capturedData), test.ShouldBeGreaterThan, 0)
 
-			// Turn builtin back on with capture disabled.
-			var fail atomic.Bool
-			failChan := make(chan *v1.DataCaptureUploadRequest, numFiles)
-			successChan := make(chan *v1.DataCaptureUploadRequest, numFiles)
+			// Turn builtin back on with capture disabled. Collect uploads into an
+			// unbounded slice (not a numFiles-sized channel) so neither a retry nor an
+			// unexpected extra upload can block a send.
+			var uploadMu sync.Mutex
+			var uploadedReqs []*v1.DataCaptureUploadRequest
+
+			recordUpload := func(in *v1.DataCaptureUploadRequest) {
+				uploadMu.Lock()
+				defer uploadMu.Unlock()
+				uploadedReqs = append(uploadedReqs, in)
+			}
 
 			f := func(
 				ctx context.Context,
@@ -557,17 +563,17 @@ func TestSync(t *testing.T) {
 				if err := ctx.Err(); err != nil {
 					return nil, err
 				}
-				select {
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				case successChan <- in:
-					return &v1.DataCaptureUploadResponse{}, nil
-				}
+				recordUpload(in)
+				return &v1.DataCaptureUploadResponse{}, nil
 			}
 
+			// Each capture file maps to exactly one upload request here (tabular batches
+			// the file; the binary collector emits one reading per file), and retries
+			// re-send identical bytes, so the request is a stable per-file key.
+			const failuresPerFile = 3
+			var attemptMu sync.Mutex
+			attempts := map[string]int{}
 			if tc.failTransiently {
-				t.Log("WILL FAIL TRANSIENTLY")
-				fail.Store(true)
 				f = func(
 					ctx context.Context,
 					in *v1.DataCaptureUploadRequest,
@@ -576,23 +582,19 @@ func TestSync(t *testing.T) {
 					if err := ctx.Err(); err != nil {
 						return nil, err
 					}
-
-					if fail.Load() {
-						t.Log("FAIL!")
-						select {
-						case <-ctx.Done():
-							return nil, ctx.Err()
-						case failChan <- in:
-							return nil, errors.New("transient error")
-						}
+					// Fail each file's first failuresPerFile attempts, then let the next
+					// retry succeed: exercises retry-until-success for every file without
+					// depending on how many files the worker pool happens to have in flight.
+					key := requestKey(in)
+					attemptMu.Lock()
+					attempts[key]++
+					attempt := attempts[key]
+					attemptMu.Unlock()
+					if attempt <= failuresPerFile {
+						return nil, errors.New("transient error")
 					}
-
-					select {
-					case <-ctx.Done():
-						return nil, ctx.Err()
-					case successChan <- in:
-						return &v1.DataCaptureUploadResponse{}, nil
-					}
+					recordUpload(in)
+					return &v1.DataCaptureUploadResponse{}, nil
 				}
 			}
 
@@ -631,48 +633,32 @@ func TestSync(t *testing.T) {
 					t.Fatal("timeout")
 				case <-b2.sync.CloudConnReady():
 				}
-				waitTime := time.Second * 5
-				timeoutCtx, timeoutFn := context.WithTimeout(context.Background(), waitTime)
-				defer timeoutFn()
-				w := goutils.NewStoppableWorkers(timeoutCtx)
-				defer w.Stop()
-				w.Add(func(ctx context.Context) { test.That(t, b2.Sync(ctx, nil), test.ShouldBeNil) })
-				wait := time.After(waitTime)
-				if tc.failTransiently {
-					failCount := 3
-					for i := 0; i < failCount; i++ {
-						t.Logf("waiting for %d files to fail", numFiles)
-						for j := 0; j < numFiles; j++ {
-							select {
-							case <-wait:
-								t.Fatalf("timed out waiting for sync request")
-								return
-							case <-failChan:
-								t.Logf("got file %d", j+1)
-							}
-						}
-					}
-				}
-				fail.Store(false)
-				var successfulReqs []*v1.DataCaptureUploadRequest
-				// Get the successful requests
-				for i := 0; i < numFiles; i++ {
-					select {
-					case <-wait:
-						if tc.cloudConnectionErr == nil {
-							t.Fatalf("timed out waiting for sync request")
-						}
-					case r := <-successChan:
-						successfulReqs = append(successfulReqs, r)
-					}
-				}
-				// Give it time to delete files after upload.
-				waitUntilNoFiles(tmpDir)
+
+				test.That(t, b2.Sync(context.Background(), nil), test.ShouldBeNil)
+
+				// Files are deleted only after a successful upload, so an empty capture
+				// dir means everything synced. Generous ceiling trips only on a real hang.
+				testutils.WaitForAssertionWithSleep(t, 20*time.Millisecond, 1000, func(tb testing.TB) {
+					tb.Helper()
+					test.That(tb, len(getAllFileInfos(tmpDir)), test.ShouldEqual, 0)
+				})
+				// Close joins all sync workers, making uploadedReqs/attempts safe to read.
 				err = b2.Close(context.Background())
 				test.That(t, err, test.ShouldBeNil)
 
 				// Validate that all captured data was synced.
-				syncedData := getUploadedData(successfulReqs)
+				uploadMu.Lock()
+				syncedData := getUploadedData(uploadedReqs)
+				if tc.failTransiently {
+					// Every uploaded file must have exhausted its transient failures first.
+					attemptMu.Lock()
+					test.That(t, len(attempts), test.ShouldBeGreaterThan, 0)
+					for _, req := range uploadedReqs {
+						test.That(t, attempts[requestKey(req)], test.ShouldEqual, failuresPerFile+1)
+					}
+					attemptMu.Unlock()
+				}
+				uploadMu.Unlock()
 				compareSensorData(t, tc.dataType, syncedData, capturedData)
 
 				// After all uploads succeed, all files should be deleted.
