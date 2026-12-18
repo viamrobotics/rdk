@@ -58,3 +58,26 @@ func TestQueryTabularDataForResource(t *testing.T) {
 	test.That(t, client.partID, test.ShouldEqual, "part")
 	test.That(t, client.resourceName, test.ShouldEqual, "resource")
 }
+
+func TestQueryTabularDataForResourceReusesClient(t *testing.T) {
+	created := 0
+	orig := newQueryBackend
+	newQueryBackend = func(ctx context.Context) (queryBackend, error) {
+		created++
+		return &mockClient{}, nil
+	}
+	defer func() { newQueryBackend = orig }()
+
+	//nolint: usetesting
+	os.Setenv(utils.PrimaryOrgIDEnvVar, "my_org")
+	//nolint: usetesting
+	os.Setenv(utils.MachinePartIDEnvVar, "part")
+
+	// Embedded in a resource, as modules use it.
+	res := &struct{ ResourceDataConsumer }{}
+	for i := 0; i < 3; i++ {
+		_, err := res.QueryTabularDataForResource(context.Background(), "resource", nil)
+		test.That(t, err, test.ShouldBeNil)
+	}
+	test.That(t, created, test.ShouldEqual, 1)
+}
