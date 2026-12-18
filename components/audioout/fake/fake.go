@@ -68,7 +68,7 @@ func (a *AudioOut) Play(ctx context.Context, data []byte, info *utils.AudioInfo,
 	numSamples := len(data) / (bytesPerSample * int(info.NumChannels))
 	duration := float64(numSamples) / float64(info.SampleRateHz)
 
-	a.logger.Infof("Fake audio playback: codec=%s, channels=%d, sample_rate=%d, samples=%d, duration=%.3fs, bytes=%d",
+	a.logger.CInfof(ctx, "Fake audio playback: codec=%s, channels=%d, sample_rate=%d, samples=%d, duration=%.3fs, bytes=%d",
 		info.Codec, info.NumChannels, info.SampleRateHz, numSamples, duration, len(data))
 
 	// Block for the duration of the audio playback to simulate real playback
@@ -103,13 +103,13 @@ func (a *AudioOut) PlayStream(ctx context.Context, info *utils.AudioInfo, chunks
 		case chunk, ok := <-chunks:
 			if !ok {
 				duration := float64(totalBytes) / float64(bytesPerSample*int(info.NumChannels)*int(info.SampleRateHz))
-				a.logger.Infof("Fake stream playback done: chunks=%d, bytes=%d, duration=%.3fs",
+				a.logger.CInfof(ctx, "Fake stream playback done: chunks=%d, bytes=%d, duration=%.3fs",
 					totalChunks, totalBytes, duration)
 				return nil
 			}
 			totalChunks++
 			totalBytes += len(chunk)
-			a.logger.Debugf("Fake stream chunk %d (%d bytes)", totalChunks, len(chunk))
+			a.logger.CDebugf(ctx, "Fake stream chunk %d (%d bytes)", totalChunks, len(chunk))
 
 			// Simulate real-time playback: block for the duration of this chunk so
 			// the fake behaves like a real device draining samples at the configured rate.

@@ -131,9 +131,9 @@ func tryStartServerAndConnectInner(
 			}
 			return outcome.rc, stop
 		}
-		logger.Infow("failed to connect to in-process viam-server; retrying on a new port", "err", outcome.err)
+		logger.CInfow(connectCtx, "failed to connect to in-process viam-server; retrying on a new port", "err", outcome.err)
 	case rsErr := <-serverErrC:
-		logger.Infow("in-process viam-server exited before becoming reachable; retrying on a new port", "err", rsErr)
+		logger.CInfow(connectCtx, "in-process viam-server exited before becoming reachable; retrying on a new port", "err", rsErr)
 		// Unblock and wait for the in-flight connection attempt so it doesn't linger.
 		connectCancel()
 		<-connectC

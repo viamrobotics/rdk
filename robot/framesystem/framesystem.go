@@ -362,12 +362,12 @@ func (svc *frameSystemService) BuiltInReconfigure(ctx context.Context, deps reso
 		for idx, part := range unlinkedParts {
 			strs[idx] = part.FrameConfig.Name()
 		}
-		svc.logger.Warnw("Some frames are not linked to the world frame", "unlinkedParts", strs)
+		svc.logger.CWarnw(ctx, "Some frames are not linked to the world frame", "unlinkedParts", strs)
 	}
 
 	svc.parts = sortedParts
 	svc.unlinkedParts = unlinkedParts
-	svc.logger.Debugf("reconfigured robot frame system: %v", (&Config{Parts: sortedParts}).String())
+	svc.logger.CDebugf(ctx, "reconfigured robot frame system: %v", (&Config{Parts: sortedParts}).String())
 	return nil
 }
 

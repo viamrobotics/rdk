@@ -327,7 +327,7 @@ func (c *webcam) startMonitorWorker() {
 		for {
 			select {
 			case <-ctx.Done():
-				c.logger.Debug("monitor worker context done")
+				c.logger.CDebug(ctx, "monitor worker context done")
 				return
 			case <-ticker.C:
 				c.mu.Lock()
@@ -341,7 +341,7 @@ func (c *webcam) startMonitorWorker() {
 				if !disconnected {
 					ok, err := isCameraConnected(driver)
 					if err != nil {
-						logger.Debugw("cannot determine camera status", "error", err)
+						logger.CDebugw(ctx, "cannot determine camera status", "error", err)
 						continue
 					}
 					if ok {
@@ -349,7 +349,7 @@ func (c *webcam) startMonitorWorker() {
 							c.mu.Lock()
 							c.sawOtherSameName = true
 							c.mu.Unlock()
-							logger.Warnw("another device shares this camera's hardware name; reconnecting by name is disabled", "name", targetName)
+							logger.CWarnw(ctx, "another device shares this camera's hardware name; reconnecting by name is disabled", "name", targetName)
 						}
 						continue
 					}
@@ -358,13 +358,13 @@ func (c *webcam) startMonitorWorker() {
 					c.disconnected = true
 					c.mu.Unlock()
 
-					logger.Error("camera no longer connected; reconnecting")
+					logger.CError(ctx, "camera no longer connected; reconnecting")
 				}
 			reconnectLoop:
 				for {
 					select {
 					case <-ctx.Done():
-						c.logger.Debug("reconnect loop context done")
+						c.logger.CDebug(ctx, "reconnect loop context done")
 						return
 					case <-ticker.C:
 						c.mu.Lock()
@@ -376,7 +376,7 @@ func (c *webcam) startMonitorWorker() {
 						c.mu.Unlock()
 
 						if err := closeCamera(oldDriver, oldRelease); err != nil {
-							c.logger.Errorw("failed to close current camera", "error", err)
+							c.logger.CErrorw(ctx, "failed to close current camera", "error", err)
 						}
 
 						// Heavy I/O, so stays outside the lock.
@@ -385,13 +385,13 @@ func (c *webcam) startMonitorWorker() {
 
 						// On darwin, label changes when webcam port is switched so fall back to device name
 						if err != nil && targetName != "" && runtime.GOOS == "darwin" && !sawOtherSameName {
-							c.logger.Debugw("failed to reconnect camera by path; retrying by name",
+							c.logger.CDebugw(ctx, "failed to reconnect camera by path; retrying by name",
 								"error", err, "name", targetName)
 							reader, driver, label, err = findReaderAndDriverByName(&conf, targetName, c.logger)
 							reconnectedByName = err == nil
 						}
 						if err != nil {
-							c.logger.Debugw("failed to reconnect camera", "error", err)
+							c.logger.CDebugw(ctx, "failed to reconnect camera", "error", err)
 							continue
 						}
 
@@ -401,11 +401,11 @@ func (c *webcam) startMonitorWorker() {
 							c.targetPath = label
 						}
 						if reconnectedByName && label != c.targetPath {
-							c.logger.Infow("camera reconnected under a new path", "old_path", c.targetPath, "new_path", label)
+							c.logger.CInfow(ctx, "camera reconnected under a new path", "old_path", c.targetPath, "new_path", label)
 							c.targetPath = label
 						}
 						c.logger = c.logger.WithFields("camera_name", c.Name().ShortName(), "camera_label", c.targetPath)
-						c.logger.Infow("camera reconnected")
+						c.logger.CInfow(ctx, "camera reconnected")
 						c.mu.Unlock()
 						break reconnectLoop
 					}
@@ -433,7 +433,7 @@ func (c *webcam) startBufferWorker() {
 				c.mu.Lock()
 				logger := c.logger
 				c.mu.Unlock()
-				logger.Debug("buffer worker context done")
+				logger.CDebug(ctx, "buffer worker context done")
 				return
 			case <-c.wakeCh:
 				c.wake()
@@ -631,7 +631,7 @@ func (c *webcam) Images(ctx context.Context, _ []string, _ map[string]interface{
 		if img.Bounds().Dx() != c.conf.Width || img.Bounds().Dy() != c.conf.Height {
 			if time.Since(c.lastResWarnTime) > resWarnInterval {
 				c.lastResWarnTime = time.Now()
-				c.logger.Warnf(
+				c.logger.CWarnf(ctx,
 					"requested width and height (%dx%d) do not match actual webcam resolution (%dx%d); using actual resolution",
 					c.conf.Width, c.conf.Height, img.Bounds().Dx(), img.Bounds().Dy(),
 				)

@@ -56,7 +56,7 @@ func (fv *Video) GetVideo(
 	videoCodec, videoContainer string,
 	extra map[string]interface{},
 ) (chan *video.Chunk, error) {
-	fv.logger.Debug("fake GetVideo",
+	fv.logger.CDebug(ctx, "fake GetVideo",
 		"start", startTime,
 		"end", endTime,
 		"codec", videoCodec,

@@ -295,7 +295,7 @@ func RunWeb(ctx context.Context, r robot.LocalRobot, o weboptions.Options, logge
 		if err != nil {
 			err = utils.FilterOutError(err, context.Canceled)
 			if err != nil {
-				logger.Errorw("error running web", "error", err)
+				logger.CErrorw(ctx, "error running web", "error", err)
 			}
 		}
 	}()
@@ -304,7 +304,7 @@ func RunWeb(ctx context.Context, r robot.LocalRobot, o weboptions.Options, logge
 		return err
 	}
 	<-ctx.Done()
-	logger.Debug("viam-server shutting down")
+	logger.CDebug(ctx, "viam-server shutting down")
 	return ctx.Err()
 }
 
@@ -500,7 +500,7 @@ func (svc *webService) StartModule(ctx context.Context) error {
 	defer svc.mu.Unlock()
 
 	if use, reason := rutils.OnlyUseViamTCPSockets(); use {
-		svc.logger.Infow("Not starting unix socket grpc module server", "reason", reason)
+		svc.logger.CInfow(ctx, "Not starting unix socket grpc module server", "reason", reason)
 	} else {
 		if err := svc.startProtocolModuleParentServer(ctx, false); err != nil {
 			return err
@@ -565,7 +565,7 @@ func (svc *webService) runWeb(ctx context.Context, options weboptions.Options) (
 	}
 
 	if options.NoTLS {
-		svc.logger.Warn("disabling TLS for web server")
+		svc.logger.CWarn(ctx, "disabling TLS for web server")
 		options.Secure = false
 	} else {
 		options.Secure = options.Network.TLSConfig != nil || options.Network.TLSCertFile != ""
@@ -678,7 +678,7 @@ func (svc *webService) runWeb(ctx context.Context, options weboptions.Options) (
 		localURL := fmt.Sprintf("%s://%s:%d", scheme, options.LocalFQDN, listenerTCPAddr.Port)
 		urlFields = append(urlFields, "url", localURL, "alt_url", listenerURL)
 	}
-	svc.logger.Infow("serving", urlFields...)
+	svc.logger.CInfow(ctx, "serving", urlFields...)
 
 	svc.webWorkers.Add(1)
 	utils.PanicCapturingGo(func() {

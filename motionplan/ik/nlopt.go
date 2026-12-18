@@ -301,7 +301,7 @@ func (ik *NloptIK) Solve(ctx context.Context,
 			exactFound = exactFound || result < defaultGoalThreshold
 		}
 		if ik.logger.GetLevel() <= logging.DEBUG {
-			ik.logger.Debugf("seed (%d) %v\n\t result: %0.2f  err: %v res: %v",
+			ik.logger.CDebugf(ctx, "seed (%d) %v\n\t result: %0.2f  err: %v res: %v",
 				seedNumberRanged, logging.FloatArrayFormat{"", ss.seed},
 				result, nloptErr, logging.FloatArrayFormat{"", solutionRaw})
 		}
@@ -318,7 +318,7 @@ func (ik *NloptIK) Solve(ctx context.Context,
 				for idx, val := range ss.seed {
 					builder.WriteString(fmt.Sprintf("  Min: %v Max: %v Seed: %v\n", ss.lowerBound[idx], ss.upperBound[idx], val))
 				}
-				ik.logger.Warnf("Error: %v\nSeeds:\n%v", nloptErr, builder.String())
+				ik.logger.CWarnf(ctx, "Error: %v\nSeeds:\n%v", nloptErr, builder.String())
 				return solutionsFound, nil, nloptErr
 			}
 		} else if solutionRaw == nil {
@@ -343,7 +343,7 @@ func (ik *NloptIK) Solve(ctx context.Context,
 		seedNumber++
 
 		if ik.exact && !exactFound && attempts-lastImprovement >= stallAttempts {
-			ik.logger.Debugf("giving up after %d descents without improving on cost %g; the goal looks unreachable",
+			ik.logger.CDebugf(ctx, "giving up after %d descents without improving on cost %g; the goal looks unreachable",
 				attempts-lastImprovement, bestCost)
 			break
 		}

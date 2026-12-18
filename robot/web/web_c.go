@@ -49,7 +49,7 @@ func (svc *webService) initStreamServer(ctx context.Context, srv rpc.Server) err
 		if svc.opts.streamConfig != nil {
 			streamConfig = *svc.opts.streamConfig
 		} else {
-			svc.logger.Warn("streamConfig is nil, using empty config")
+			svc.logger.CWarn(ctx, "streamConfig is nil, using empty config")
 		}
 		svc.streamServer = webstream.NewServer(svc.r, streamConfig, svc.logger)
 	}

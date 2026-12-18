@@ -58,11 +58,11 @@ func createController(_ context.Context, name resource.Name, logger logging.Logg
 			if err != nil {
 				if g.reconnect {
 					if !strings.Contains(err.Error(), "no gamepad found") {
-						g.logger.Error(err)
+						g.logger.CError(ctx, err)
 					}
 					continue
 				}
-				g.logger.Error(err)
+				g.logger.CError(ctx, err)
 				return
 			}
 			g.eventDispatcher(ctx)
