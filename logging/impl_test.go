@@ -340,6 +340,7 @@ func TestContextLoggingWithTraceID(t *testing.T) {
 	ctxWithBoth := EnableDebugModeWithKey(ctxWithTrace, "foobar")
 	logger.CDebug(ctxWithBoth, "Debug log")
 	assertLogMatches(t, notStdout,
+		//nolint:lll
 		`2023-10-30T09:12:09.459Z	DEBUG	impl	logging/impl_test.go:200	Debug log	{"traceKey":"foobar","trace_id":"0af7651916cd43dd8448eb211c80319c"}`)
 }
 
