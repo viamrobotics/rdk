@@ -1123,3 +1123,23 @@ func fileSize(tb testing.TB, path string) int64 {
 	test.That(tb, err, test.ShouldBeNil)
 	return info.Size()
 }
+
+func TestParseSequencesFromReadingsCancelled(t *testing.T) {
+	readings := map[string]interface{}{
+		datamanager.SequencesKey: []interface{}{
+			map[string]interface{}{
+				"resources":     []interface{}{map[string]interface{}{"resource_name": "camera-1", "method": "GetImages"}},
+				"sequence_tags": []interface{}{"episode:1"},
+				"cancelled":     true,
+			},
+			map[string]interface{}{
+				"resources": []interface{}{map[string]interface{}{"resource_name": "camera-1", "method": "GetImages"}},
+			},
+		},
+	}
+	seqs, err := parseSequencesFromReadings(readings, logging.NewTestLogger(t))
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, len(seqs), test.ShouldEqual, 2)
+	test.That(t, seqs[0].Cancelled, test.ShouldBeTrue)
+	test.That(t, seqs[1].Cancelled, test.ShouldBeFalse)
+}

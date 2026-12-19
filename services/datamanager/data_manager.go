@@ -237,10 +237,15 @@ type CaptureConfigReading struct {
 
 // SequenceReading represents one sequence emitted by the capture_control_sensor. Each entry
 // in the sensor's sequences list is tracked independently; a sequence opens when its entry
-// first appears and ends when it disappears.
+// first appears and ends when it disappears. An entry with Cancelled set discards the matching
+// open sequence instead: no .seq is written and nothing uploads.
 type SequenceReading struct {
 	// SequenceTags are tags to attach to the resulting sequence record.
 	SequenceTags []string `json:"sequence_tags,omitempty"`
 	// Resources are the resource/method pairs to include in the sequence. At least one is required.
 	Resources []ResourceMethod `json:"resources"`
+	// Cancelled discards the open sequence with the same resources and tags. A cancelled entry
+	// never opens a sequence, so a sensor should keep emitting it until the next sequence starts,
+	// then drop it: while it is emitted, a new sequence with identical resources and tags cannot open.
+	Cancelled bool `json:"cancelled,omitempty"`
 }
