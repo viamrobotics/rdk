@@ -1,7 +1,9 @@
 package motionplan
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 
 	"github.com/golang/geo/r3"
@@ -28,6 +30,35 @@ type Constraints struct {
 	FrozenFrameConstraint []FrozenFrameConstraint `json:"frozen_frame_constraints,omitempty"`
 	// Not supported over gRPC: MoveReq.ToProto rejects it.
 	RelativePoseConstraint []RelativePoseConstraint `json:"relative_pose_constraints,omitempty"`
+}
+
+// UnmarshalJSON also reads the older "shared_frames" key, which saved plan requests carry, as
+// relative poses with a zero offset from the first frame to each of the others.
+func (c *Constraints) UnmarshalJSON(data []byte) error {
+	type plain Constraints
+	in := struct {
+		*plain
+		SharedFrames []struct {
+			Frames                   []string
+			PositionToleranceMM      float64
+			OrientationToleranceDegs float64
+		} `json:"shared_frames"`
+	}{plain: (*plain)(c)}
+	if err := json.Unmarshal(data, &in); err != nil {
+		return err
+	}
+	for _, sf := range in.SharedFrames {
+		if len(sf.Frames) < 2 {
+			return fmt.Errorf("shared_frames needs at least 2 frames, got %d", len(sf.Frames))
+		}
+		for _, name := range sf.Frames[1:] {
+			c.RelativePoseConstraint = append(c.RelativePoseConstraint, RelativePoseConstraint{
+				FrameA: sf.Frames[0], FrameB: name, Offset: spatialmath.NewZeroPose(),
+				PositionToleranceMM: sf.PositionToleranceMM, OrientationToleranceDegs: sf.OrientationToleranceDegs,
+			})
+		}
+	}
+	return nil
 }
 
 // NewEmptyConstraints creates a new, empty Constraints object.
