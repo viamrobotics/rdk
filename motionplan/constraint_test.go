@@ -747,8 +747,7 @@ func TestComputeInitialCollisionsToIgnore(t *testing.T) {
 
 		// Test that initial collisions are detected and combined with specifications
 		collisionSpecs := []Collision{{"box1", "box3"}}
-		ignoreList, err := computeInitialCollisionsToIgnore(fs, moving, static,
-			collisionSpecs, defaultCollisionBufferMM, logging.NewTestLogger(t))
+		ignoreList, err := computeInitialCollisionsToIgnore(fs, moving, static, collisionSpecs, logging.NewTestLogger(t))
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, len(ignoreList), test.ShouldEqual, 2)
 
@@ -773,7 +772,20 @@ func TestComputeInitialCollisionsToIgnore(t *testing.T) {
 		moving := []spatial.Geometry{geom1}
 		static := []spatial.Geometry{geom2}
 
-		ignoreList, err := computeInitialCollisionsToIgnore(fs, moving, static, nil, defaultCollisionBufferMM, logging.NewTestLogger(t))
+		ignoreList, err := computeInitialCollisionsToIgnore(fs, moving, static, nil, logging.NewTestLogger(t))
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, len(ignoreList), test.ShouldEqual, 0)
+	})
+
+	t.Run("near but not touching is not ignored", func(t *testing.T) {
+		geom1 := bc1.Transform(spatial.NewZeroPose())
+		geom1.SetLabel("box1")
+		geom2 := bc1.Transform(spatial.NewPoseFromPoint(r3.Vector{7, 0, 0}))
+		geom2.SetLabel("box2")
+
+		ignoreList, err := computeInitialCollisionsToIgnore(
+			fs, []spatial.Geometry{geom1}, []spatial.Geometry{geom2}, nil, logging.NewTestLogger(t),
+		)
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, len(ignoreList), test.ShouldEqual, 0)
 	})
