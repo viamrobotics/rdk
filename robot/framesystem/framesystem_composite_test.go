@@ -94,6 +94,19 @@ func TestBuiltInReconfigureComposite(t *testing.T) {
 	// The kinematic sub is kept even when it is the non-canonical API (gantry under a camera-canonical
 	// composite).
 	test.That(t, svc.components["noncanon"], test.ShouldEqual, ncGantry)
+
+	// "duo": a composite of two kinematic APIs, arm + gripper. The arm (sorted first) owns the frame,
+	// whatever order the deps map iterates in.
+	gripperAPI := resource.APINamespaceRDK.WithComponentType("gripper")
+	duoArm := &kinematicRes{Named: resource.NewName(armAPI, "duo").AsNamed()}
+	duoGripper := &kinematicRes{Named: resource.NewName(gripperAPI, "duo").AsNamed()}
+	deps[resource.NewName(armAPI, "duo")] = duoArm
+	deps[resource.NewName(gripperAPI, "duo")] = duoGripper
+	for range 50 {
+		err = svc.BuiltInReconfigure(ctx, deps, resource.Config{ConvertedAttributes: &Config{}})
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, svc.components["duo"], test.ShouldEqual, duoArm)
+	}
 }
 
 // TestFrameContribution checks the helper that resolves a resource's frame contribution across every API
@@ -145,27 +158,23 @@ func TestFrameContribution(t *testing.T) {
 	test.That(t, shaped, test.ShouldEqual, ncCam)
 }
 
-// TestCheckSingleKinematic rejects a composite assembled with more than one kinematic (InputEnabled) API and
-// accepts one with at most one.
-func TestCheckSingleKinematic(t *testing.T) {
+// TestSortForFrameOwnership pins the order every short-name-keyed consumer iterates in: short name,
+// then API string -- the same API order FrameContribution uses, so all sites agree on the owner.
+func TestSortForFrameOwnership(t *testing.T) {
 	armAPI := resource.APINamespaceRDK.WithComponentType("arm")
-	gantryAPI := resource.APINamespaceRDK.WithComponentType("gantry")
+	gripperAPI := resource.APINamespaceRDK.WithComponentType("gripper")
 	camAPI := resource.APINamespaceRDK.WithComponentType("camera")
-	name := resource.NewName(armAPI, "multi")
-
-	// One kinematic API alongside a non-kinematic one: allowed.
-	oneKinematic := map[resource.API]resource.Resource{
-		armAPI: &kinematicRes{Named: resource.NewName(armAPI, "multi").AsNamed()},
-		camAPI: &shapedRes{Named: resource.NewName(camAPI, "multi").AsNamed()},
+	names := []resource.Name{
+		resource.NewName(gripperAPI, "b"),
+		resource.NewName(camAPI, "a"),
+		resource.NewName(armAPI, "b"),
+		resource.NewName(armAPI, "a"),
 	}
-	test.That(t, CheckSingleKinematic(name, oneKinematic), test.ShouldBeNil)
-
-	// Two kinematic APIs: rejected.
-	twoKinematic := map[resource.API]resource.Resource{
-		armAPI:    &kinematicRes{Named: resource.NewName(armAPI, "multi").AsNamed()},
-		gantryAPI: &kinematicRes{Named: resource.NewName(gantryAPI, "multi").AsNamed()},
-	}
-	err := CheckSingleKinematic(name, twoKinematic)
-	test.That(t, err, test.ShouldNotBeNil)
-	test.That(t, err.Error(), test.ShouldContainSubstring, "multiple kinematic APIs")
+	SortForFrameOwnership(names)
+	test.That(t, names, test.ShouldResemble, []resource.Name{
+		resource.NewName(armAPI, "a"),
+		resource.NewName(camAPI, "a"),
+		resource.NewName(armAPI, "b"),
+		resource.NewName(gripperAPI, "b"),
+	})
 }

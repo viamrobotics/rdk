@@ -210,7 +210,7 @@ var (
 	// sub by the requested interface's own API, not the first sub that happens to satisfy it. Each API needs
 	// a distinct interface type or the map is last-writer-wins. Guarded by registryMu.
 	apiByInterfaceType = map[reflect.Type]API{}
-	// kinematicAPIs is the set of APIs whose resources implement the frame system's InputEnabled
+	// kinematicAPIs records APIs marked by RegisterKinematicAPI. rdk no longer reads it.
 	// Guarded by registryMu.
 	kinematicAPIs = map[API]bool{}
 )
@@ -330,24 +330,20 @@ func Register[ResourceT Resource, ConfigT ConfigValidator](
 	registry[apiModel] = makeGenericResourceRegistration(reg)
 }
 
-// RegisterKinematicAPI marks api as kinematic, meaning its resources implement the frame system's
-// InputEnabled interface.
+// RegisterKinematicAPI marks api as kinematic (its resources implement the frame system's InputEnabled).
+// rdk no longer consults the mark: a composite may serve several kinematic APIs.
 func RegisterKinematicAPI(api API) {
 	registryMu.Lock()
 	defer registryMu.Unlock()
 	kinematicAPIs[api] = true
 }
 
-func apiIsKinematic(api API) bool {
-	registryMu.RLock()
-	defer registryMu.RUnlock()
-	return kinematicAPIs[api]
-}
-
 // RegisterMultiAPI registers one model that serves one or more APIs. The single constructor is
 // registered under every API (so LookupRegistration finds it for any of them), and the API set is
-// recorded for models serving more than one. It panics on an empty API list, and on a model serving
-// more than one kinematic API, which the frame system cannot yet combine accurately (RSDK-14905).
+// recorded for models serving more than one. It panics on an empty API list. A model may serve
+// several kinematic APIs (arm, gantry, gripper): the first InputEnabled sub in sorted API
+// (namespace:type:subtype) order owns the composite's frame,
+// and its model must describe the whole device; the others' Kinematics are not used by the frame system.
 //
 // For a model serving more than one API the constructor is wrapped so its result is always a
 // MultiAPIResource. An author may return one struct implementing every API, and the wrapper composes it
@@ -356,17 +352,6 @@ func apiIsKinematic(api API) bool {
 func RegisterMultiAPI[ResourceT Resource, ConfigT ConfigValidator](apis []API, model Model, reg Registration[ResourceT, ConfigT]) {
 	if len(apis) == 0 {
 		panic(errors.Errorf("RegisterMultiAPI requires at least one api for model: %q", model))
-	}
-	kinematic := 0
-	for _, api := range apis {
-		if apiIsKinematic(api) {
-			kinematic++
-		}
-	}
-	if kinematic > 1 {
-		panic(errors.Errorf(
-			"model %q registers %d kinematic APIs; a composite may serve at most one (arm, gantry, or gripper)", model, kinematic,
-		))
 	}
 	for _, api := range apis {
 		Register(api, model, reg)
