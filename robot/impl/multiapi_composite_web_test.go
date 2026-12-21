@@ -57,9 +57,9 @@ func connectToSeparateServer(t *testing.T, ctx context.Context, port int, logger
 	}
 }
 
-// TestCompositeDoCommandSkipsAPIWithoutRPC asserts DoCommand on a composite's one handle reaches a sub
-// both in process and over a client when the sorted-first API (mlmodel) has no DoCommand RPC.
-func TestCompositeDoCommandSkipsAPIWithoutRPC(t *testing.T) {
+// TestCompositeMLModelIsNeverCanonical asserts mlmodel sorts last among served APIs, so DoCommand on a
+// composite's one handle reaches a sub that has the RPC, both in process and over a client.
+func TestCompositeMLModelIsNeverCanonical(t *testing.T) {
 	logger := logging.NewTestLogger(t)
 	ctx := context.Background()
 	model := resource.NewModel("acme", "test", "mlmodel-vision")
@@ -96,7 +96,7 @@ func TestCompositeDoCommandSkipsAPIWithoutRPC(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			combo, err := resource.NamedFromProvider(provider, "combo")
 			test.That(t, err, test.ShouldBeNil)
-			test.That(t, resource.APIsOf(combo), test.ShouldResemble, []resource.API{mlmodel.API, vision.API})
+			test.That(t, resource.APIsOf(combo), test.ShouldResemble, []resource.API{vision.API, mlmodel.API})
 			resp, err := combo.DoCommand(ctx, map[string]interface{}{"ping": 1})
 			test.That(t, err, test.ShouldBeNil)
 			test.That(t, resp, test.ShouldResemble, map[string]interface{}{"answered_by": "vision"})

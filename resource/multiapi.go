@@ -2,11 +2,9 @@ package resource
 
 import (
 	"context"
-	"slices"
 
 	"github.com/pkg/errors"
 	"go.uber.org/multierr"
-	"google.golang.org/grpc"
 )
 
 // MultiAPIResource is a resource that serves more than one co-equal API from a single identity (a
@@ -44,7 +42,7 @@ func NewMultiAPIResource(name Name, byAPI map[API]Resource) MultiAPIResource {
 	first := true
 	for api, sub := range byAPI {
 		subs[api] = sub
-		if first || api.String() < canonical.String() {
+		if first || compareAPIs(api, canonical) < 0 {
 			canonical, first = api, false
 		}
 	}
@@ -116,26 +114,8 @@ func (c *compositeResource) canonicalSub() Resource {
 	return c.byAPI[c.canonical]
 }
 
-// DoCommand goes to the sorted-first served API whose gRPC service has a DoCommand method, so the same
-// sub answers whether the composite is held in process or through a client. mlmodel is the one builtin
-// API whose service has no such method.
 func (c *compositeResource) DoCommand(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, error) {
-	for _, api := range c.APIs() {
-		if apiHasDoCommandRPC(api) {
-			return c.byAPI[api].DoCommand(ctx, cmd)
-		}
-	}
 	return c.canonicalSub().DoCommand(ctx, cmd)
-}
-
-func apiHasDoCommandRPC(api API) bool {
-	reg, ok := LookupGenericAPIRegistration(api)
-	if !ok || reg.RPCServiceDesc == nil {
-		return true
-	}
-	return slices.ContainsFunc(reg.RPCServiceDesc.Methods, func(m grpc.MethodDesc) bool {
-		return m.MethodName == "DoCommand"
-	})
 }
 
 func (c *compositeResource) Status(ctx context.Context) (map[string]interface{}, error) {
