@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/golang/geo/r3"
+	"github.com/viam-labs/motion-tools/client/server"
 	"go.viam.com/test"
 	"go.viam.com/utils/artifact"
 
@@ -797,16 +798,16 @@ func TestExpandIKFamily(t *testing.T) {
 	inputs := []float64{0.0, -2 * math.Pi, 2 * math.Pi, -1.0, 0.0, 1.0}
 	limits := []referenceframe.Limit{
 		// Not revolute
-		referenceframe.Limit{Min: -10, Max: 10},
+		{Min: -10, Max: 10},
 		// Normal revolutes
-		referenceframe.Limit{Min: -2 * math.Pi, Max: 2 * math.Pi},
-		referenceframe.Limit{Min: -2 * math.Pi, Max: 2 * math.Pi},
+		{Min: -2 * math.Pi, Max: 2 * math.Pi},
+		{Min: -2 * math.Pi, Max: 2 * math.Pi},
 		// Having fun
-		referenceframe.Limit{Min: -5 * math.Pi, Max: 5 * math.Pi},
+		{Min: -5 * math.Pi, Max: 5 * math.Pi},
 		// Revolute, but no room to move.
-		referenceframe.Limit{Min: -math.Pi, Max: math.Pi},
+		{Min: -math.Pi, Max: math.Pi},
 		// Not revolute
-		referenceframe.Limit{Min: -2 * math.Pi, Max: 2 * math.Pi},
+		{Min: -2 * math.Pi, Max: 2 * math.Pi},
 	}
 	// First and last are not revolute.
 	revolutes := []bool{false, true, true, true, true, false}
@@ -823,34 +824,25 @@ func TestOptimizedSequencePlanning(t *testing.T) {
 	ctx := context.Background()
 	logger, _, reg := logging.NewObservedTestLoggerWithRegistry(t, t.Name())
 	reg.Update([]logging.LoggerPatternConfig{
-		logging.LoggerPatternConfig{
+		{
 			Pattern: "*.ik",
 			Level:   "INFO",
 		},
-		logging.LoggerPatternConfig{
+		{
 			Pattern: "*.ik-probe",
 			Level:   "INFO",
 		},
 	}, logger)
 
 	var reqs []*PlanRequest
-	//  	for idx, file := range []string{
-	//  		"../../mplans/capp/unwind-at-124-should-be-121/040-20261112_182529.982-brewing-carry-success.json",
-	//  		"../../mplans/capp/unwind-at-124-should-be-121/041-20261112_182530.015-brewing-move-success.json",
-	//  		"../../mplans/capp/unwind-at-124-should-be-121/042-20261112_182530.028-brewing-move-success.json",
-	//  		"../../mplans/capp/unwind-at-124-should-be-121/043-20261112_182635.233-serving-move-success.json",
-	//  		"../../mplans/capp/unwind-at-124-should-be-121/044-20261112_182635.246-serving-move-success.json",
-	//  		"../../mplans/capp/unwind-at-124-should-be-121/045-20261112_182635.259-serving-move-success.json",
-	//  		"../../mplans/capp/unwind-at-124-should-be-121/046-20261112_182635.273-serving-carry-success.json",
-	//  	} {
 
 	for _, file := range []string{
-		"../../mplans/capp/unwind-at-124-should-be-121/121-20261114_094350.149-adding_milk-move-success-chunk_collect_and_pour_espresso_1of6_move.json",
-		"../../mplans/capp/unwind-at-124-should-be-121/122-20261114_094350.149-adding_milk-move-success-chunk_collect_and_pour_espresso_2of6_move.json",
-		"../../mplans/capp/unwind-at-124-should-be-121/123-20261114_094350.149-adding_milk-move-success-chunk_collect_and_pour_espresso_3of6_move.json",
-		"../../mplans/capp/unwind-at-124-should-be-121/124-20261114_094350.149-adding_milk-carry-success-chunk_collect_and_pour_espresso_4of6_carry.json",
-		"../../mplans/capp/unwind-at-124-should-be-121/125-20261114_094350.149-adding_milk-pivot-success-chunk_collect_and_pour_espresso_5of6_pivot.json",
-		"../../mplans/capp/unwind-at-124-should-be-121/126-20261114_094350.149-adding_milk-pivot-success-chunk_collect_and_pour_espresso_6of6_pivot.json",
+		"data/capp-seq-move/121-20261114_094350.149-adding_milk-move-success-chunk_collect_and_pour_espresso_1of6_move.json",
+		"data/capp-seq-move/122-20261114_094350.149-adding_milk-move-success-chunk_collect_and_pour_espresso_2of6_move.json",
+		"data/capp-seq-move/123-20261114_094350.149-adding_milk-move-success-chunk_collect_and_pour_espresso_3of6_move.json",
+		"data/capp-seq-move/124-20261114_094350.149-adding_milk-carry-success-chunk_collect_and_pour_espresso_4of6_carry.json",
+		"data/capp-seq-move/125-20261114_094350.149-adding_milk-pivot-success-chunk_collect_and_pour_espresso_5of6_pivot.json",
+		"data/capp-seq-move/126-20261114_094350.149-adding_milk-pivot-success-chunk_collect_and_pour_espresso_6of6_pivot.json",
 	} {
 		request, err := ReadRequestFromFile(file)
 		test.That(t, err, test.ShouldBeNil)
@@ -861,12 +853,15 @@ func TestOptimizedSequencePlanning(t *testing.T) {
 		reqs = append(reqs, request)
 	}
 
-	//plan, _, err := PlanMotionOptimized(ctx, &batchReq, logger)
+	// plan, _, err := PlanMotionOptimized(ctx, &batchReq, logger)
 	// plan, _, err := PlanMotionGraph(ctx, &batchReq, logger)
 	startTime := time.Now()
 	plan, _, err := PlanMotionSBE(ctx, reqs, logger)
 	test.That(t, err, test.ShouldBeNil)
-	fmt.Println("Planning time:", time.Since(startTime))
+	logger.Info("Planning time:", time.Since(startTime))
 
-	test.That(t, viz.Visualize(ctx, reqs[0].ToVizScene(ctx), plan, viz.NewDefaultOptions(), logger), test.ShouldBeNil)
+	if false {
+		test.That(t, viz.Visualize(ctx, reqs[0].ToVizScene(ctx), plan, viz.NewDefaultOptions(), logger), test.ShouldBeNil)
+		server.Stop()
+	}
 }
