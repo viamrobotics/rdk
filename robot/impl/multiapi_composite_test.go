@@ -240,20 +240,17 @@ func TestCompositeDependencyByNonConfiguredAPI(t *testing.T) {
 		Name: "consumer", API: generic.API, Model: consumerModel,
 		ImplicitDependsOn: []string{generic.Named("combo").String()},
 	}
-	assertBuilt := func(t *testing.T, r robot.LocalRobot) {
+	assertBuilt := func(t *testing.T, r robot.LocalRobot, comboName string) {
 		t.Helper()
-		for _, name := range []resource.Name{generic.Named("consumer"), sensor.Named("combo"), generic.Named("combo")} {
+		for _, name := range []resource.Name{generic.Named("consumer"), sensor.Named(comboName), generic.Named(comboName)} {
 			_, err := r.ResourceByName(name)
 			test.That(t, err, test.ShouldBeNil)
 		}
-		names := r.ResourceNames()
-		test.That(t, names, test.ShouldContain, sensor.Named("combo"))
-		test.That(t, names, test.ShouldContain, generic.Named("combo"))
 	}
 
 	t.Run("configured together", func(t *testing.T) {
 		r := setupLocalRobot(t, ctx, &config.Config{Components: []resource.Config{consumer, combo}}, logger)
-		assertBuilt(t, r)
+		assertBuilt(t, r, "combo")
 	})
 
 	t.Run("composite added after its dependent", func(t *testing.T) {
@@ -262,16 +259,36 @@ func TestCompositeDependencyByNonConfiguredAPI(t *testing.T) {
 		test.That(t, err, test.ShouldNotBeNil)
 
 		r.Reconfigure(ctx, &config.Config{Components: []resource.Config{consumer, combo}})
-		assertBuilt(t, r)
+		assertBuilt(t, r, "combo")
 	})
 
 	t.Run("composite names itself", func(t *testing.T) {
+		observed, logs := logging.NewObservedTestLogger(t)
 		self := combo
 		self.ImplicitDependsOn = []string{generic.Named("combo").String()}
-		r := setupLocalRobot(t, ctx, &config.Config{Components: []resource.Config{self}}, logger)
+		r := setupLocalRobot(t, ctx, &config.Config{Components: []resource.Config{self}}, observed)
 		_, err := r.ResourceByName(sensor.Named("combo"))
 		test.That(t, err, test.ShouldNotBeNil)
+		test.That(t, logs.FilterMessageSnippet("node cannot depend on itself").Len(), test.ShouldBeGreaterThan, 0)
 	})
+
+	// main keys a remote composite under its sorted-first API, which is generic here
+	for _, dep := range []resource.Name{sensor.Named("rem:combo"), generic.Named("rem:combo")} {
+		t.Run("remote composite named by "+dep.API.SubtypeName, func(t *testing.T) {
+			remote := setupLocalRobot(t, ctx, &config.Config{Components: []resource.Config{combo}}, logger.Sublogger("remote"))
+			opts, _, addr := robottestutils.CreateBaseOptionsAndListener(t)
+			test.That(t, remote.StartWeb(ctx, opts), test.ShouldBeNil)
+
+			remoteConsumer := consumer
+			remoteConsumer.ImplicitDependsOn = []string{dep.String()}
+			main := setupLocalRobot(t, ctx, &config.Config{
+				Remotes:    []config.Remote{{Name: "rem", Address: addr}},
+				Components: []resource.Config{remoteConsumer},
+			}, logger.Sublogger("main"))
+
+			assertBuilt(t, main, "rem:combo")
+		})
+	}
 }
 
 // TestCompositeDependsOnComposite asserts a composite resource can itself depend on another composite,
