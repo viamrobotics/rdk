@@ -45,7 +45,12 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - name: Install dependencies
-        run: pip install .
+        run: |
+          if [ -f requirements.txt ]; then
+            pip install . -r requirements.txt
+          else
+            pip install .
+          fi
       # Catches syntax errors in every file, including ones nothing imports yet.
       # Add a pytest step once the module has tests.
       - name: Compile

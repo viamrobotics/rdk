@@ -361,23 +361,62 @@ func TestPythonReloadScriptInstallsDependencies(t *testing.T) {
 	})
 	test.That(t, err, test.ShouldBeNil)
 
+	const (
+		projectWithoutDependencies = "[project]\nname = \"my-module\"\nversion = \"0.1.0\"\n"
+		requirements               = "viam-sdk==0.80.0\n"
+		locked                     = "version = 1\n"
+	)
 	for _, tc := range []struct {
 		name    string
 		files   map[string]string
-		want    string
-		notWant string
+		want    []string
+		notWant []string
 	}{
 		{
-			name:    "the generated pyproject.toml installs with uv sync",
+			name:    "the generated pyproject.toml",
 			files:   map[string]string{"pyproject.toml": generated["pyproject.toml"]},
-			want:    "sync --managed-python --no-dev --no-install-project",
-			notWant: "pip install",
+			want:    []string{"pip install --python", "-r pyproject.toml -U --refresh"},
+			notWant: []string{"requirements.txt", "sync"},
 		},
 		{
-			name:    "a pyproject.toml that only configures tools falls back to requirements.txt",
-			files:   map[string]string{"pyproject.toml": lintOnlyPyproject, "requirements.txt": "viam-sdk==0.80.0\n"},
-			want:    "-r requirements.txt",
-			notWant: "sync --",
+			name:    "a pyproject.toml that only configures tools, with requirements.txt",
+			files:   map[string]string{"pyproject.toml": lintOnlyPyproject, "requirements.txt": requirements},
+			want:    []string{"-r requirements.txt -U --refresh"},
+			notWant: []string{"-r pyproject.toml", "sync"},
+		},
+		{
+			name:    "a [project] table without dependencies, with requirements.txt",
+			files:   map[string]string{"pyproject.toml": projectWithoutDependencies, "requirements.txt": requirements},
+			want:    []string{"-r pyproject.toml -r requirements.txt -U --refresh"},
+			notWant: []string{"sync"},
+		},
+		{
+			name:    "dependencies in both files resolve together",
+			files:   map[string]string{"pyproject.toml": generated["pyproject.toml"], "requirements.txt": requirements},
+			want:    []string{"-r pyproject.toml -r requirements.txt -U --refresh"},
+			notWant: []string{"sync"},
+		},
+		{
+			name:    "uv.lock installs with uv sync",
+			files:   map[string]string{"pyproject.toml": generated["pyproject.toml"], "uv.lock": locked},
+			want:    []string{"sync --managed-python --no-dev --no-install-project --refresh"},
+			notWant: []string{"pip install", "export"},
+		},
+		{
+			name:  "uv.lock with requirements.txt installs it constrained to the lock",
+			files: map[string]string{"pyproject.toml": generated["pyproject.toml"], "uv.lock": locked, "requirements.txt": requirements},
+			want: []string{
+				"sync --managed-python --no-dev --no-install-project --refresh",
+				"export --frozen --no-dev --no-emit-project --no-hashes",
+				"-r requirements.txt -c",
+			},
+			notWant: []string{"-r pyproject.toml"},
+		},
+		{
+			name:    "uv.lock without a [project] table is ignored",
+			files:   map[string]string{"pyproject.toml": lintOnlyPyproject, "uv.lock": locked, "requirements.txt": requirements},
+			want:    []string{"-r requirements.txt -U --refresh"},
+			notWant: []string{"sync"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -387,11 +426,31 @@ func TestPythonReloadScriptInstallsDependencies(t *testing.T) {
 
 			r.run(t)
 			uvLog := r.log(t, "uv.log")
-			test.That(t, uvLog, test.ShouldContainSubstring, tc.want)
-			test.That(t, uvLog, test.ShouldNotContainSubstring, tc.notWant)
+			for _, want := range tc.want {
+				test.That(t, uvLog, test.ShouldContainSubstring, want)
+			}
+			for _, notWant := range tc.notWant {
+				test.That(t, uvLog, test.ShouldNotContainSubstring, notWant)
+			}
 			test.That(t, uvLog, test.ShouldContainSubstring, "python src/main.py")
 		})
 	}
+
+	t.Run("reinstalls only when a dependency file changes", func(t *testing.T) {
+		r := newReloadScriptRun(t, map[string]string{
+			"src/main.py": generated["src/main.py"], "pyproject.toml": generated["pyproject.toml"], "requirements.txt": requirements,
+		})
+		r.writeExecutable(t, r.path("data", "bin", "uv"), fakeUV(pinned))
+		installs := func() int { return strings.Count(r.log(t, "uv.log"), "pip install") }
+
+		r.run(t)
+		test.That(t, installs(), test.ShouldEqual, 1)
+		r.run(t)
+		test.That(t, installs(), test.ShouldEqual, 1)
+		writeFile(t, r.path("module", "requirements.txt"), requirements+"numpy\n")
+		r.run(t)
+		test.That(t, installs(), test.ShouldEqual, 2)
+	})
 
 	t.Run("fails when nothing declares dependencies", func(t *testing.T) {
 		r := newReloadScriptRun(t, map[string]string{"src/main.py": generated["src/main.py"], "pyproject.toml": lintOnlyPyproject})

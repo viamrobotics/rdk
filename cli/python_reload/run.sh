@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs a Python module from source. Installs a pinned uv into VIAM_MODULE_DATA, then installs
-# dependencies from pyproject.toml or requirements.txt into a venv there so it is reused across
-# reloads, and runs src/main.py.
+# dependencies from pyproject.toml, requirements.txt, or both into a venv there so it is reused
+# across reloads, and runs src/main.py.
 set -e
 cd "$(dirname "$0")"
 
@@ -50,31 +50,54 @@ else
     PYTHON_ARG="--python $DEFAULT_PYTHON_VERSION"
 fi
 
-# Only a pyproject.toml with a [project] table declares dependencies for `uv sync`. One that only
-# configures tools such as ruff declares none, so uv sync would install nothing; use requirements.txt.
-UV_PROJECT=""
+# Dependencies can come from pyproject.toml's [project] table, a requirements.txt, or both. A
+# pyproject.toml that only configures tools such as ruff declares none.
+PYPROJECT=""
 if [ -f pyproject.toml ] && grep -q '^\[project\]' pyproject.toml; then
-    UV_PROJECT=1
+    PYPROJECT=1
 fi
-if [ -n "$UV_PROJECT" ]; then
-    DEPS_FILES="pyproject.toml"
-    if [ -f uv.lock ]; then
-        DEPS_FILES="$DEPS_FILES uv.lock"
-    fi
-elif [ -f requirements.txt ]; then
-    DEPS_FILES="requirements.txt"
-else
+REQUIREMENTS=""
+if [ -f requirements.txt ]; then
+    REQUIREMENTS=1
+fi
+LOCKED=""
+if [ -n "$PYPROJECT" ] && [ -f uv.lock ]; then
+    LOCKED=1
+fi
+if [ -z "$PYPROJECT" ] && [ -z "$REQUIREMENTS" ]; then
     echo "This module needs its dependencies in a [project] table in pyproject.toml, or in a requirements.txt." >&2
     exit 1
 fi
+DEPS_FILES=""
+for file in pyproject.toml uv.lock requirements.txt; do
+    if [ -f "$file" ]; then
+        DEPS_FILES="$DEPS_FILES $file"
+    fi
+done
 DEPS_STATE=$(cat $DEPS_FILES | cksum)
 
+# --refresh because uv caches dependencies a build backend reports for dynamic metadata, keyed on
+# pyproject.toml alone, so an edit to a requirements.txt that pyproject.toml reads would be missed.
 install_deps() {
     echo "Installing Python packages..."
-    if [ -n "$UV_PROJECT" ]; then
-        UV_PROJECT_ENVIRONMENT="$1" "$UV" sync --managed-python --no-dev --no-install-project -q
+    if [ -n "$LOCKED" ]; then
+        # uv sync installs the versions uv.lock pins. requirements.txt goes on top, constrained to
+        # those pins so a conflict fails instead of replacing a locked version.
+        UV_PROJECT_ENVIRONMENT="$1" "$UV" sync --managed-python --no-dev --no-install-project --refresh -q
+        if [ -n "$REQUIREMENTS" ]; then
+            "$UV" export --frozen --no-dev --no-emit-project --no-hashes -q -o "$1/.locked.txt"
+            "$UV" pip install --python "$1/bin/python" -r requirements.txt -c "$1/.locked.txt" -q
+        fi
     else
-        "$UV" pip install --python "$1/bin/python" -r requirements.txt -U -q
+        # One resolution across both files, so they can't pin conflicting versions.
+        SOURCES=""
+        if [ -n "$PYPROJECT" ]; then
+            SOURCES="-r pyproject.toml"
+        fi
+        if [ -n "$REQUIREMENTS" ]; then
+            SOURCES="$SOURCES -r requirements.txt"
+        fi
+        "$UV" pip install --python "$1/bin/python" $SOURCES -U --refresh -q
     fi
     printf '%s' "$DEPS_STATE" > "$1/.deps-state"
 }
