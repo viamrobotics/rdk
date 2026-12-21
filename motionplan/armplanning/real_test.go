@@ -853,8 +853,6 @@ func TestOptimizedSequencePlanning(t *testing.T) {
 		reqs = append(reqs, request)
 	}
 
-	// plan, _, err := PlanMotionOptimized(ctx, &batchReq, logger)
-	// plan, _, err := PlanMotionGraph(ctx, &batchReq, logger)
 	startTime := time.Now()
 	plan, _, err := PlanMotionSBE(ctx, reqs, logger)
 	test.That(t, err, test.ShouldBeNil)
