@@ -2,7 +2,6 @@ package sys
 
 import (
 	"context"
-	"errors"
 	"runtime"
 
 	"go.opentelemetry.io/otel"
@@ -96,9 +95,6 @@ func RegisterNetworkMetrics() (func(), error) {
 	statser, err := NewNetUsageStatser()
 	if err != nil {
 		return nil, err
-	}
-	if _, ok := statser.Stats().(networkStats); !ok {
-		return nil, errors.New("network statser does not report network stats")
 	}
 
 	meter := otel.Meter(meterName)
