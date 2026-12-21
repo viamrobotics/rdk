@@ -17,7 +17,10 @@ func NewNotFoundError(name Name) error {
 func IsNotFoundError(err error) bool {
 	var errArt *notFoundError
 	var errNodeNotFound *NodeNotFoundError
-	return errors.As(err, &errArt) || errors.As(err, &errNodeNotFound)
+	var errMultipleNames *MultipleMatchingNamesError
+	var errMultipleRemotes *MultipleMatchingRemoteNodesError
+	return errors.As(err, &errArt) || errors.As(err, &errNodeNotFound) ||
+		errors.As(err, &errMultipleNames) || errors.As(err, &errMultipleRemotes)
 }
 
 type notFoundError struct {

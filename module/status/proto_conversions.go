@@ -11,6 +11,7 @@ func (s Status) ToProto() *pb.ModuleStatus {
 		ModuleName:          s.Name,
 		LastUpdated:         timestamppb.New(s.LastUpdated),
 		ConsecutiveFailures: uint32(s.ConsecutiveFailures),
+		Version:             s.Version,
 	}
 
 	// No default so we don't swallow any new cases that get added later

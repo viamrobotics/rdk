@@ -150,7 +150,7 @@ func roadmapKeyFor(psc *PlanSegmentContext, frames []string) string {
 		sb.WriteByte('|')
 		sb.WriteString(f)
 	}
-	for f := range psc.goal {
+	for f := range psc.goalInWorld {
 		sb.WriteByte('#')
 		sb.WriteString(f)
 	}
@@ -169,7 +169,7 @@ func roadmapFrames(psc *PlanSegmentContext) []string {
 		return nil
 	}
 	frames := movingFrameNamesWithDoF(psc)
-	if len(frames) == 0 || len(psc.goal) != 1 {
+	if len(frames) == 0 || len(psc.goalInWorld) != 1 {
 		return nil
 	}
 	sort.Strings(frames)
@@ -233,7 +233,7 @@ func roadmapGoalSeeds(psc *PlanSegmentContext, maxSeeds int) []*referenceframe.L
 	}
 	var goalFrame string
 	goalPt := [3]float64{}
-	for f, p := range psc.goal {
+	for f, p := range psc.goalInWorld {
 		goalFrame = f
 		pt := p.Pose().Point()
 		goalPt = [3]float64{pt.X, pt.Y, pt.Z}
@@ -336,7 +336,7 @@ func (rm *roadmap) build(psc *PlanSegmentContext, logger logging.Logger) error {
 	// node, other frames at the query start (constant offsets cancel in
 	// nearest-neighbor comparisons).
 	var goalFrame string
-	for f := range psc.goal {
+	for f := range psc.goalInWorld {
 		goalFrame = f
 	}
 	positions := make([][3]float64, roadmapNodes)

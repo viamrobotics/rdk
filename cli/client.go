@@ -185,19 +185,38 @@ type viamClient struct {
 	dialOverride func(ctx context.Context, fqdn string, rpcOpts []rpc.DialOption, logger logging.Logger) (*client.RobotClient, error)
 }
 
+type listOrganizationsArgs struct {
+	Format string
+}
+
 // ListOrganizationsAction is the corresponding Action for 'organizations list'.
-func ListOrganizationsAction(ctx context.Context, cmd *cli.Command, args emptyArgs) error {
+func ListOrganizationsAction(ctx context.Context, cmd *cli.Command, args listOrganizationsArgs) error {
+	asJSON, err := wantsJSON(args.Format)
+	if err != nil {
+		return err
+	}
 	c, err := newViamClient(ctx, cmd)
 	if err != nil {
 		return err
 	}
-	return c.listOrganizationsAction(ctx, cmd)
+	return c.listOrganizationsAction(ctx, cmd, asJSON)
 }
 
-func (c *viamClient) listOrganizationsAction(ctx context.Context, cmd *cli.Command) error {
+func (c *viamClient) listOrganizationsAction(ctx context.Context, cmd *cli.Command, asJSON bool) error {
 	orgs, err := c.listOrganizations(ctx)
 	if err != nil {
 		return errors.Wrap(err, "could not list organizations")
+	}
+	if asJSON {
+		out := make([]jsonObject, 0, len(orgs))
+		for _, org := range orgs {
+			obj, err := protoJSONObject(org, organizationJSONFields)
+			if err != nil {
+				return err
+			}
+			out = append(out, obj)
+		}
+		return printJSON(cmd, out)
 	}
 	for i, org := range orgs {
 		if i == 0 {
@@ -662,20 +681,40 @@ func (c *viamClient) listOAuthAppsAction(ctx context.Context, cmd *cli.Command, 
 
 type listLocationsArgs struct {
 	Organization string
+	Format       string
 }
 
 // ListLocationsAction is the corresponding Action for 'locations list'.
 func ListLocationsAction(ctx context.Context, cmd *cli.Command, args listLocationsArgs) error {
+	asJSON, err := wantsJSON(args.Format)
+	if err != nil {
+		return err
+	}
 	client, err := newViamClient(ctx, cmd)
 	if err != nil {
 		return err
 	}
+	return client.listLocationsAction(ctx, cmd, args, asJSON)
+}
+
+func (c *viamClient) listLocationsAction(ctx context.Context, cmd *cli.Command, args listLocationsArgs, asJSON bool) error {
+	jsonLocs := []jsonObject{}
 	listLocations := func(orgID string) error {
-		locs, err := client.listLocations(ctx, orgID)
+		locs, err := c.listLocations(ctx, orgID)
 		if err != nil {
 			return errors.Wrap(err, "could not list locations")
 		}
 		for _, loc := range locs {
+			if asJSON {
+				obj, err := protoJSONObject(loc, locationJSONFields)
+				if err != nil {
+					return err
+				}
+				obj["organization_id"] = c.selectedOrg.Id
+				obj["organization_name"] = c.selectedOrg.Name
+				jsonLocs = append(jsonLocs, obj)
+				continue
+			}
 			printf(cmd.Root().Writer, "\t%s (id: %s)", loc.Name, loc.Id)
 		}
 		return nil
@@ -685,22 +724,28 @@ func ListLocationsAction(ctx context.Context, cmd *cli.Command, args listLocatio
 		orgStr = cmd.Args().First()
 	}
 	if orgStr == "" { // if there's still not an orgStr, then we can fall back to the alphabetically first
-		orgs, err := client.listOrganizations(ctx)
+		orgs, err := c.listOrganizations(ctx)
 		if err != nil {
 			return errors.Wrap(err, "could not list organizations")
 		}
 		for i, org := range orgs {
-			if i == 0 {
-				printf(cmd.Root().Writer, "Locations for %q:", client.conf.Auth)
+			if !asJSON {
+				if i == 0 {
+					printf(cmd.Root().Writer, "Locations for %q:", c.conf.Auth)
+				}
+				printf(cmd.Root().Writer, "%s:", org.Name)
 			}
-			printf(cmd.Root().Writer, "%s:", org.Name)
 			if err := listLocations(org.Id); err != nil {
 				return err
 			}
 		}
-		return nil
+	} else if err := listLocations(orgStr); err != nil {
+		return err
 	}
-	return listLocations(orgStr)
+	if asJSON {
+		return printJSON(cmd, jsonLocs)
+	}
+	return nil
 }
 
 func printMachinePartStatus(cmd *cli.Command, parts []*apppb.RobotPart) {
@@ -727,24 +772,39 @@ type machinesPartListArgs struct {
 	Organization string
 	Location     string
 	Machine      string
+	Format       string
 }
 
 // MachinesPartListAction is the corresponding Action for 'machines part list'.
 func MachinesPartListAction(ctx context.Context, cmd *cli.Command, args machinesPartListArgs) error {
+	asJSON, err := wantsJSON(args.Format)
+	if err != nil {
+		return err
+	}
 	client, err := newViamClient(ctx, cmd)
 	if err != nil {
 		return err
 	}
+	return client.machinesPartListAction(ctx, cmd, args, asJSON)
+}
 
-	if err = client.ensureLoggedIn(ctx); err != nil {
+func (c *viamClient) machinesPartListAction(ctx context.Context, cmd *cli.Command, args machinesPartListArgs, asJSON bool) error {
+	if err := c.ensureLoggedIn(ctx); err != nil {
 		return err
 	}
 
-	parts, err := client.robotParts(ctx, args.Organization, args.Location, args.Machine)
+	parts, err := c.robotParts(ctx, args.Organization, args.Location, args.Machine)
 	if err != nil {
 		return errors.Wrap(err, "could not get machine parts")
 	}
 
+	if asJSON {
+		out, err := partsJSON(parts)
+		if err != nil {
+			return err
+		}
+		return printJSON(cmd, out)
+	}
 	if len(parts) != 0 {
 		printf(cmd.Root().Writer, "Parts:")
 	}
@@ -757,13 +817,14 @@ type listRobotsActionArgs struct {
 	All          bool
 	Organization string
 	Location     string
+	Format       string
 }
 
 func printOrgAndLocNames(ctx *cli.Command, orgName, locName string) {
 	printf(ctx.Root().Writer, "%s -> %s", orgName, locName)
 }
 
-func (c *viamClient) listAllRobotsInOrg(ctx context.Context, cmd *cli.Command, orgStr string) error {
+func (c *viamClient) listAllRobotsInOrg(ctx context.Context, cmd *cli.Command, orgStr string, asJSON bool) error {
 	if err := c.selectOrganization(ctx, orgStr); err != nil {
 		return err
 	}
@@ -772,48 +833,112 @@ func (c *viamClient) listAllRobotsInOrg(ctx context.Context, cmd *cli.Command, o
 		return err
 	}
 
+	machines := []jsonObject{}
 	for _, loc := range locations {
 		if loc.RobotCount == 0 {
 			continue
 		}
 		c.selectedLoc = loc
+		if asJSON {
+			locMachines, err := c.locationMachines(ctx, c.selectedOrg.Name, loc.Name)
+			if err != nil {
+				return err
+			}
+			locJSON, err := c.machinesJSON(locMachines)
+			if err != nil {
+				return err
+			}
+			machines = append(machines, locJSON...)
+			continue
+		}
 		// when printing all robots in an org, we always want to include org and location
 		// info to differentiate _where_ a particular robot is
 		printOrgAndLocNames(cmd, c.selectedOrg.Name, loc.Name)
-		if err = c.listLocationRobots(ctx, cmd, c.selectedOrg.Name, loc.Name); err != nil {
+		if err = c.listLocationRobots(ctx, cmd, c.selectedOrg.Name, loc.Name, false); err != nil {
 			return err
 		}
 		printf(cmd.Root().Writer, "")
 	}
 
+	if asJSON {
+		return printJSON(cmd, machines)
+	}
 	return nil
 }
 
-func (c *viamClient) listLocationRobots(ctx context.Context, cmd *cli.Command, orgStr, locStr string) error {
+type machineWithMainPart struct {
+	robot      *apppb.Robot
+	mainPartID string
+}
+
+// locationMachines lists a location's machines with each one's main part ID.
+func (c *viamClient) locationMachines(ctx context.Context, orgStr, locStr string) ([]machineWithMainPart, error) {
 	robots, err := c.listRobots(ctx, orgStr, locStr)
 	if err != nil {
-		return errors.Wrap(err, "could not list machines")
+		return nil, errors.Wrap(err, "could not list machines")
 	}
-
-	if orgStr == "" || locStr == "" {
-		printOrgAndLocNames(cmd, c.selectedOrg.Name, c.selectedLoc.Name)
-	}
-
+	machines := make([]machineWithMainPart, 0, len(robots))
 	for _, robot := range robots {
 		parts, err := c.client.GetRobotParts(ctx, &apppb.GetRobotPartsRequest{
 			RobotId: robot.Id,
 		})
 		if err != nil {
-			return err
+			return nil, err
 		}
-		mainPartID := "<unknown>"
+		var mainPartID string
 		for _, part := range parts.Parts {
 			if part.MainPart {
 				mainPartID = part.Id
 				break
 			}
 		}
-		printf(cmd.Root().Writer, "%s (id: %s) (main part id: %s)", robot.Name, robot.Id, mainPartID)
+		machines = append(machines, machineWithMainPart{robot: robot, mainPartID: mainPartID})
+	}
+	return machines, nil
+}
+
+// machinesJSON adds the selected organization and location to each machine.
+func (c *viamClient) machinesJSON(machines []machineWithMainPart) ([]jsonObject, error) {
+	out := make([]jsonObject, 0, len(machines))
+	for _, m := range machines {
+		obj, err := protoJSONObject(m.robot, robotJSONFields)
+		if err != nil {
+			return nil, err
+		}
+		obj["location_name"] = c.selectedLoc.Name
+		obj["organization_id"] = c.selectedOrg.Id
+		obj["organization_name"] = c.selectedOrg.Name
+		if m.mainPartID != "" {
+			obj["main_part_id"] = m.mainPartID
+		}
+		out = append(out, obj)
+	}
+	return out, nil
+}
+
+func (c *viamClient) listLocationRobots(ctx context.Context, cmd *cli.Command, orgStr, locStr string, asJSON bool) error {
+	machines, err := c.locationMachines(ctx, orgStr, locStr)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		out, err := c.machinesJSON(machines)
+		if err != nil {
+			return err
+		}
+		return printJSON(cmd, out)
+	}
+
+	if orgStr == "" || locStr == "" {
+		printOrgAndLocNames(cmd, c.selectedOrg.Name, c.selectedLoc.Name)
+	}
+
+	for _, m := range machines {
+		mainPartID := m.mainPartID
+		if mainPartID == "" {
+			mainPartID = "<unknown>"
+		}
+		printf(cmd.Root().Writer, "%s (id: %s) (main part id: %s)", m.robot.Name, m.robot.Id, mainPartID)
 	}
 	return nil
 }
@@ -1029,6 +1154,10 @@ func UpdateMachineAction(ctx context.Context, cmd *cli.Command, args updateMachi
 
 // ListRobotsAction is the corresponding Action for 'machines list'.
 func ListRobotsAction(ctx context.Context, cmd *cli.Command, args listRobotsActionArgs) error {
+	asJSON, err := wantsJSON(args.Format)
+	if err != nil {
+		return err
+	}
 	client, err := newViamClient(ctx, cmd)
 	if err != nil {
 		return err
@@ -1036,15 +1165,16 @@ func ListRobotsAction(ctx context.Context, cmd *cli.Command, args listRobotsActi
 	orgStr := args.Organization
 	locStr := args.Location
 	if args.All {
-		return client.listAllRobotsInOrg(ctx, cmd, orgStr)
+		return client.listAllRobotsInOrg(ctx, cmd, orgStr, asJSON)
 	}
-	return client.listLocationRobots(ctx, cmd, orgStr, locStr)
+	return client.listLocationRobots(ctx, cmd, orgStr, locStr, asJSON)
 }
 
 type robotsStatusArgs struct {
 	Organization string
 	Location     string
 	Machine      string
+	Format       string
 }
 
 func (c *viamClient) getOrgAndLocationNamesForRobot(ctx context.Context, robot *apppb.Robot) (string, string, error) {
@@ -1069,24 +1199,42 @@ func (c *viamClient) getOrgAndLocationNamesForRobot(ctx context.Context, robot *
 
 // RobotsStatusAction is the corresponding Action for 'machines status'.
 func RobotsStatusAction(ctx context.Context, cmd *cli.Command, args robotsStatusArgs) error {
+	asJSON, err := wantsJSON(args.Format)
+	if err != nil {
+		return err
+	}
 	client, err := newViamClient(ctx, cmd)
 	if err != nil {
 		return err
 	}
+	return client.robotsStatusAction(ctx, cmd, args, asJSON)
+}
 
+func (c *viamClient) robotsStatusAction(ctx context.Context, cmd *cli.Command, args robotsStatusArgs, asJSON bool) error {
 	orgStr := args.Organization
 	locStr := args.Location
-	robot, err := client.robot(ctx, orgStr, locStr, args.Machine)
+	robot, err := c.robot(ctx, orgStr, locStr, args.Machine)
 	if err != nil {
 		return err
 	}
-	parts, err := client.robotParts(ctx, client.selectedOrg.Id, client.selectedLoc.Id, robot.Id)
+	parts, err := c.robotParts(ctx, c.selectedOrg.Id, c.selectedLoc.Id, robot.Id)
 	if err != nil {
 		return errors.Wrap(err, "could not get machine parts")
 	}
 
+	if asJSON {
+		status, err := protoJSONObject(robot, robotJSONFields)
+		if err != nil {
+			return err
+		}
+		if status["parts"], err = partsJSON(parts); err != nil {
+			return err
+		}
+		return printJSON(cmd, status)
+	}
+
 	if orgStr == "" || locStr == "" {
-		orgName, locName, err := client.getOrgAndLocationNamesForRobot(ctx, robot)
+		orgName, locName, err := c.getOrgAndLocationNamesForRobot(ctx, robot)
 		if err != nil {
 			return err
 		}

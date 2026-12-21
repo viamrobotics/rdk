@@ -3,6 +3,7 @@ package camera_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/golang/geo/r3"
 	"github.com/pion/rtp"
+	commonpb "go.viam.com/api/common/v1"
 	"go.viam.com/test"
 	"go.viam.com/utils/rpc"
 	"google.golang.org/grpc"
@@ -272,6 +274,44 @@ func TestClient(t *testing.T) {
 		test.That(t, camera1Client.Close(context.Background()), test.ShouldBeNil)
 		test.That(t, conn.Close(), test.ShouldBeNil)
 	})
+	t.Run("camera client Get3DModels", func(t *testing.T) {
+		conn, err := viamgrpc.Dial(context.Background(), listener1.Addr().String(), logger)
+		test.That(t, err, test.ShouldBeNil)
+		client, err := camera.NewClientFromConn(context.Background(), conn, "", camera.Named(testCameraName), logger)
+		test.That(t, err, test.ShouldBeNil)
+		modeled, ok := client.(resource.Modeled3D)
+		test.That(t, ok, test.ShouldBeTrue)
+		t.Cleanup(func() { injectCamera.Get3DModelsFunc = nil })
+
+		var gotExtra map[string]interface{}
+		injectCamera.Get3DModelsFunc = func(ctx context.Context, extra map[string]interface{}) (map[string]*commonpb.Mesh, error) {
+			gotExtra = extra
+			return map[string]*commonpb.Mesh{"part": {ContentType: "glb", Mesh: []byte("part glb")}}, nil
+		}
+		models, err := modeled.Get3DModels(context.Background(), map[string]interface{}{"foo": "bar"})
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, models, test.ShouldHaveLength, 1)
+		test.That(t, models["part"].GetContentType(), test.ShouldEqual, "glb")
+		test.That(t, string(models["part"].GetMesh()), test.ShouldEqual, "part glb")
+		test.That(t, gotExtra, test.ShouldResemble, map[string]interface{}{"foo": "bar"})
+
+		errModelsFailed := errors.New("can't get 3d models")
+		injectCamera.Get3DModelsFunc = func(ctx context.Context, extra map[string]interface{}) (map[string]*commonpb.Mesh, error) {
+			return nil, errModelsFailed
+		}
+		_, err = modeled.Get3DModels(context.Background(), nil)
+		test.That(t, err, test.ShouldNotBeNil)
+		test.That(t, err.Error(), test.ShouldContainSubstring, errModelsFailed.Error())
+
+		// an Unimplemented answer, as from a module built against an older RDK, reaches the caller as such
+		injectCamera.Get3DModelsFunc = nil
+		_, err = modeled.Get3DModels(context.Background(), nil)
+		test.That(t, viamgrpc.IsUnimplementedError(err), test.ShouldBeTrue)
+
+		test.That(t, client.Close(context.Background()), test.ShouldBeNil)
+		test.That(t, conn.Close(), test.ShouldBeNil)
+	})
+
 	t.Run("camera client depth", func(t *testing.T) {
 		conn, err := viamgrpc.Dial(context.Background(), listener1.Addr().String(), logger)
 		test.That(t, err, test.ShouldBeNil)
@@ -1108,6 +1148,13 @@ func TestGrandRemoteRebooting(t *testing.T) {
 				Name:     "remote-2",
 				Address:  addr2,
 				Insecure: true,
+				// While the camera stream is in RTP passthrough remote-1 sends remote-2 no
+				// requests, and a dead WebRTC track only times out its reads, so this poll is
+				// the only thing that notices remote-2 rebooted. Its phase relative to the
+				// reboot is arbitrary, so at the 10s default it can eat half of the 20s this
+				// test allows for packets to resume, leaving the rest for the reconnect and
+				// the stream restart.
+				ConnectionCheckInterval: time.Second,
 			},
 		},
 	}

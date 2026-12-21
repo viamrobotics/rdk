@@ -19,6 +19,7 @@ func TestStatusToProto(t *testing.T) {
 			LastUpdated:         lastUpdated,
 			Error:               errors.New("boom"),
 			ConsecutiveFailures: 3,
+			Version:             "1.0.0",
 		}
 		proto := s.ToProto()
 		test.That(t, proto.ModuleName, test.ShouldEqual, "my-module")
@@ -26,6 +27,7 @@ func TestStatusToProto(t *testing.T) {
 		test.That(t, proto.LastUpdated.AsTime().Equal(lastUpdated), test.ShouldBeTrue)
 		test.That(t, proto.Error, test.ShouldEqual, "boom")
 		test.That(t, proto.ConsecutiveFailures, test.ShouldEqual, uint32(3))
+		test.That(t, proto.Version, test.ShouldEqual, "1.0.0")
 	})
 
 	t.Run("nil error yields empty string", func(t *testing.T) {

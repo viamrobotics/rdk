@@ -3,8 +3,9 @@
 # Used by etc/Dockerfile.focal.
 set -euxo pipefail
 
-# GO_VERSION tracks the `go` directive in go.mod.
-GO_VERSION=1.26.10
+# Expects go.mod beside it so the image gets the Go version the module declares.
+GO_VERSION=$(awk '$1 == "go" { print $2; exit }' "$(dirname "$0")/go.mod")
+: "${GO_VERSION:?no go directive in go.mod}"
 NLOPT_VERSION=2.11.0
 CMAKE_VERSION=4.3.4
 # x264 stable branch. Built from source: focal's prebuilt libx264.a references

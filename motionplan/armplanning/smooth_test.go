@@ -152,6 +152,95 @@ func TestSmoothMultiArms(t *testing.T) {
 	}
 }
 
+// pinningSegmentContext builds a scene with a slider carrying a box ("mover",
+// the frame the goal names) and a second slider carrying a box across its path
+// ("blocker", which no goal names, so smoothing tries to hold it still). The
+// blocker only has to retract 30mm to let the mover by.
+func pinningSegmentContext(t *testing.T) *PlanSegmentContext {
+	t.Helper()
+	ctx := context.Background()
+	fs := referenceframe.NewEmptyFrameSystem("pinning")
+
+	moverBox, err := spatialmath.NewBox(spatialmath.NewZeroPose(), r3.Vector{X: 20, Y: 20, Z: 20}, "moverBox")
+	test.That(t, err, test.ShouldBeNil)
+	mover, err := referenceframe.NewTranslationalFrameWithGeometry(
+		"mover", r3.Vector{X: 1}, referenceframe.Limit{Min: 0, Max: 1000}, moverBox,
+	)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, fs.AddFrame(mover, fs.World()), test.ShouldBeNil)
+
+	blockerBox, err := spatialmath.NewBox(
+		spatialmath.NewPoseFromPoint(r3.Vector{X: 500}), r3.Vector{X: 20, Y: 20, Z: 20}, "blockerBox",
+	)
+	test.That(t, err, test.ShouldBeNil)
+	blocker, err := referenceframe.NewTranslationalFrameWithGeometry(
+		"blocker", r3.Vector{Y: 1}, referenceframe.Limit{Min: 0, Max: 1000}, blockerBox,
+	)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, fs.AddFrame(blocker, fs.World()), test.ShouldBeNil)
+
+	goalPose, err := mover.Transform([]referenceframe.Input{800})
+	test.That(t, err, test.ShouldBeNil)
+
+	req := &PlanRequest{
+		FrameSystem: fs,
+		StartState:  NewPlanState(nil, referenceframe.FrameSystemInputs{"mover": {0}, "blocker": {0}}),
+		Goals: []*PlanState{NewPlanState(
+			referenceframe.FrameSystemPoses{"mover": referenceframe.NewPoseInFrame(referenceframe.World, goalPose)}, nil,
+		)},
+		PlannerOptions: NewBasicPlannerOptions(),
+	}
+
+	pc, err := NewPlanContext(ctx, logging.NewTestLogger(t), req, &PlanMeta{})
+	test.That(t, err, test.ShouldBeNil)
+	goalPoses, err := req.Goals[0].ComputePoses(ctx, fs)
+	test.That(t, err, test.ShouldBeNil)
+	psc, err := NewPlanSegmentContext(ctx, pc, req.StartState.LinearConfiguration(), goalPoses)
+	test.That(t, err, test.ShouldBeNil)
+	return psc
+}
+
+func pinningStep(mover, blocker float64) *referenceframe.LinearInputs {
+	return referenceframe.FrameSystemInputs{"mover": {mover}, "blocker": {blocker}}.ToLinearInputs()
+}
+
+// Pinning a step rewrites the segment leaving it, so the segment where the
+// pinned components finally travel is not the one the search validated. When
+// that segment is blocked the pin must be undone: a path only the smoother
+// believes in is rejected by the full-resolution pass, failing a solved plan.
+func TestTryOnlyMovingComponentsKeepsPathValid(t *testing.T) {
+	ctx := context.Background()
+	psc := pinningSegmentContext(t)
+
+	steps := []*referenceframe.LinearInputs{pinningStep(0, 0), pinningStep(200, 30), pinningStep(800, 30)}
+	for i := 1; i < len(steps); i++ {
+		test.That(t, psc.CheckPath(ctx, steps[i-1], steps[i], true, nil), test.ShouldBeNil)
+	}
+	// Holding the blocker still is fine up to the second waypoint and blocked past it.
+	test.That(t, psc.CheckPath(ctx, pinningStep(0, 0), pinningStep(200, 0), true, nil), test.ShouldBeNil)
+	test.That(t, psc.CheckPath(ctx, pinningStep(200, 0), pinningStep(800, 0), true, nil), test.ShouldNotBeNil)
+
+	smoothed := tryOnlyMovingComponentsThatNeedToMove(ctx, psc, steps)
+	for i := 1; i < len(smoothed); i++ {
+		test.That(t, psc.CheckPath(ctx, smoothed[i-1], smoothed[i], true, nil), test.ShouldBeNil)
+	}
+	test.That(t, smoothed[1].Get("blocker"), test.ShouldResemble, []referenceframe.Input{30})
+}
+
+// The same scene with the blocker already clear of the mover's path: the
+// unnecessary motion must still be pinned out.
+func TestTryOnlyMovingComponentsPinsWhenSafe(t *testing.T) {
+	ctx := context.Background()
+	psc := pinningSegmentContext(t)
+
+	steps := []*referenceframe.LinearInputs{pinningStep(0, 100), pinningStep(200, 130), pinningStep(800, 100)}
+
+	smoothed := tryOnlyMovingComponentsThatNeedToMove(ctx, psc, steps)
+	for _, s := range smoothed {
+		test.That(t, s.Get("blocker"), test.ShouldResemble, []referenceframe.Input{100})
+	}
+}
+
 func BenchmarkSmoothPlans1(b *testing.B) {
 	// go test -bench Smooth -benchtime 5s -cpuprofile cpu.out && go tool pprof cpu.out
 	testSmoothNodes := loadTestSmoothNodes(b)

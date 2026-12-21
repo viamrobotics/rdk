@@ -1,6 +1,7 @@
 package pointcloud
 
 import (
+	"image/color"
 	"math"
 	"path/filepath"
 	"sync"
@@ -864,5 +865,44 @@ func TestBasicOctreePointsWithinRadius(t *testing.T) {
 			}
 		}
 		test.That(t, found, test.ShouldBeTrue)
+	}
+}
+
+func TestNewPointCloudFromProtoCollidesRegardlessOfBlue(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		c    color.NRGBA
+	}{
+		{"low blue", color.NRGBA{R: 200, G: 30, B: 20, A: 255}},
+		{"high blue", color.NRGBA{R: 20, G: 30, B: 200, A: 255}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pc := NewBasicPointCloud(0)
+			var pts []r3.Vector
+			for i := 0; i < 4; i++ {
+				for j := 0; j < 4; j++ {
+					for k := 0; k < 4; k++ {
+						p := r3.Vector{X: float64(i) * 10, Y: float64(j) * 10, Z: float64(k) * 10}
+						pts = append(pts, p)
+						test.That(t, pc.Set(p, NewColoredData(tc.c)), test.ShouldBeNil)
+					}
+				}
+			}
+			oct, err := ToBasicOctree(pc, 0)
+			test.That(t, err, test.ShouldBeNil)
+			protoPC := oct.ToProtobuf().GetPointcloud()
+
+			decoded, err := NewPointCloudFromProto(protoPC, "obstacle")
+			test.That(t, err, test.ShouldBeNil)
+			test.That(t, decoded.node.nodeType, test.ShouldEqual, internalNode)
+
+			for _, p := range []r3.Vector{pts[0], pts[len(pts)-1], pts[21]} {
+				box, err := spatialmath.NewBox(spatialmath.NewPoseFromPoint(p), r3.Vector{X: 2, Y: 2, Z: 2}, "box")
+				test.That(t, err, test.ShouldBeNil)
+				collides, _, err := decoded.CollidesWith(box, 1)
+				test.That(t, err, test.ShouldBeNil)
+				test.That(t, collides, test.ShouldBeTrue)
+			}
+		})
 	}
 }

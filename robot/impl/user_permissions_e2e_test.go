@@ -70,7 +70,7 @@ func signExternalTokenWithAppUserID(key *rsa.PrivateKey, subject, appUserID, aud
 // of the fake camera its entry grants, and is denied a camera granted only to a
 // different user (which also proves the identity resolved to the right entry).
 func TestUserPermissionsE2E(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	fakeCamCfg := func(name string) resource.Config {

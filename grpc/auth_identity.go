@@ -14,6 +14,15 @@ const (
 	emailClaim = "email"
 )
 
+const (
+	// AuthTypeAPIKeyID identifies a caller by the ID of the API key they authenticate with. It
+	// is also the user_permissions user type and the viam-proxy-caller label prefix for such callers.
+	AuthTypeAPIKeyID = "api-key-id"
+	// AuthTypeAppUserID identifies a caller by their Viam app user ID. It is also the
+	// user_permissions user type and the viam-proxy-caller label prefix for such callers.
+	AuthTypeAppUserID = "app-user-id"
+)
+
 // Identity is the authorization-relevant identity of a connected client.
 type Identity struct {
 	// Entity is the JWT subject: an API key ID or a FusionAuth user ID. Empty if the
@@ -40,9 +49,9 @@ func (id Identity) AuthType() string {
 	case !id.Authenticated():
 		return "unauthenticated"
 	case id.AppUserID != "":
-		return "app-user-id"
+		return AuthTypeAppUserID
 	default:
-		return "api-key-id"
+		return AuthTypeAPIKeyID
 	}
 }
 

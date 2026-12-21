@@ -26,9 +26,9 @@ var (
 	errGeometriesFailed = errors.New("can't get geometries")
 )
 
-// nonShapedGeneric is a minimal generic resource that does not implement [resource.Shaped].
-// It is used to verify that the server safely handles generic components which have not opted in
-// to providing geometries.
+// nonShapedGeneric is a minimal generic resource that implements neither [resource.Shaped] nor
+// [resource.Modeled3D]. It is used to verify that the server safely handles generic components which
+// have not opted in to providing geometries or 3D models.
 type nonShapedGeneric struct {
 	resource.Named
 	resource.TriviallyReconfigurable
@@ -183,5 +183,58 @@ func TestGenericGetGeometries(t *testing.T) {
 		resp, err := genericServer.GetGeometries(context.Background(), &commonpb.GetGeometriesRequest{Name: nonShapedName})
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, resp.GetGeometries(), test.ShouldBeEmpty)
+	})
+}
+
+func TestGenericGet3DModels(t *testing.T) {
+	const nonShapedName = "nonShapedGeneric"
+	logger := logging.NewTestLogger(t)
+	injectGeneric := &inject.GenericComponent{}
+	injectGeneric2 := &inject.GenericComponent{}
+	resourceMap := map[resource.Name]resource.Resource{
+		generic.Named(testGenericName): injectGeneric,
+		generic.Named(failGenericName): injectGeneric2,
+		generic.Named(nonShapedName):   &nonShapedGeneric{Named: generic.Named(nonShapedName).AsNamed()},
+	}
+	injectSvc, err := resource.NewAPIResourceCollection(generic.API, resourceMap)
+	test.That(t, err, test.ShouldBeNil)
+	genericServer := generic.NewRPCServiceServer(injectSvc, logger).(genericpb.GenericServiceServer)
+
+	var receivedExtra map[string]interface{}
+	injectGeneric.Get3DModelsFunc = func(ctx context.Context, extra map[string]interface{}) (map[string]*commonpb.Mesh, error) {
+		receivedExtra = extra
+		return map[string]*commonpb.Mesh{"body": {ContentType: "glb", Mesh: []byte("body glb")}}, nil
+	}
+	errModelsFailed := errors.New("can't get 3d models")
+	injectGeneric2.Get3DModelsFunc = func(ctx context.Context, extra map[string]interface{}) (map[string]*commonpb.Mesh, error) {
+		return nil, errModelsFailed
+	}
+
+	t.Run("missing resource returns error", func(t *testing.T) {
+		_, err := genericServer.Get3DModels(context.Background(), &commonpb.Get3DModelsRequest{Name: "missingGeneric"})
+		test.That(t, err, test.ShouldNotBeNil)
+		test.That(t, err.Error(), test.ShouldContainSubstring, "not found")
+	})
+
+	t.Run("resource implementing Modeled3D returns models and forwards extra", func(t *testing.T) {
+		extra := map[string]interface{}{"foo": "Get3DModels"}
+		ext, err := protoutils.StructToStructPb(extra)
+		test.That(t, err, test.ShouldBeNil)
+		resp, err := genericServer.Get3DModels(context.Background(), &commonpb.Get3DModelsRequest{Name: testGenericName, Extra: ext})
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, receivedExtra, test.ShouldResemble, extra)
+		test.That(t, resp.GetModels(), test.ShouldHaveLength, 1)
+		test.That(t, string(resp.GetModels()["body"].GetMesh()), test.ShouldEqual, "body glb")
+	})
+
+	t.Run("error from Get3DModels propagates", func(t *testing.T) {
+		_, err := genericServer.Get3DModels(context.Background(), &commonpb.Get3DModelsRequest{Name: failGenericName})
+		test.That(t, err, test.ShouldBeError, errModelsFailed)
+	})
+
+	t.Run("resource not implementing Modeled3D returns empty response", func(t *testing.T) {
+		resp, err := genericServer.Get3DModels(context.Background(), &commonpb.Get3DModelsRequest{Name: nonShapedName})
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, resp.GetModels(), test.ShouldBeEmpty)
 	})
 }

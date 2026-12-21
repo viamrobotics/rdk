@@ -269,3 +269,30 @@ func TestPathLengthMm(t *testing.T) {
 	}
 	test.That(t, PathLengthMm(poses), test.ShouldAlmostEqual, 17)
 }
+
+func TestRelativePoseDeviation(t *testing.T) {
+	offset := NewPose(r3.Vector{X: 150, Y: 40}, &OrientationVectorDegrees{OX: 0.3, OZ: 1, Theta: 20})
+	for _, a := range []Pose{
+		NewZeroPose(),
+		NewPose(r3.Vector{X: -300, Y: 900, Z: 1200}, &OrientationVectorDegrees{OY: -1, OZ: 0.2, Theta: 75}),
+		NewPose(r3.Vector{Z: 500}, &OrientationVectorDegrees{OX: 1, Theta: -130}),
+	} {
+		held := Compose(a, offset)
+		distMM, angleDegs := RelativePoseDeviation(a, held, offset)
+		test.That(t, distMM, test.ShouldAlmostEqual, 0, 1e-6)
+		test.That(t, angleDegs, test.ShouldAlmostEqual, 0, 1e-6)
+
+		slipped := Compose(held, NewPoseFromPoint(r3.Vector{X: 3, Y: 4}))
+		distMM, angleDegs = RelativePoseDeviation(a, slipped, offset)
+		test.That(t, distMM, test.ShouldAlmostEqual, 5, 1e-6)
+		test.That(t, angleDegs, test.ShouldAlmostEqual, 0, 1e-6)
+
+		twisted := Compose(held, NewPoseFromOrientation(&R4AA{Theta: 3 * math.Pi / 180, RZ: 1}))
+		distMM, angleDegs = RelativePoseDeviation(a, twisted, offset)
+		test.That(t, distMM, test.ShouldAlmostEqual, 0, 1e-6)
+		test.That(t, angleDegs, test.ShouldAlmostEqual, 3, 1e-6)
+
+		distMM, _ = RelativePoseDeviation(a, held, NewZeroPose())
+		test.That(t, distMM, test.ShouldAlmostEqual, math.Hypot(150, 40), 1e-6)
+	}
+}

@@ -74,7 +74,7 @@ func registerComboModel(t *testing.T, name string, closeCount *atomic.Int32) res
 }
 
 func TestCompositeResourceEndToEnd(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 	var closeCount atomic.Int32
 	model := registerComboModel(t, "composite-sensor", &closeCount)
@@ -134,7 +134,7 @@ func TestCompositeResourceEndToEnd(t *testing.T) {
 // manager must refresh the composite index afterward. Without that, the newly-served API would
 // not resolve even though the resource now serves it.
 func TestCompositeModelReconfigureReindexes(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	// singleModel serves only sensor; multiModel serves sensor + generic from the same impl.
@@ -171,7 +171,7 @@ func TestCompositeModelReconfigureReindexes(t *testing.T) {
 // resolve it under each of the composite's API names (the composite dependency is keyed
 // under each API in the dependent's Dependencies).
 func TestCompositeDependencyResolvesAllAPIs(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 	comboModel := registerComboModel(t, "composite-sensor-dep", nil)
 
@@ -209,7 +209,7 @@ func TestCompositeDependencyResolvesAllAPIs(t *testing.T) {
 // TestCompositeDependsOnComposite asserts a composite resource can itself depend on another composite,
 // resolving it under each of its APIs, and is in turn advertised under all of its own.
 func TestCompositeDependsOnComposite(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	innerModel := registerComboModel(t, "inner-combo", nil)
@@ -254,7 +254,7 @@ func TestCompositeDependsOnComposite(t *testing.T) {
 // TestCompositeRemovalTearsDownDependent asserts removing a composite that a live resource depends on
 // tears that dependent down (its required dep is gone) and drops the composite under every API.
 func TestCompositeRemovalTearsDownDependent(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 	comboModel := registerComboModel(t, "removal-combo", nil)
 
@@ -372,10 +372,9 @@ func TestCompositeRemoteResourceCollisions(t *testing.T) {
 	localGizmo, err := main.ResourceByName(sensor.Named("gizmo"))
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, localGizmo, test.ShouldNotBeNil)
-	// ...and the remote resource is still reachable under its own remote-qualified name+API.
-	remoteGizmo, err := main.ResourceByName(resource.NewName(generic.API, "r1:gizmo"))
-	test.That(t, err, test.ShouldBeNil)
-	test.That(t, remoteGizmo, test.ShouldNotBeNil)
+	// ...and the shadowed remote resource is not resolvable, even qualified by its remote and API.
+	_, err = main.ResourceByName(resource.NewName(generic.API, "r1:gizmo"))
+	test.That(t, resource.IsNodeNotFoundError(err), test.ShouldBeTrue)
 	// But an api-less lookup of the colliding simple name has no single owner (a local and a remote of a
 	// different API claim it), so it is an error, preserving name uniqueness.
 	_, err = main.ResourceByName(resource.SimpleName("gizmo"))
@@ -422,6 +421,18 @@ func (f gripperFacade) IsHoldingSomething(
 	context.Context, map[string]interface{},
 ) (gripper.HoldingStatus, error) {
 	return gripper.HoldingStatus{}, nil
+}
+
+func (f gripperFacade) SetPercentOpen(context.Context, float64, map[string]interface{}) error {
+	return nil
+}
+
+func (f gripperFacade) PercentOpen(context.Context, map[string]interface{}) (float64, error) {
+	return 0, nil
+}
+
+func (f gripperFacade) Properties(context.Context, map[string]interface{}) (gripper.Properties, error) {
+	return gripper.Properties{}, nil
 }
 
 func (f gripperFacade) Geometries(
@@ -516,7 +527,7 @@ func registerComboFacadeModel(
 // TestCompositeInProcessTypedLookup checks that fetching an in-process composite by a specific API
 // returns the concrete typed sub, while an api-less lookup still returns the full composite.
 func TestCompositeInProcessTypedLookup(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 	model := registerComboFacadeModel(t, "inproc-typed", []resource.API{gripper.API, servo.API}, nil, nil)
 
@@ -554,7 +565,7 @@ func TestCompositeInProcessTypedLookup(t *testing.T) {
 // TestCompositeStopAllInProcess checks that StopAll reaches every actuator API a composite serves, not
 // just its canonical one.
 func TestCompositeStopAllInProcess(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 	var stopCount atomic.Int32
 	model := registerComboFacadeModel(t, "inproc-stopall", []resource.API{gripper.API, servo.API}, &stopCount, nil)
@@ -576,7 +587,7 @@ func TestCompositeStopAllInProcess(t *testing.T) {
 // still reach every actuator API the composite serves when it lives behind a remote, whether or not the
 // remote carries a prefix.
 func TestCompositeStopAllRemote(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	for _, tc := range []struct {
@@ -613,7 +624,7 @@ func TestCompositeStopAllRemote(t *testing.T) {
 // gripper, so it contributes a model frame whether configured under button or gripper. Kinematics is found
 // by interface across its served APIs, not by the configured subtype.
 func TestCompositeInFrameSystemNonCanonicalKinematic(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 	model := registerComboFacadeModel(t, "inproc-fs-noncanon", []resource.API{button.API, gripper.API}, nil, nil)
 
@@ -644,7 +655,7 @@ func TestCompositeInFrameSystemNonCanonicalKinematic(t *testing.T) {
 // composite has its geometry on the sensor sub; with no geometry in the frame config, the frame system
 // finds it whether configured under sensor (the Shaped sub) or under button (a non-Shaped sub).
 func TestCompositeFrameGeometryFromNonConfigSub(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 	model := registerComboFacadeModel(t, "inproc-fs-geom", []resource.API{button.API, sensor.API}, nil, nil)
 
@@ -676,7 +687,7 @@ func TestCompositeFrameGeometryFromNonConfigSub(t *testing.T) {
 // sensor, it still gets a model frame from the gripper sub rather than a static frame carrying the
 // sensor's geometry.
 func TestCompositeFrameKinematicPrecedesGeometry(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 	model := registerComboFacadeModel(t, "inproc-fs-kin-precedence", []resource.API{gripper.API, sensor.API}, nil, nil)
 
@@ -702,7 +713,7 @@ func TestCompositeFrameKinematicPrecedesGeometry(t *testing.T) {
 // (generic) that also serves a kinematic component (gripper), with a frame. Its kinematics must still
 // resolve in the frame system regardless of the API it is configured under.
 func TestServiceConfiguredCompositeKinematicResolvesInFrameSystem(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	model := resource.NewModel("acme", "test", "fs-service-combo")
@@ -739,7 +750,7 @@ func TestServiceConfiguredCompositeKinematicResolvesInFrameSystem(t *testing.T) 
 // names. Both declare a Properties method with different return types. camera sorts before
 // movement_sensor, so camera is canonical.
 func TestModularCompositeResource(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	modPath := rtestutils.BuildTempModule(t, "examples/customresources/demos/complexcombomodule")
@@ -824,7 +835,7 @@ func TestModularCompositeResource(t *testing.T) {
 func TestCompositeRemoteResourceBecomesComposite(t *testing.T) {
 	for _, startAPI := range []resource.API{sensor.API, generic.API} {
 		t.Run(startAPI.SubtypeName, func(t *testing.T) {
-			logger := logging.NewTestLogger(t)
+			logger := logging.NewInMemoryLogger(t)
 			ctx := context.Background()
 
 			// singleModel serves only startAPI; the composite model serves sensor + generic.
@@ -906,7 +917,7 @@ func TestCompositeRemoteResourceBecomesComposite(t *testing.T) {
 func TestCompositeRemoteResourceBecomesSingleAPI(t *testing.T) {
 	for _, keepAPI := range []resource.API{sensor.API, generic.API} {
 		t.Run(keepAPI.SubtypeName, func(t *testing.T) {
-			logger := logging.NewTestLogger(t)
+			logger := logging.NewInMemoryLogger(t)
 			ctx := context.Background()
 
 			// singleModel serves only keepAPI; the composite model serves sensor + generic.
@@ -1101,7 +1112,7 @@ func TestCompositeRemoteResource(t *testing.T) {
 // API, matching a local composite. Status() expands a composite the same way ResourceNames does, and
 // each status carries the one node's state.
 func TestCompositeRemoteMachineStatusPerAPI(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 	model := registerComboModel(t, "composite-sensor-remote-status", nil)
 
@@ -1139,7 +1150,7 @@ func TestCompositeRemoteMachineStatusPerAPI(t *testing.T) {
 // TestCompositeRemoteResourceAsDependency asserts a local resource can depend on a composite served by a
 // remote and resolve it under each of its APIs through the remote.
 func TestCompositeRemoteResourceAsDependency(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 	model := registerComboModel(t, "remote-dep-combo", nil)
 
@@ -1181,7 +1192,7 @@ func TestCompositeRemoteResourceAsDependency(t *testing.T) {
 // TestWeakDependencyOnRemoteComposite asserts a weak dependency matches a composite served
 // by a remote under its served API; weak-dep resolution iterates remote resources too.
 func TestWeakDependencyOnRemoteComposite(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 	model := registerComboModel(t, "remote-weak-combo", nil)
 
@@ -1222,7 +1233,7 @@ func TestWeakDependencyOnRemoteComposite(t *testing.T) {
 // TestOptionalDependencyOnRemoteComposite asserts an optional dependency on a composite served by a
 // remote resolves it under each API through the remote.
 func TestOptionalDependencyOnRemoteComposite(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 	model := registerComboModel(t, "remote-optional-combo", nil)
 
@@ -1265,7 +1276,7 @@ func TestOptionalDependencyOnRemoteComposite(t *testing.T) {
 // TestServiceConfiguredCompositeKinematicResolvesInFrameSystem. A composite served by a frame-connected
 // remote must still resolve its kinematics in main's frame system, as the prefixed name.
 func TestServiceConfiguredCompositeKinematicResolvesInFrameSystemOnRemote(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	model := resource.NewModel("acme", "test", "fs-service-combo-remote")

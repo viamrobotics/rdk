@@ -3,7 +3,10 @@ package inject
 import (
 	"context"
 
+	commonpb "go.viam.com/api/common/v1"
+
 	"go.viam.com/rdk/components/gripper"
+	rdkgrpc "go.viam.com/rdk/grpc"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/resource"
 	"go.viam.com/rdk/spatialmath"
@@ -19,12 +22,16 @@ type Gripper struct {
 	GrabFunc               func(ctx context.Context, extra map[string]interface{}) (bool, error)
 	StopFunc               func(ctx context.Context, extra map[string]interface{}) error
 	IsHoldingSomethingFunc func(ctx context.Context, extra map[string]interface{}) (gripper.HoldingStatus, error)
+	SetPercentOpenFunc     func(ctx context.Context, percentOpen float64, extra map[string]interface{}) error
+	PercentOpenFunc        func(ctx context.Context, extra map[string]interface{}) (float64, error)
+	PropertiesFunc         func(ctx context.Context, extra map[string]interface{}) (gripper.Properties, error)
 	IsMovingFunc           func(context.Context) (bool, error)
 	CloseFunc              func(ctx context.Context) error
 	GeometriesFunc         func(ctx context.Context) ([]spatialmath.Geometry, error)
 	KinematicsFunc         func(ctx context.Context) (referenceframe.Model, error)
 	CurrentInputsFunc      func(ctx context.Context) ([]referenceframe.Input, error)
 	GoToInputsFunc         func(ctx context.Context, inputSteps ...[]referenceframe.Input) error
+	Get3DModelsFunc        func(ctx context.Context, extra map[string]interface{}) (map[string]*commonpb.Mesh, error)
 }
 
 // NewGripper returns a new injected gripper.
@@ -59,6 +66,30 @@ func (g *Gripper) IsHoldingSomething(ctx context.Context, extra map[string]inter
 		return g.Gripper.IsHoldingSomething(ctx, extra)
 	}
 	return g.IsHoldingSomethingFunc(ctx, extra)
+}
+
+// SetPercentOpen calls the injected SetPercentOpen or the real version.
+func (g *Gripper) SetPercentOpen(ctx context.Context, percentOpen float64, extra map[string]interface{}) error {
+	if g.SetPercentOpenFunc == nil {
+		return g.Gripper.SetPercentOpen(ctx, percentOpen, extra)
+	}
+	return g.SetPercentOpenFunc(ctx, percentOpen, extra)
+}
+
+// PercentOpen calls the injected PercentOpen or the real version.
+func (g *Gripper) PercentOpen(ctx context.Context, extra map[string]interface{}) (float64, error) {
+	if g.PercentOpenFunc == nil {
+		return g.Gripper.PercentOpen(ctx, extra)
+	}
+	return g.PercentOpenFunc(ctx, extra)
+}
+
+// Properties calls the injected Properties or the real version.
+func (g *Gripper) Properties(ctx context.Context, extra map[string]interface{}) (gripper.Properties, error) {
+	if g.PropertiesFunc == nil {
+		return g.Gripper.Properties(ctx, extra)
+	}
+	return g.PropertiesFunc(ctx, extra)
 }
 
 // Stop calls the injected Stop or the real version.
@@ -137,4 +168,16 @@ func (g *Gripper) Status(ctx context.Context) (map[string]interface{}, error) {
 		return g.Gripper.Status(ctx)
 	}
 	return map[string]interface{}{}, nil
+}
+
+// Get3DModels calls the injected Get3DModels or the real version, which answers Unimplemented when
+// the embedded gripper has no models of its own.
+func (g *Gripper) Get3DModels(ctx context.Context, extra map[string]interface{}) (map[string]*commonpb.Mesh, error) {
+	if g.Get3DModelsFunc != nil {
+		return g.Get3DModelsFunc(ctx, extra)
+	}
+	if modeled, ok := g.Gripper.(resource.Modeled3D); ok {
+		return modeled.Get3DModels(ctx, extra)
+	}
+	return nil, rdkgrpc.UnimplementedError
 }

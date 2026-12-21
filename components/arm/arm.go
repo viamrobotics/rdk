@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"time"
 
-	commonpb "go.viam.com/api/common/v1"
 	pb "go.viam.com/api/component/arm/v1"
 
 	"go.viam.com/rdk/data"
@@ -178,7 +177,7 @@ type Arm interface {
 	JointPositions(ctx context.Context, extra map[string]interface{}) ([]referenceframe.Input, error)
 
 	// Get3DModels returns the 3D models of the arm.
-	Get3DModels(ctx context.Context, extra map[string]interface{}) (map[string]*commonpb.Mesh, error)
+	resource.Modeled3D
 
 	// Properties returns which optional features the arm supports.
 	Properties(ctx context.Context, extra map[string]interface{}) (Properties, error)

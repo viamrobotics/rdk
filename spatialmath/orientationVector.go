@@ -132,8 +132,8 @@ func (ov *OrientationVector) Quaternion() quat.Number {
 	// make sure OrientationVector is normalized first
 	ov.Normalize()
 
-	// acos(rz) ranges from 0 (north pole) to pi (south pole)
-	lat := math.Acos(ov.OZ)
+	// atan2(hypot(x, y), z) ranges from 0 (north pole) to pi (south pole) with full precision near the poles
+	lat := math.Atan2(math.Hypot(ov.OX, ov.OY), ov.OZ)
 
 	// atan x/y removes some sign information so we use atan2 to do it properly
 	lon := math.Atan2(ov.OY, ov.OX)

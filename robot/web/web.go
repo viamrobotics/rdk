@@ -99,6 +99,10 @@ type Service interface {
 
 	RequestCounter() *RequestCounter
 
+	// ProxyCallerStats returns the counts of calls carrying viam-proxy-caller metadata that
+	// user_permissions allowed or rejected.
+	ProxyCallerStats() *ProxyCallerStats
+
 	ModPeerConnTracker() *grpc.ModPeerConnTracker
 }
 
@@ -135,6 +139,7 @@ type webService struct {
 	modWorkers   sync.WaitGroup
 
 	requestCounter     RequestCounter
+	proxyCallerStats   *ProxyCallerStats
 	modPeerConnTracker *grpc.ModPeerConnTracker
 
 	// userPermsAuth is the authorizer for the current user_permissions config; nil
@@ -211,7 +216,7 @@ func (svc *webService) UpdateUserPermissions(userPerms []config.UserPermission) 
 		if !checked {
 			continue
 		}
-		if newAuth != nil && !newAuth.allowed(ss.id, ss.fullMethod, resourceName) {
+		if newAuth != nil && !newAuth.allowed(ss.caller, ss.fullMethod, resourceName) {
 			ss.revoke()
 		}
 	}
@@ -221,11 +226,11 @@ func (svc *webService) UpdateUserPermissions(userPerms []config.UserPermission) 
 	streamServer := svc.streamServer
 	svc.mu.Unlock()
 	if streamServer != nil {
-		streamServer.RemoveUnauthorizedStreams(func(id grpc.Identity, name string) bool {
+		streamServer.RemoveUnauthorizedStreams(func(caller grpc.Caller, name string) bool {
 			if newAuth == nil {
 				return true
 			}
-			return newAuth.allowed(id, addStreamMethod, name)
+			return newAuth.allowed(caller, addStreamMethod, name)
 		})
 	}
 }
@@ -245,8 +250,10 @@ func New(r robot.LocalRobot, logger logging.Logger, opts ...Option) Service {
 		modPeerConnTracker: grpc.NewModPeerConnTracker(),
 		opts:               wOpts,
 		requestCounter:     RequestCounter{logger: logger},
+		proxyCallerStats:   newProxyCallerStats(logger),
 	}
 	webSvc.requestCounter.ensureLimit()
+	webSvc.requestCounter.initMetrics()
 	return webSvc
 }
 
@@ -695,6 +702,12 @@ func (svc *webService) RequestCounter() *RequestCounter {
 	return &svc.requestCounter
 }
 
+// ProxyCallerStats returns the counts of calls carrying viam-proxy-caller metadata that
+// user_permissions allowed or rejected.
+func (svc *webService) ProxyCallerStats() *ProxyCallerStats {
+	return svc.proxyCallerStats
+}
+
 // ModPeerConnTracker returns the ModPeerConnTracker object.
 func (svc *webService) ModPeerConnTracker() *grpc.ModPeerConnTracker {
 	return svc.modPeerConnTracker
@@ -786,6 +799,11 @@ func (svc *webService) initRPCOptions(listenerTCPAddr *net.TCPAddr, options webo
 	// arbitrary client-to-server metadata
 	unaryInterceptors = append(unaryInterceptors, metadata.ViamClientToServerMetadataUnaryServerInterceptor)
 	streamInterceptors = append(streamInterceptors, metadata.ViamClientToServerMetadataStreamServerInterceptor)
+
+	// Innermost, so a stream's first message reaches it as the handler's typed request. Only this
+	// server marks direct-proxy calls: module calls come from local resources.
+	unaryInterceptors = append(unaryInterceptors, svc.directProxyUnaryInterceptor)
+	streamInterceptors = append(streamInterceptors, svc.directProxyStreamInterceptor)
 
 	rpcOpts = append(
 		rpcOpts,
@@ -993,6 +1011,12 @@ func (svc *webService) foreignServiceHandler(srv interface{}, stream googlegrpc.
 	// To have the spans of custom API calls attributed with resource names, tag it here directly.
 	if span := trace.FromContext(stream.Context()); span.IsRecording() {
 		span.SetAttributes(attribute.String("viam.resource.name", fqName.Name))
+	}
+
+	if call := grpc.DirectProxyCallFromContext(stream.Context()); call != nil {
+		if remote, err := svc.r.RemoteBySimpleName(fqName.Name); err == nil {
+			call.Set(remote, grpc.IdentityFromContext(stream.Context()))
+		}
 	}
 
 	if fqName.ContainsRemoteNames() {

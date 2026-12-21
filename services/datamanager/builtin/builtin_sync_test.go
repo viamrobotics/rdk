@@ -43,6 +43,11 @@ const (
 	syncIntervalMins = 0.0008
 	syncInterval     = time.Millisecond * 48
 	waitTime         = syncInterval * 4
+	// syncWaitTime bounds waits for a sync which is expected to happen. Capture and sync can be
+	// stalled for seconds at a time on a loaded CI machine, so waiting only waitTime for them
+	// makes the assertion that the sync happened flaky. Waits end as soon as the sync happens,
+	// so a healthy run never waits this long.
+	syncWaitTime = time.Second * 30
 )
 
 // TODO DATA-849: Add a test that validates that the sync interval is accurately respected.
@@ -178,24 +183,30 @@ func TestSyncEnabled(t *testing.T) {
 			// and we can confidently read the capture file without it's contents being modified by the collector
 			c.MaximumCaptureFileSizeBytes = 1
 
+			offline := tc.connStateConstructor == nil || tc.connStateConstructor(nil).(rgrpc.ConnectivityState).GetState() != connectivity.Ready
+			canSync := !offline && tc.cloudConnectionErr == nil
+
 			b, err := New(context.Background(), deps, config, dataSyncServiceClientConstructor, logger)
 			test.That(t, err, test.ShouldBeNil)
 			defer b.Close(context.Background())
 			t.Logf("waiting for data capture to write a data capture file %s", time.Now())
 			waitForCaptureFilesToExceedNFiles(tmpDir, 0, logger)
 			t.Logf("got a file %s", time.Now())
-			wait := time.After(waitTime)
-			t.Logf("waiting up to %s for a file to be uploaded", waitTime)
+			shouldSyncAtStart := !tc.syncStartDisabled && canSync
+			firstWaitTime := waitTime
+			if shouldSyncAtStart {
+				firstWaitTime = syncWaitTime
+			}
+			t.Logf("waiting up to %s for a file to be uploaded", firstWaitTime)
 			select {
-			case <-wait:
+			case <-time.After(firstWaitTime):
 			case <-firstCalledCtx.Done():
 			}
 
-			offline := tc.connStateConstructor == nil || tc.connStateConstructor(nil).(rgrpc.ConnectivityState).GetState() != connectivity.Ready
-			if tc.syncStartDisabled || offline || tc.cloudConnectionErr != nil {
-				test.That(t, firstCalledCtx.Err(), test.ShouldBeNil)
-			} else {
+			if shouldSyncAtStart {
 				test.That(t, firstCalledCtx.Err(), test.ShouldBeError, context.Canceled)
+			} else {
+				test.That(t, firstCalledCtx.Err(), test.ShouldBeNil)
 			}
 
 			// Set up service end config.
@@ -205,16 +216,21 @@ func TestSyncEnabled(t *testing.T) {
 			secondReconfigure.Store(true)
 
 			waitForCaptureFilesToExceedNFiles(tmpDir, 0, logger)
-			wait = time.After(waitTime)
+			shouldSyncAtEnd := !tc.syncEndDisabled && canSync
+			secondWaitTime := waitTime
+			if shouldSyncAtEnd {
+				secondWaitTime = syncWaitTime
+			}
+			t.Logf("waiting up to %s for a file to be uploaded", secondWaitTime)
 			select {
-			case <-wait:
+			case <-time.After(secondWaitTime):
 			case <-secondCalledCtx.Done():
 			}
 
-			if tc.syncEndDisabled || offline || tc.cloudConnectionErr != nil {
-				test.That(t, secondCalledCtx.Err(), test.ShouldBeNil)
-			} else {
+			if shouldSyncAtEnd {
 				test.That(t, secondCalledCtx.Err(), test.ShouldBeError, context.Canceled)
+			} else {
+				test.That(t, secondCalledCtx.Err(), test.ShouldBeNil)
 			}
 		})
 	}

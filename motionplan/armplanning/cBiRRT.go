@@ -42,7 +42,7 @@ type cBiRRTMotionPlanner struct {
 	// topoMetric is psc.topoProjectionMetric() built once: constrainNear
 	// consults it on every failed extend step, and rebuilding the per-frame
 	// evaluators each time is pure overhead. Nil when the request carries no
-	// orientation constraints.
+	// orientation or relative-pose constraints.
 	topoMetric motionplan.StateFSMetric
 
 	// rnd drives sampling. Defaults to the shared PlanContext rand; racing
@@ -322,16 +322,16 @@ func (mp *cBiRRTMotionPlanner) constrainNear(
 		return target
 	}
 
-	// Projection must keep every target on the orientation manifold (that is
+	// Projection must keep every target on the constraint manifold (that is
 	// the "constrained" in cBiRRT - even a collision-failed arc may aim at an
-	// off-band target, since the walk stops before checking it). But when the
+	// off-manifold target, since the walk stops before checking it). But when the
 	// target already scores 0, nlopt's stopval returns the seed untouched, so
 	// gate the solve on one cheap metric evaluation and reuse the failure
 	// point from the check above instead.
 	if mp.topoMetric != nil && mp.topoMetric(&motionplan.StateFS{FS: mp.pc.fs, Configuration: target}) > 0 {
-		projected := mp.psc.projectToOrientationBand(ctx, mp.fastGradDescent, mp.topoMetric, target)
+		projected := mp.psc.projectOntoConstraints(ctx, mp.fastGradDescent, mp.topoMetric, target)
 		if projected == nil {
-			mp.logger.Debugf("constrainNear: orientation projection failed")
+			mp.logger.Debugf("constrainNear: constraint projection failed")
 			return nil
 		}
 		if debugConstrainNear {
@@ -458,11 +458,11 @@ func (mp *cBiRRTMotionPlanner) sample(rSeed *node, sampleNum int) (*node, error)
 // it; a deterministic retreat chain lets the search connect to the corridor
 // high in open space instead, with the descent already validated.
 func (mp *cBiRRTMotionPlanner) seedGoalRetreatCorridors(ctx context.Context, rrtMaps *rrtMaps) []*node {
-	if len(mp.psc.goal) != 1 {
+	if len(mp.psc.goalInWorld) != 1 {
 		return nil
 	}
 	var frame string
-	for f := range mp.psc.goal {
+	for f := range mp.psc.goalInWorld {
 		frame = f
 	}
 

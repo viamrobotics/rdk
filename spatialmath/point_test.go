@@ -27,3 +27,25 @@ func TestPointAlmostEqual(t *testing.T) {
 	test.That(t, original.(*point).almostEqual(good), test.ShouldBeTrue)
 	test.That(t, original.(*point).almostEqual(bad), test.ShouldBeFalse)
 }
+
+func TestPointVsRotatedBoxDistance(t *testing.T) {
+	pose := NewPose(r3.Vector{X: 5, Y: -3, Z: 2}, &OrientationVectorDegrees{OX: 1, OY: 2, OZ: 3, Theta: 37})
+	g, err := NewBox(pose, r3.Vector{X: 100, Y: 60, Z: 20}, "")
+	test.That(t, err, test.ShouldBeNil)
+	b := g.(*box)
+
+	// 9 mm inside, closest to the +Z face
+	inside := Compose(pose, NewPoseFromPoint(r3.Vector{X: 10, Y: 5, Z: 1})).Point()
+	test.That(t, pointVsBoxDistance(inside, b), test.ShouldAlmostEqual, -9)
+
+	// 5 mm outside the +X face
+	outside := Compose(pose, NewPoseFromPoint(r3.Vector{X: 55, Y: 5, Z: 1})).Point()
+	test.That(t, pointVsBoxDistance(outside, b), test.ShouldAlmostEqual, 5)
+
+	// a sphere fully inside the rotated box is encompassed by it
+	s, err := NewSphere(NewPoseFromPoint(inside), 8, "")
+	test.That(t, err, test.ShouldBeNil)
+	encompassed, err := s.EncompassedBy(b)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, encompassed, test.ShouldBeTrue)
+}

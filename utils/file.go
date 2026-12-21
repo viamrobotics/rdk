@@ -1,7 +1,9 @@
 package utils
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -10,7 +12,19 @@ import (
 	"time"
 
 	"go.viam.com/utils"
+	"go.viam.com/utils/artifact"
 )
+
+// AtomicStoreCleanup wraps artifact.AtomicStore and removes the temp file left behind on a
+// failed rename.
+func AtomicStoreCleanup(path string, r io.Reader, hash string) error {
+	err := artifact.AtomicStore(path, r, hash)
+	var renameErr *artifact.RenameError
+	if errors.As(err, &renameErr) {
+		utils.UncheckedError(os.Remove(renameErr.TempPath))
+	}
+	return err
+}
 
 // ResolveFile returns the path of the given file relative to the root
 // of the codebase. For example, if this file currently
