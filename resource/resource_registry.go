@@ -346,8 +346,9 @@ func apiIsKinematic(api API) bool {
 
 // RegisterMultiAPI registers one model that serves one or more APIs. The single constructor is
 // registered under every API (so LookupRegistration finds it for any of them), and the API set is
-// recorded for models serving more than one. It panics on an empty API list, and on a model serving
-// more than one kinematic API, which the frame system cannot yet combine accurately (RSDK-14905).
+// recorded for models serving more than one. It panics on an empty API list, on an API listed more than
+// once, and on a model serving more than one kinematic API, which the frame system cannot yet combine
+// accurately (RSDK-14905).
 //
 // For a model serving more than one API the constructor is wrapped so its result is always a
 // MultiAPIResource. An author may return one struct implementing every API, and the wrapper composes it
@@ -358,7 +359,12 @@ func RegisterMultiAPI[ResourceT Resource, ConfigT ConfigValidator](apis []API, m
 		panic(errors.Errorf("RegisterMultiAPI requires at least one api for model: %q", model))
 	}
 	kinematic := 0
+	seen := make(map[API]bool, len(apis))
 	for _, api := range apis {
+		if seen[api] {
+			panic(errors.Errorf("model %q lists api %q more than once in RegisterMultiAPI", model, api))
+		}
+		seen[api] = true
 		if apiIsKinematic(api) {
 			kinematic++
 		}
