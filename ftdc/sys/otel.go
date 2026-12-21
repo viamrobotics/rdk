@@ -17,7 +17,8 @@ const (
 	// NetworkSocketQueueLengthMetric is the total length of all socket queues, labeled by transport
 	// and direction. It is only reported on linux.
 	NetworkSocketQueueLengthMetric = "viam.network.socket.queue.length"
-	// NetworkUDPDropsMetric counts datagrams dropped by UDP sockets. It is only reported on linux.
+	// NetworkUDPDropsMetric is the number of datagrams dropped by the UDP sockets that are currently
+	// open, so it falls when one of them closes. It is only reported on linux.
 	NetworkUDPDropsMetric = "viam.network.udp.drops"
 
 	// ModuleNameAttribute is the name of the module a process metric describes. It is omitted for
@@ -121,7 +122,9 @@ func RegisterNetworkMetrics() (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	udpDrops, err := counter(NetworkUDPDropsMetric, "{packet}", "Datagrams dropped by UDP sockets.")
+	udpDrops, err := meter.Int64ObservableGauge(NetworkUDPDropsMetric,
+		metric.WithUnit("{packet}"),
+		metric.WithDescription("Datagrams dropped by the UDP sockets that are currently open."))
 	if err != nil {
 		return nil, err
 	}
