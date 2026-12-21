@@ -664,7 +664,7 @@ func evaluateIkOptions(graph *weightedBipartiteGraph) unitOfWork {
 					layer.IK.SeedCacheSearches++
 				}
 			}
-			// layer.logger.SetLevel(logging.INFO)
+			layer.logger.SetLevel(logging.INFO)
 		}
 
 		if ikSeed == nil {
