@@ -206,7 +206,7 @@ func TestCompositeDependencyResolvesAllAPIs(t *testing.T) {
 	test.That(t, err, test.ShouldBeNil)
 }
 
-func TestCompositeDependencyByBareName(t *testing.T) {
+func TestConstructorResolvesCompositeDependencyByBareName(t *testing.T) {
 	logger := logging.NewTestLogger(t)
 	ctx := context.Background()
 	comboModel := registerComboModel(t, "composite-bare-name-dep", nil)

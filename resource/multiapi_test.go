@@ -498,50 +498,72 @@ func TestNamedFromProvider(t *testing.T) {
 	test.That(t, IsNotFoundError(err), test.ShouldBeTrue)
 }
 
-func TestNamedFromProviderOnDependencies(t *testing.T) {
+func TestBareNameLookupOnDependencies(t *testing.T) {
 	RegisterAPI[testSens](testSensAPI, APIRegistration[testSens]{})
 	defer DeregisterAPI(testSensAPI)
 
 	c := &combo{Named: NewName(testCamAPI, "combo").AsNamed()}
 	single := &combo{Named: NewName(testSensAPI, "single").AsNamed()}
+	local := &combo{Named: NewName(testSensAPI, "both").AsNamed()}
 	remote := &combo{Named: NewName(testSensAPI, "far").AsNamed()}
 	deps := Dependencies{
 		NewName(testCamAPI, "combo"):                     c,
 		NewName(testSensAPI, "combo"):                    c,
 		NewName(testSensAPI, "single"):                   single,
+		NewName(testSensAPI, "both"):                     local,
+		{API: testSensAPI, Remote: "r1", Name: "both"}:   remote,
 		{API: testSensAPI, Remote: "r1", Name: "far"}:    remote,
 		{API: testSensAPI, Remote: "r1", Name: "shared"}: remote,
 		{API: testSensAPI, Remote: "r2", Name: "shared"}: remote,
 	}
 
-	res, err := NamedFromProvider(deps, "combo")
-	test.That(t, err, test.ShouldBeNil)
-	composite, ok := res.(MultiAPIResource)
-	test.That(t, ok, test.ShouldBeTrue)
-	test.That(t, composite.APIs(), test.ShouldResemble, []API{testCamAPI, testSensAPI})
-	test.That(t, composite.Name(), test.ShouldResemble, NewName(testCamAPI, "combo"))
-	sens, err := AsType[testSens](res)
-	test.That(t, err, test.ShouldBeNil)
-	test.That(t, sens, test.ShouldEqual, c)
+	t.Run("composite returns one handle serving every API", func(t *testing.T) {
+		res, err := NamedFromProvider(deps, "combo")
+		test.That(t, err, test.ShouldBeNil)
+		composite, ok := res.(MultiAPIResource)
+		test.That(t, ok, test.ShouldBeTrue)
+		test.That(t, composite.APIs(), test.ShouldResemble, []API{testCamAPI, testSensAPI})
+		test.That(t, composite.Name(), test.ShouldResemble, NewName(testCamAPI, "combo"))
+		sens, err := AsType[testSens](res)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, sens, test.ShouldEqual, c)
+	})
 
-	res, err = NamedFromProvider(deps, "single")
-	test.That(t, err, test.ShouldBeNil)
-	test.That(t, res, test.ShouldEqual, single)
+	t.Run("single API resource is returned unwrapped", func(t *testing.T) {
+		res, err := NamedFromProvider(deps, "single")
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, res, test.ShouldEqual, single)
+	})
 
-	// a bare name finds a remote resource when only one remote has it
-	res, err = NamedFromProvider(deps, "far")
-	test.That(t, err, test.ShouldBeNil)
-	test.That(t, res, test.ShouldEqual, remote)
-	res, err = NamedFromProvider(deps, "r1:shared")
-	test.That(t, err, test.ShouldBeNil)
-	test.That(t, res, test.ShouldEqual, remote)
-	_, err = NamedFromProvider(deps, "shared")
-	test.That(t, err, test.ShouldNotBeNil)
-	test.That(t, err.Error(), test.ShouldContainSubstring, "more than one remote resources")
+	t.Run("local resource wins over a remote with the same name", func(t *testing.T) {
+		res, err := NamedFromProvider(deps, "both")
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, res, test.ShouldEqual, local)
+	})
 
-	_, err = NamedFromProvider(deps, "nope")
-	test.That(t, err, test.ShouldNotBeNil)
-	test.That(t, err.Error(), test.ShouldEqual, "Resource missing from dependencies. Resource: nope")
+	t.Run("name on exactly one remote is found", func(t *testing.T) {
+		res, err := NamedFromProvider(deps, "far")
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, res, test.ShouldEqual, remote)
+	})
+
+	t.Run("name on two remotes is found when the remote is given", func(t *testing.T) {
+		res, err := NamedFromProvider(deps, "r1:shared")
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, res, test.ShouldEqual, remote)
+	})
+
+	t.Run("name on two remotes is a clash when no remote is given", func(t *testing.T) {
+		_, err := NamedFromProvider(deps, "shared")
+		test.That(t, err, test.ShouldNotBeNil)
+		test.That(t, err.Error(), test.ShouldContainSubstring, "more than one remote resources")
+	})
+
+	t.Run("unknown name is not found", func(t *testing.T) {
+		_, err := NamedFromProvider(deps, "nope")
+		test.That(t, err, test.ShouldNotBeNil)
+		test.That(t, err.Error(), test.ShouldEqual, "Resource missing from dependencies. Resource: nope")
+	})
 }
 
 func TestProviderUnwrapsComposite(t *testing.T) {

@@ -140,9 +140,7 @@ func (d Dependencies) GetResource(name Name) (Resource, error) {
 	return d.Lookup(name)
 }
 
-// Lookup searches for a given dependency by name. An API-less name (see SimpleName) resolves to the one
-// resource with that simple name, which for a composite is a single handle serving every API it was
-// depended on under.
+// Lookup searches for a given dependency by name.
 func (d Dependencies) Lookup(name Name) (Resource, error) {
 	if name.API == (API{}) {
 		return d.lookupSimpleName(name)
@@ -171,37 +169,40 @@ func (d Dependencies) Lookup(name Name) (Resource, error) {
 }
 
 func (d Dependencies) lookupSimpleName(name Name) (Resource, error) {
-	byRemote := map[string]map[API]Resource{}
+	const local = ""
+	matches := map[string]map[API]Resource{}
 	for depName, depRes := range d {
 		if depName.Name != name.Name {
 			continue
 		}
-		if byRemote[depName.Remote] == nil {
-			byRemote[depName.Remote] = map[API]Resource{}
+		if matches[depName.Remote] == nil {
+			matches[depName.Remote] = map[API]Resource{}
 		}
-		byRemote[depName.Remote][depName.API] = depRes
+		matches[depName.Remote][depName.API] = depRes
 	}
+
 	remote := name.Remote
-	if _, ok := byRemote[remote]; !ok && remote == "" {
-		if len(byRemote) > 1 {
+	if _, hasLocal := matches[local]; remote == local && !hasLocal {
+		remotes := slices.Collect(maps.Keys(matches))
+		if len(remotes) > 1 {
 			return nil, utils.NewRemoteResourceClashError(name.Name)
 		}
-		for onlyRemote := range byRemote {
-			remote = onlyRemote
+		if len(remotes) == 1 {
+			remote = remotes[0]
 		}
 	}
-	byAPI := byRemote[remote]
-	switch len(byAPI) {
+
+	byAPI := matches[remote]
+	apis := slices.Collect(maps.Keys(byAPI))
+	SortAPIs(apis)
+	switch len(apis) {
 	case 0:
 		return nil, errors.Errorf("Resource missing from dependencies. Resource: %s", name.ShortName())
 	case 1:
-		for _, res := range byAPI {
-			return res, nil
-		}
+		return byAPI[apis[0]], nil
+	default:
+		return NewMultiAPIResource(Name{API: apis[0], Remote: remote, Name: name.Name}, byAPI), nil
 	}
-	apis := slices.Collect(maps.Keys(byAPI))
-	SortAPIs(apis)
-	return NewMultiAPIResource(Name{API: apis[0], Remote: remote, Name: name.Name}, byAPI), nil
 }
 
 // An RPCAPI provides RPC information about a particular API.
