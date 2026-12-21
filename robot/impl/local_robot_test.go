@@ -2303,19 +2303,31 @@ func TestOrphanedResources(t *testing.T) {
 		test.That(t, err, test.ShouldNotBeNil)
 
 		// Assert that restoring the testmodule binary makes h start working again
-		// after the auto-restart code succeeds.
+		// after the auto-restart code succeeds. This can take a while: the restart
+		// loop only retries every oueRestartInterval (5s), and a freshly-forked
+		// module process can be slow to start listening on its socket when the CI
+		// machine is under load, so allow a generous window here to avoid flakiness.
 		err = os.Rename(testPath+".disabled", testPath)
 		test.That(t, err, test.ShouldBeNil)
-		testutils.WaitForAssertionWithSleep(t, time.Second, 20, func(tb testing.TB) {
+		testutils.WaitForAssertionWithSleep(t, time.Second, 100, func(tb testing.TB) {
 			tb.Helper()
 			test.That(tb, logs.FilterMessage("Module resources to be re-added after module restart").Len(),
 				test.ShouldEqual, 1)
 		})
 
-		h, err = r.ResourceByName(generic.Named("h"))
-		test.That(t, err, test.ShouldBeNil)
-		_, err = h.DoCommand(ctx, map[string]any{"command": "get_num_reconfigurations"})
-		test.That(t, err, test.ShouldBeNil)
+		// That log is emitted before the orphaned resources are handed back to the
+		// robot and rebuilt, so poll until 'h' is usable again.
+		testutils.WaitForAssertionWithSleep(t, time.Second, 20, func(tb testing.TB) {
+			tb.Helper()
+			res, err := r.ResourceByName(generic.Named("h"))
+			test.That(tb, err, test.ShouldBeNil)
+			if err != nil {
+				return
+			}
+			h = res
+			_, err = res.DoCommand(ctx, map[string]any{"command": "get_num_reconfigurations"})
+			test.That(tb, err, test.ShouldBeNil)
+		})
 
 		// Assert that replacing testmodule binary with disguised simplemodule
 		// binary and killing testmodule orphans helper 'h' (not reachable), as
@@ -2330,8 +2342,11 @@ func TestOrphanedResources(t *testing.T) {
 		// Wait for the new restart attempt in logs. This is the second such log:
 		// the first came from the successful testmodule restart above, so we must
 		// wait for the count to reach 2 to know the disguised-simplemodule restart
-		// has actually happened.
-		testutils.WaitForAssertionWithSleep(t, time.Second, 20, func(tb testing.TB) {
+		// has actually happened. This crash comes seconds after the restart above, so
+		// the restart loop first waits out the rest of oueRestartInterval (5s) and
+		// every failed attempt costs another 5s; keep the window as generous as the
+		// one above.
+		testutils.WaitForAssertionWithSleep(t, time.Second, 100, func(tb testing.TB) {
 			tb.Helper()
 			test.That(tb, logs.FilterMessage("Module resources to be re-added after module restart").Len(),
 				test.ShouldBeGreaterThanOrEqualTo, 2)
@@ -2344,6 +2359,9 @@ func TestOrphanedResources(t *testing.T) {
 			tb.Helper()
 			_, err := r.ResourceByName(generic.Named("h"))
 			test.That(tb, err, test.ShouldNotBeNil)
+			if err == nil {
+				return
+			}
 			test.That(tb, err.Error(), test.ShouldContainSubstring, `resource rdk:component:generic/h not available`)
 		})
 
