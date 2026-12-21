@@ -689,6 +689,9 @@ func getSolutions(ctx context.Context, psc *PlanSegmentContext, logger logging.L
 	var solveMeta []ik.SeedSolveMetaData
 	var solveErrorLock sync.Mutex
 
+	jointGroups := psc.motionChains.independentJointGroups()
+	var ikSolutions []*referenceframe.LinearInputs
+
 	// Spawn the IK solver to generate solutions until done
 	utils.PanicCapturingGo(func() {
 		// This channel close doubles as signaling that the goroutine has exited.
@@ -724,12 +727,21 @@ solutionLoop:
 				cancel()
 				break solutionLoop
 			}
+			if jointGroups != nil {
+				if inputs, err := psc.pc.lis.FloatsToInputs(stepSolution.Configuration); err == nil {
+					ikSolutions = append(ikSolutions, inputs)
+				}
+			}
 			solvingState.process(ctx, stepSolution)
 			if solvingState.shouldStopEarly() {
 				cancel()
 				// we don't exit the loop to get the last solutions so we don't waste them
 			}
 		}
+	}
+
+	for _, combined := range combineAcrossGoals(psc.start, ikSolutions, jointGroups) {
+		solvingState.process(ctx, &ik.Solution{Configuration: combined.GetLinearizedInputs(), Meta: "combined"})
 	}
 
 	solveErrorLock.Lock()
