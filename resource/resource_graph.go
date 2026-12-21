@@ -600,7 +600,7 @@ func (g *Graph) ReindexComposite(name Name) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if node, ok := g.nodes.Get(name); ok {
-		g.nodes.reindexCompositeAPIs(name, node)
+		g.indexComposite(name, node)
 	}
 }
 
@@ -927,7 +927,7 @@ func (g *Graph) addNode(name Name, node *GraphNode) error {
 		g.nodes.UpdateSimpleName(name, prevPrefix, val)
 		// Index now: replacing an uninitialized placeholder with its configured node is where the model,
 		// and thus the API set, first becomes known.
-		g.nodes.reindexCompositeAPIs(name, val)
+		g.indexComposite(name, val)
 		// The model just became known, so the node may now be a composite. Its FTDC section was added
 		// under the placeholder's label, so re-key it if the label changed.
 		if g.ftdc != nil {
@@ -943,7 +943,6 @@ func (g *Graph) addNode(name Name, node *GraphNode) error {
 		g.ftdc.Add(LogName(name, compositeAPIsForNode(node)), node)
 	}
 	g.nodes.Set(name, node)
-	g.nodes.reindexCompositeAPIs(name, node)
 
 	if _, ok := g.transitiveClosureMatrix[name]; !ok {
 		g.transitiveClosureMatrix[name] = map[Name]int{}
@@ -956,7 +955,28 @@ func (g *Graph) addNode(name Name, node *GraphNode) error {
 		}
 	}
 	g.transitiveClosureMatrix[name][name] = 1
+	g.indexComposite(name, node)
 	return nil
+}
+
+// indexComposite rewrites node's composite index entries, then moves onto node the dependents of any
+// placeholder standing in for another API it serves. Such a placeholder exists when a dependent named
+// that API before the composite, or its API set, was known. Callers must hold g.mu.
+func (g *Graph) indexComposite(name Name, node *GraphNode) {
+	g.nodes.reindexCompositeAPIs(name, node)
+	for _, api := range compositeAPIsForNode(node) {
+		served := name.AsAPI(api)
+		placeholder, ok := g.nodes.Get(served)
+		if served == name || !ok || !placeholder.isPlaceholder() {
+			continue
+		}
+		for _, dependent := range g.getAllChildrenOf(served) {
+			if err := g.addChild(dependent, name); err != nil {
+				g.logger.Errorw("error moving dependent onto composite", "name", dependent, "composite", name, "error", err)
+			}
+		}
+		g.remove(served)
+	}
 }
 
 // AddChild add a dependency to a parent, create the parent if it doesn't exists yet.
@@ -1254,6 +1274,14 @@ func (g *Graph) ResolveDependencies(logger logging.Logger) error {
 					return Name{}, false
 				}
 				if resName, err := NewFromString(dep); err == nil {
+					if owner, ok := g.compositeOwner(resName); ok {
+						resName = owner
+					}
+					if resName == nodeName {
+						allErrs = multierr.Combine(allErrs, errors.Errorf("node cannot depend on itself: %q", nodeName))
+						logger.Errorw("node cannot depend on itself", "name", nodeName)
+						return Name{}, false
+					}
 					return resName, true
 				}
 
@@ -1318,6 +1346,30 @@ func (g *Graph) ResolveDependencies(logger logging.Logger) error {
 		}
 	}
 	return allErrs
+}
+
+// compositeOwner returns the name a composite's node is keyed under, given the full name of another API
+// it serves. It reports false when name has a node of its own, or when no single composite serves it.
+// Callers must hold g.mu.
+func (g *Graph) compositeOwner(name Name) (Name, bool) {
+	if _, ok := g.nodes.Get(name); ok {
+		return Name{}, false
+	}
+	var owner Name
+	found := false
+	for candidate, node := range g.nodes.All() {
+		if candidate.Name != name.Name || candidate.Remote != name.Remote || candidate.API == name.API {
+			continue
+		}
+		if node.MarkedForRemoval() || !slices.Contains(compositeAPIsForNode(node), name.API) {
+			continue
+		}
+		if found {
+			return Name{}, false
+		}
+		owner, found = candidate, true
+	}
+	return owner, found
 }
 
 func (g *Graph) isNodeDependingOn(node, child Name) bool {

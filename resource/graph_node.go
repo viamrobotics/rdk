@@ -268,6 +268,14 @@ func (w *GraphNode) IsUninitialized() bool {
 	return w.current == nil
 }
 
+// isPlaceholder reports whether the node was created only because a dependent named it, and has never
+// been given a config or a resource.
+func (w *GraphNode) isPlaceholder() bool {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.current == nil && w.state == NodeStateUnconfigured
+}
+
 // UnsetResource unsets the current resource. This function does not clean up
 // or close the resource and should be used carefully.
 func (w *GraphNode) UnsetResource() {

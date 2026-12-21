@@ -206,6 +206,74 @@ func TestCompositeDependencyResolvesAllAPIs(t *testing.T) {
 	test.That(t, err, test.ShouldBeNil)
 }
 
+// registerComboConsumer registers a generic model that builds only if it resolves the composite "combo"
+// under both of its APIs.
+func registerComboConsumer(t *testing.T, name string) resource.Model {
+	t.Helper()
+	model := resource.NewModel("acme", "test", name)
+	resource.RegisterComponent(generic.API, model,
+		resource.Registration[resource.Resource, resource.NoNativeConfig]{
+			Constructor: func(
+				_ context.Context, deps resource.Dependencies, conf resource.Config, _ logging.Logger,
+			) (resource.Resource, error) {
+				if _, err := sensor.FromProvider(deps, "combo"); err != nil {
+					return nil, err
+				}
+				if _, err := generic.FromProvider(deps, "combo"); err != nil {
+					return nil, err
+				}
+				return &comboSensor{Named: conf.ResourceName().AsNamed()}, nil
+			},
+		})
+	t.Cleanup(func() { resource.Deregister(generic.API, model) })
+	return model
+}
+
+func TestCompositeDependencyByNonConfiguredAPI(t *testing.T) {
+	logger := logging.NewTestLogger(t)
+	ctx := context.Background()
+	comboModel := registerComboModel(t, "composite-other-api-dep", nil)
+	consumerModel := registerComboConsumer(t, "composite-other-api-consumer")
+
+	combo := resource.Config{Name: "combo", API: sensor.API, Model: comboModel}
+	consumer := resource.Config{
+		Name: "consumer", API: generic.API, Model: consumerModel,
+		ImplicitDependsOn: []string{generic.Named("combo").String()},
+	}
+	assertBuilt := func(t *testing.T, r robot.LocalRobot) {
+		t.Helper()
+		for _, name := range []resource.Name{generic.Named("consumer"), sensor.Named("combo"), generic.Named("combo")} {
+			_, err := r.ResourceByName(name)
+			test.That(t, err, test.ShouldBeNil)
+		}
+		names := r.ResourceNames()
+		test.That(t, names, test.ShouldContain, sensor.Named("combo"))
+		test.That(t, names, test.ShouldContain, generic.Named("combo"))
+	}
+
+	t.Run("configured together", func(t *testing.T) {
+		r := setupLocalRobot(t, ctx, &config.Config{Components: []resource.Config{consumer, combo}}, logger)
+		assertBuilt(t, r)
+	})
+
+	t.Run("composite added after its dependent", func(t *testing.T) {
+		r := setupLocalRobot(t, ctx, &config.Config{Components: []resource.Config{consumer}}, logger)
+		_, err := r.ResourceByName(generic.Named("consumer"))
+		test.That(t, err, test.ShouldNotBeNil)
+
+		r.Reconfigure(ctx, &config.Config{Components: []resource.Config{consumer, combo}})
+		assertBuilt(t, r)
+	})
+
+	t.Run("composite names itself", func(t *testing.T) {
+		self := combo
+		self.ImplicitDependsOn = []string{generic.Named("combo").String()}
+		r := setupLocalRobot(t, ctx, &config.Config{Components: []resource.Config{self}}, logger)
+		_, err := r.ResourceByName(sensor.Named("combo"))
+		test.That(t, err, test.ShouldNotBeNil)
+	})
+}
+
 // TestCompositeDependsOnComposite asserts a composite resource can itself depend on another composite,
 // resolving it under each of its APIs, and is in turn advertised under all of its own.
 func TestCompositeDependsOnComposite(t *testing.T) {
