@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/pion/rtp"
-	"go.opentelemetry.io/otel"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.uber.org/zap/zapcore"
@@ -1816,18 +1815,13 @@ func TestFTDCAfterModuleCrash(t *testing.T) {
 
 // TestProcessMetricsAfterModuleCrash asserts that a module's OTel process metrics follow the
 // module's running process across a crash, and stop once the module is removed.
-//
-// It is not parallel because it replaces the global MeterProvider.
 func TestProcessMetricsAfterModuleCrash(t *testing.T) {
 	// Use TCP sockets so the long test name does not overflow the Unix-socket path limit.
 	t.Setenv(rutils.ViamTCPSocketsEnvVar, "true")
 
 	reader := sdkmetric.NewManualReader()
 	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	before := otel.GetMeterProvider()
-	otel.SetMeterProvider(provider)
 	defer func() {
-		otel.SetMeterProvider(before)
 		test.That(t, provider.Shutdown(context.Background()), test.ShouldBeNil)
 	}()
 
@@ -1857,7 +1851,7 @@ func TestProcessMetricsAfterModuleCrash(t *testing.T) {
 	logger := logging.NewTestLogger(t)
 	ctx := context.Background()
 	parentAddr := setupSocketWithRobot(t)
-	mgr := setupModManager(t, ctx, parentAddr, logger, modmanageroptions.Options{UntrustedEnv: false})
+	mgr := setupModManager(t, ctx, parentAddr, logger, modmanageroptions.Options{MeterProvider: provider})
 
 	err := mgr.Add(ctx, config.Module{
 		Name: "test-module",

@@ -70,10 +70,10 @@ func setupMetricsExport(
 	)
 	otel.SetMeterProvider(provider)
 	// The provider's shutdown ends these registrations.
-	if _, err := sys.RegisterProcessMetrics(os.Getpid()); err != nil {
+	if _, err := sys.RegisterProcessMetrics(provider, os.Getpid()); err != nil {
 		logger.Warnw("Failed to report process metrics", "err", err)
 	}
-	if _, err := sys.RegisterNetworkMetrics(); err != nil {
+	if _, err := sys.RegisterNetworkMetrics(provider); err != nil {
 		logger.Debugw("Not reporting network metrics", "err", err)
 	}
 	logger.Infow("Exporting OTLP metrics", "endpoint", u.Redacted(), "env", envName)

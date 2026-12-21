@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/pkg/errors"
+	"go.opentelemetry.io/otel/metric"
 	"go.uber.org/multierr"
 	pb "go.viam.com/api/module/v1"
 	"go.viam.com/utils"
@@ -63,6 +64,7 @@ func NewManager(
 		restartCtxCancel:        restartCtxCancel,
 		packagesDir:             options.PackagesDir,
 		ftdc:                    options.FTDC,
+		meterProvider:           options.MeterProvider,
 		modPeerConnTracker:      options.ModPeerConnTracker,
 		moduleStatusMap:         make(map[string]modulestatus.Status),
 		readyCounts:             make(map[string]uint),
@@ -148,6 +150,7 @@ type Manager struct {
 	restartCtx              context.Context
 	restartCtxCancel        context.CancelFunc
 	ftdc                    *ftdc.FTDC
+	meterProvider           metric.MeterProvider
 
 	// modPeerConnTracker must be updated as modules create/destroy any underlying WebRTC
 	// PeerConnections.
@@ -328,11 +331,12 @@ func (mgr *Manager) add(ctx context.Context, conf config.Module, moduleLogger lo
 	}
 
 	mod := &module{
-		cfg:       conf,
-		dataDir:   moduleDataDir,
-		resources: map[resource.Name]*addedResource{},
-		logger:    moduleLogger,
-		ftdc:      mgr.ftdc,
+		cfg:           conf,
+		dataDir:       moduleDataDir,
+		resources:     map[resource.Name]*addedResource{},
+		logger:        moduleLogger,
+		ftdc:          mgr.ftdc,
+		meterProvider: mgr.meterProvider,
 	}
 
 	if err := mgr.startModule(ctx, mod); err != nil {

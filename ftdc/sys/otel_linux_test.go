@@ -12,7 +12,7 @@ import (
 )
 
 func TestNetworkMetricsSkipUnreadableSockets(t *testing.T) {
-	reader := newTestMeterProvider(t)
+	provider, reader := newTestMeterProvider(t)
 
 	// A proc filesystem that lists UDP sockets but has no TCP socket file to read.
 	procDir := t.TempDir()
@@ -23,7 +23,7 @@ func TestNetworkMetricsSkipUnreadableSockets(t *testing.T) {
 	fs, err := procfs.NewFS(procDir)
 	test.That(t, err, test.ShouldBeNil)
 
-	unregister, err := registerNetworkMetrics(&netStatser{fs})
+	unregister, err := registerNetworkMetrics(provider, &netStatser{fs})
 	test.That(t, err, test.ShouldBeNil)
 	defer unregister()
 

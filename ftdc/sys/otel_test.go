@@ -6,8 +6,8 @@ import (
 	"runtime"
 	"testing"
 
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric/noop"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	semconv "go.opentelemetry.io/otel/semconv/v1.37.0"
@@ -25,17 +25,14 @@ func (p point) attr(key attribute.Key) string {
 	return v.AsString()
 }
 
-func newTestMeterProvider(t *testing.T) *sdkmetric.ManualReader {
+func newTestMeterProvider(t *testing.T) (*sdkmetric.MeterProvider, *sdkmetric.ManualReader) {
 	t.Helper()
 	reader := sdkmetric.NewManualReader()
 	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	before := otel.GetMeterProvider()
-	otel.SetMeterProvider(provider)
 	t.Cleanup(func() {
-		otel.SetMeterProvider(before)
 		test.That(t, provider.Shutdown(context.Background()), test.ShouldBeNil)
 	})
-	return reader
+	return provider, reader
 }
 
 // collect returns the data points of every collected metric by metric name.
@@ -72,11 +69,11 @@ func collect(t *testing.T, reader *sdkmetric.ManualReader) map[string][]point {
 }
 
 func TestRegisterProcessMetrics(t *testing.T) {
-	reader := newTestMeterProvider(t)
+	provider, reader := newTestMeterProvider(t)
 
-	unregisterSelf, err := RegisterProcessMetrics(os.Getpid())
+	unregisterSelf, err := RegisterProcessMetrics(provider, os.Getpid())
 	test.That(t, err, test.ShouldBeNil)
-	unregisterModule, err := RegisterProcessMetrics(os.Getpid(), ModuleNameAttribute.String("mod"))
+	unregisterModule, err := RegisterProcessMetrics(provider, os.Getpid(), ModuleNameAttribute.String("mod"))
 	test.That(t, err, test.ShouldBeNil)
 
 	points := collect(t, reader)
@@ -121,14 +118,14 @@ func TestRegisterProcessMetrics(t *testing.T) {
 }
 
 func TestRegisterProcessMetricsInvalidPid(t *testing.T) {
-	_, err := RegisterProcessMetrics(-1)
+	_, err := RegisterProcessMetrics(noop.NewMeterProvider(), -1)
 	test.That(t, err, test.ShouldNotBeNil)
 }
 
 func TestRegisterNetworkMetrics(t *testing.T) {
-	reader := newTestMeterProvider(t)
+	provider, reader := newTestMeterProvider(t)
 
-	unregister, err := RegisterNetworkMetrics()
+	unregister, err := RegisterNetworkMetrics(provider)
 	if runtime.GOOS == "darwin" {
 		test.That(t, err, test.ShouldNotBeNil)
 		return

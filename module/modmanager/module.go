@@ -15,6 +15,8 @@ import (
 	grpc_retry "github.com/grpc-ecosystem/go-grpc-middleware/retry"
 	"github.com/pkg/errors"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
 	"go.uber.org/zap/zapcore"
 	pb "go.viam.com/api/module/v1"
@@ -69,6 +71,9 @@ type module struct {
 
 	logger logging.Logger
 	ftdc   *ftdc.FTDC
+	// meterProvider receives the module process' OTel metrics. The global MeterProvider is used
+	// when it is nil.
+	meterProvider metric.MeterProvider
 	// unregisterMetrics stops reporting the module process' OTel metrics. It is nil when they are
 	// not being reported.
 	unregisterMetrics func()
@@ -551,7 +556,13 @@ func (m *module) registerProcessMetrics() {
 		return
 	}
 
-	unregister, err := sys.RegisterProcessMetrics(pid, sys.ModuleNameAttribute.String(m.cfg.Name))
+	// The global provider is looked up on every start rather than when the manager is built, so
+	// that a provider installed in between is the one reported to.
+	provider := m.meterProvider
+	if provider == nil {
+		provider = otel.GetMeterProvider()
+	}
+	unregister, err := sys.RegisterProcessMetrics(provider, pid, sys.ModuleNameAttribute.String(m.cfg.Name))
 	if err != nil {
 		m.logger.Warnw("Cannot report process metrics for module with pid", "pid", pid, "err", err)
 		return

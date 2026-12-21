@@ -29,16 +29,15 @@ const (
 )
 
 // RegisterProcessMetrics reports the CPU time, uptime, and memory of the process with the given pid
-// to the global MeterProvider, which records nothing unless metrics export is enabled. Processes
-// are told apart by attrs. Nothing is reported once the process has exited. The returned function
+// to provider. Processes are told apart by attrs. Nothing is reported once the process has exited. The returned function
 // stops the reporting.
-func RegisterProcessMetrics(pid int, attrs ...attribute.KeyValue) (func(), error) {
+func RegisterProcessMetrics(provider metric.MeterProvider, pid int, attrs ...attribute.KeyValue) (func(), error) {
 	statser, err := newSysUsageStatser(pid)
 	if err != nil {
 		return nil, err
 	}
 
-	meter := otel.Meter(meterName)
+	meter := provider.Meter(meterName)
 	cpuTime, err := meter.Float64ObservableCounter("process.cpu.time",
 		metric.WithUnit("s"),
 		metric.WithDescription("Total CPU seconds broken down by different states."))
@@ -88,20 +87,20 @@ func RegisterProcessMetrics(pid int, attrs ...attribute.KeyValue) (func(), error
 	return unregisterFunc(reg), nil
 }
 
-// RegisterNetworkMetrics reports the machine's per-interface traffic and socket usage to the
-// global MeterProvider, which records nothing unless metrics export is enabled. It returns an
+// RegisterNetworkMetrics reports the machine's per-interface traffic and socket usage to
+// provider. It returns an
 // error on platforms where network stats are not collected. The returned function stops the
 // reporting.
-func RegisterNetworkMetrics() (func(), error) {
+func RegisterNetworkMetrics(provider metric.MeterProvider) (func(), error) {
 	statser, err := newNetUsage()
 	if err != nil {
 		return nil, err
 	}
-	return registerNetworkMetrics(statser)
+	return registerNetworkMetrics(provider, statser)
 }
 
-func registerNetworkMetrics(statser *netStatser) (func(), error) {
-	meter := otel.Meter(meterName)
+func registerNetworkMetrics(provider metric.MeterProvider, statser *netStatser) (func(), error) {
+	meter := provider.Meter(meterName)
 	counter := func(name, unit, desc string) (metric.Int64ObservableCounter, error) {
 		return meter.Int64ObservableCounter(name, metric.WithUnit(unit), metric.WithDescription(desc))
 	}
