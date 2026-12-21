@@ -17,7 +17,7 @@ const testArmName = "arm"
 // matches that geometry's label. A link with a visual but no geometry to hang it on is never
 // drawn, so every link that ships a visual needs a geometry on it.
 func TestEveryModelPartHasAGeometry(t *testing.T) {
-	for _, armModel := range []string{"ur5e", "ur20", "xarm6", "lite6"} {
+	for _, armModel := range []string{"ur5e", "xarm6", "lite6"} {
 		t.Run(armModel, func(t *testing.T) {
 			visuals := models3d.Visuals(armModel)
 			test.That(t, visuals, test.ShouldNotBeEmpty)

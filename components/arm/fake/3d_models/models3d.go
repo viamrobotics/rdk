@@ -1,5 +1,7 @@
 // Package models3d holds the embedded visual meshes of the arm models the fake and simulated arms
 // can stand in for, and attaches them to a model as visual geometries keyed by link.
+// README.md records where each model's meshes come from, and each model's folder holds their
+// license.
 package models3d
 
 import (
@@ -31,27 +33,6 @@ var ur5eWrist2LinkGLB []byte
 
 //go:embed ur5e/shoulder_link.glb
 var ur5eShoulderLinkGLB []byte
-
-//go:embed ur20/base_link.glb
-var ur20BaseLinkGLB []byte
-
-//go:embed ur20/shoulder_link.glb
-var ur20ShoulderLinkGLB []byte
-
-//go:embed ur20/upper_arm_link.glb
-var ur20UpperArmLinkGLB []byte
-
-//go:embed ur20/forearm_link.glb
-var ur20ForearmLinkGLB []byte
-
-//go:embed ur20/wrist_1_link.glb
-var ur20Wrist1LinkGLB []byte
-
-//go:embed ur20/wrist_2_link.glb
-var ur20Wrist2LinkGLB []byte
-
-//go:embed ur20/wrist_3_link.glb
-var ur20Wrist3LinkGLB []byte
 
 //go:embed xarm6/base.glb
 var xarm6BaseGLB []byte
@@ -110,15 +91,6 @@ var visuals = map[string]map[string][]byte{
 		"wrist_1_link":   ur5eWrist1LinkGLB,
 		"wrist_2_link":   ur5eWrist2LinkGLB,
 		"ee_link":        ur5eEELinkGLB,
-	},
-	"ur20": {
-		"base_link":      ur20BaseLinkGLB,
-		"shoulder_link":  ur20ShoulderLinkGLB,
-		"upper_arm_link": ur20UpperArmLinkGLB,
-		"forearm_link":   ur20ForearmLinkGLB,
-		"wrist_1_link":   ur20Wrist1LinkGLB,
-		"wrist_2_link":   ur20Wrist2LinkGLB,
-		"wrist_3_link":   ur20Wrist3LinkGLB,
 	},
 	"xarm6": {
 		"base":          xarm6BaseGLB,
