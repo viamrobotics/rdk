@@ -24,8 +24,11 @@ import (
 	"go.viam.com/rdk/resource"
 	"go.viam.com/rdk/robot"
 	"go.viam.com/rdk/robot/client"
+	"go.viam.com/rdk/services/mlmodel"
+	"go.viam.com/rdk/services/vision"
 	"go.viam.com/rdk/spatialmath"
 	rtestutils "go.viam.com/rdk/testutils"
+	"go.viam.com/rdk/testutils/inject"
 	"go.viam.com/rdk/testutils/robottestutils"
 )
 
@@ -51,6 +54,53 @@ func connectToSeparateServer(t *testing.T, ctx context.Context, port int, logger
 			return nil
 		case <-time.After(100 * time.Millisecond):
 		}
+	}
+}
+
+// TestCompositeDoCommandSkipsAPIWithoutRPC asserts DoCommand on a composite's one handle reaches a sub
+// both in process and over a client when the sorted-first API (mlmodel) has no DoCommand RPC.
+func TestCompositeDoCommandSkipsAPIWithoutRPC(t *testing.T) {
+	logger := logging.NewTestLogger(t)
+	ctx := context.Background()
+	model := resource.NewModel("acme", "test", "mlmodel-vision")
+	resource.RegisterMultiAPI(
+		[]resource.API{mlmodel.API, vision.API}, model,
+		resource.Registration[resource.Resource, resource.NoNativeConfig]{
+			Constructor: func(
+				_ context.Context, _ resource.Dependencies, conf resource.Config, _ logging.Logger,
+			) (resource.Resource, error) {
+				visionSvc := inject.NewVisionService(conf.Name)
+				visionSvc.DoCommandFunc = func(_ context.Context, cmd map[string]interface{}) (map[string]interface{}, error) {
+					return map[string]interface{}{"answered_by": "vision"}, nil
+				}
+				return resource.NewMultiAPIResource(conf.ResourceName(), map[resource.API]resource.Resource{
+					mlmodel.API: inject.NewMLModelService(conf.Name),
+					vision.API:  visionSvc,
+				}), nil
+			},
+		},
+	)
+	defer resource.Deregister(mlmodel.API, model)
+	defer resource.Deregister(vision.API, model)
+
+	r := setupLocalRobot(t, ctx, &config.Config{
+		Services: []resource.Config{{Name: "combo", API: vision.API, Model: model}},
+	}, logger)
+	options, _, addr := robottestutils.CreateBaseOptionsAndListener(t)
+	test.That(t, r.StartWeb(ctx, options), test.ShouldBeNil)
+	rc, err := client.New(ctx, addr, logger)
+	test.That(t, err, test.ShouldBeNil)
+	defer func() { test.That(t, rc.Close(ctx), test.ShouldBeNil) }()
+
+	for name, provider := range map[string]resource.Provider{"in process": r, "over client": rc} {
+		t.Run(name, func(t *testing.T) {
+			combo, err := resource.NamedFromProvider(provider, "combo")
+			test.That(t, err, test.ShouldBeNil)
+			test.That(t, resource.APIsOf(combo), test.ShouldResemble, []resource.API{mlmodel.API, vision.API})
+			resp, err := combo.DoCommand(ctx, map[string]interface{}{"ping": 1})
+			test.That(t, err, test.ShouldBeNil)
+			test.That(t, resp, test.ShouldResemble, map[string]interface{}{"answered_by": "vision"})
+		})
 	}
 }
 
