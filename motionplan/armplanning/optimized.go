@@ -932,7 +932,137 @@ func evaluateNudges(graph *WeightedBipartiteGraph, edges []*Edge) UnitOfWork {
 	return nil
 }
 
+// actuatorChain is an end-most actuator (a frame with degrees of freedom and no actuated
+// descendants) along with every frame that moves rigidly with it: the actuator itself and anything
+// attached to it, directly or indirectly, without another actuator in between.
+type actuatorChain struct {
+	actuator string
+	frames   map[string]struct{}
+}
+
+// newActuatorChains finds the motion chains of a frame system, sorted by actuator name.
+func newActuatorChains(fs *referenceframe.FrameSystem) ([]actuatorChain, error) {
+	tracebacks := map[string][]referenceframe.Frame{}
+	hasActuatedDescendant := map[string]bool{}
+	for _, frameName := range fs.FrameNames() {
+		frame := fs.Frame(frameName)
+		if frame == nil {
+			continue
+		}
+
+		traceback, err := fs.TracebackFrame(frame)
+		if err != nil {
+			return nil, err
+		}
+		tracebacks[frameName] = traceback
+
+		if len(frame.DoF()) == 0 {
+			continue
+		}
+		for _, ancestor := range traceback[1:] {
+			hasActuatedDescendant[ancestor.Name()] = true
+		}
+	}
+
+	chains := map[string]*actuatorChain{}
+	for frameName, traceback := range tracebacks {
+		for _, ancestor := range traceback {
+			if len(ancestor.DoF()) == 0 {
+				continue
+			}
+
+			if !hasActuatedDescendant[ancestor.Name()] {
+				chain, exists := chains[ancestor.Name()]
+				if !exists {
+					chain = &actuatorChain{actuator: ancestor.Name(), frames: map[string]struct{}{}}
+					chains[ancestor.Name()] = chain
+				}
+				chain.frames[frameName] = struct{}{}
+			}
+
+			// Only the nearest actuator at or above a frame decides which chain it belongs to.
+			break
+		}
+	}
+
+	ret := []actuatorChain{}
+	for _, chain := range chains {
+		ret = append(ret, *chain)
+	}
+	slices.SortFunc(ret, func(left, right actuatorChain) int {
+		return cmp.Compare(left.actuator, right.actuator)
+	})
+
+	return ret, nil
+}
+
+// validateAllActuatorsNamedInGoals checks that, for requests with linear constraints, every goal
+// explicitly names exactly one frame per motion chain, and that each chain uses the same frame in
+// every goal. The named frame can be the end-most actuator or any frame attached to it. Linear
+// waypoints are interpolated from the previous goal's poses, so a frame the previous goal left
+// unspecified has no defined start pose, and it could legitimately have been moved by whatever
+// solved that goal. Relating poses of two different frames in a chain would need the actuator's
+// joint values, which are not known when the waypoints are generated.
+func validateAllActuatorsNamedInGoals(reqs []*PlanRequest) error {
+	for reqIdx, req := range reqs {
+		if req.Constraints == nil || len(req.Constraints.LinearConstraint) == 0 {
+			continue
+		}
+
+		chains, err := newActuatorChains(req.FrameSystem)
+		if err != nil {
+			return err
+		}
+
+		namedFrameByActuator := map[string]string{}
+		for goalIdx, goal := range req.Goals {
+			namedFrames := map[string]struct{}{}
+			for frameName := range goal.Poses() {
+				namedFrames[frameName] = struct{}{}
+			}
+			for frameName := range goal.Configuration() {
+				namedFrames[frameName] = struct{}{}
+			}
+
+			for _, chain := range chains {
+				namedInChain := []string{}
+				for frameName := range namedFrames {
+					if _, inChain := chain.frames[frameName]; inChain {
+						namedInChain = append(namedInChain, frameName)
+					}
+				}
+				slices.Sort(namedInChain)
+
+				switch len(namedInChain) {
+				case 1:
+					previousFrame, seen := namedFrameByActuator[chain.actuator]
+					if seen && previousFrame != namedInChain[0] {
+						return fmt.Errorf(
+							"request %d goal %d: linear constraints require actuator %q to use the same frame in every goal, got %q after %q",
+							reqIdx, goalIdx, chain.actuator, namedInChain[0], previousFrame)
+					}
+					namedFrameByActuator[chain.actuator] = namedInChain[0]
+				case 0:
+					return fmt.Errorf(
+						"request %d goal %d: linear constraints require every goal to name a frame for actuator %q",
+						reqIdx, goalIdx, chain.actuator)
+				default:
+					return fmt.Errorf(
+						"request %d goal %d: linear constraints require exactly one named frame for actuator %q, got %v",
+						reqIdx, goalIdx, chain.actuator, namedInChain)
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
 func PlanMotionSBE(ctx context.Context, reqs []*PlanRequest, logger logging.Logger) (motionplan.Plan, *PlanMeta, error) {
+	if err := validateAllActuatorsNamedInGoals(reqs); err != nil {
+		return nil, nil, err
+	}
+
 	logger.SetLevel(logging.INFO)
 	graph := &WeightedBipartiteGraph{
 		// +1 for the start state.
@@ -1006,10 +1136,11 @@ func PlanMotionSBE(ctx context.Context, reqs []*PlanRequest, logger logging.Logg
 					}
 				}
 
-				wps, _, err := generateWaypointsMinArguments(ctx,
+				wps, _, err := generateWaypoints(ctx,
 					startPose,
 					goal.Poses(),
-					req.Constraints.LinearConstraint)
+					req.Constraints.LinearConstraint,
+					logger)
 				if err != nil {
 					panic(err)
 				}
