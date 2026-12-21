@@ -8,8 +8,10 @@ name: Inline module templates
 # A tag push overwrites both buckets so a tag leaves them on the same catalogs.
 #
 # Running the workflow by hand builds the same catalogs and picks the buckets:
-# both (the default), staging only, or prod only. Start it from a v* tag, since
-# a branch fails the tag check. Only tags that contain this trigger can be run.
+# both (the default) or staging only. Prod is only ever written together with
+# staging, so production never gets a catalog staging didn't. Start it from a v*
+# tag, since a branch fails the tag check. Only tags that contain this trigger
+# can be run.
 #
 # Each catalog.json is one object. Uploading the same key replaces that object
 # in a single write, so a failed step leaves the previous object in place.
@@ -29,7 +31,6 @@ on:
         options:
           - prod + staging
           - staging only
-          - prod only
         default: prod + staging
 
 env:
@@ -68,9 +69,6 @@ jobs:
               ;;
             "staging only")
               buckets=(sdk_module_templates_staging)
-              ;;
-            "prod only")
-              buckets=(sdk_module_templates_prod)
               ;;
             *)
               echo "Unknown buckets choice: $BUCKETS" >&2
