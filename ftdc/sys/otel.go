@@ -92,11 +92,14 @@ func RegisterProcessMetrics(pid int, attrs ...attribute.KeyValue) (func(), error
 // error on platforms where network stats are not collected. The returned function stops the
 // reporting.
 func RegisterNetworkMetrics() (func(), error) {
-	statser, err := NewNetUsageStatser()
+	statser, err := newNetUsage()
 	if err != nil {
 		return nil, err
 	}
+	return registerNetworkMetrics(statser)
+}
 
+func registerNetworkMetrics(statser *netStatser) (func(), error) {
 	meter := otel.Meter(meterName)
 	counter := func(name, unit, desc string) (metric.Int64ObservableCounter, error) {
 		return meter.Int64ObservableCounter(name, metric.WithUnit(unit), metric.WithDescription(desc))
@@ -138,13 +141,9 @@ func RegisterNetworkMetrics() (func(), error) {
 
 	// Queue lengths and UDP drops are only collected on linux; elsewhere they would read as zero.
 	hasSocketDetails := runtime.GOOS == "linux"
-	transports := []attribute.KeyValue{semconv.NetworkTransportTCP, semconv.NetworkTransportUDP}
 
 	reg, err := meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
-		netStats, ok := statser.Stats().(networkStats)
-		if !ok {
-			return nil
-		}
+		netStats, tcpOK, udpOK := statser.read()
 		for name, line := range netStats.Ifaces {
 			iface := semconv.NetworkInterfaceName(name)
 			rx := metric.WithAttributes(iface, semconv.NetworkIODirectionReceive)
@@ -158,16 +157,28 @@ func RegisterNetworkMetrics() (func(), error) {
 			observeUint64(o, dropped, line.RxDropped, rx)
 			observeUint64(o, dropped, line.TxDropped, tx)
 		}
-		for i, summary := range []ifaceStats{netStats.TCP, netStats.UDP} {
-			observeUint64(o, sockets, summary.UsedSockets, metric.WithAttributes(transports[i]))
+		// A summary that could not be read is zeroed. Observing it would report a drop to zero, so
+		// it is left out of this collection instead.
+		for _, summary := range []struct {
+			transport attribute.KeyValue
+			stats     ifaceStats
+			ok        bool
+		}{
+			{semconv.NetworkTransportTCP, netStats.TCP, tcpOK},
+			{semconv.NetworkTransportUDP, netStats.UDP, udpOK},
+		} {
+			if !summary.ok {
+				continue
+			}
+			observeUint64(o, sockets, summary.stats.UsedSockets, metric.WithAttributes(summary.transport))
 			if hasSocketDetails {
-				observeUint64(o, queueLength, summary.RxQueueLength,
-					metric.WithAttributes(transports[i], semconv.NetworkIODirectionReceive))
-				observeUint64(o, queueLength, summary.TxQueueLength,
-					metric.WithAttributes(transports[i], semconv.NetworkIODirectionTransmit))
+				observeUint64(o, queueLength, summary.stats.RxQueueLength,
+					metric.WithAttributes(summary.transport, semconv.NetworkIODirectionReceive))
+				observeUint64(o, queueLength, summary.stats.TxQueueLength,
+					metric.WithAttributes(summary.transport, semconv.NetworkIODirectionTransmit))
 			}
 		}
-		if hasSocketDetails {
+		if hasSocketDetails && udpOK {
 			observeUint64(o, udpDrops, netStats.UDP.Drops)
 		}
 		return nil

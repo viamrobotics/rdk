@@ -13,8 +13,10 @@ func newNetUsage() (*netStatser, error) {
 	return &netStatser{}, nil
 }
 
-func (netStatser *netStatser) Stats() any {
-	ret := networkStats{
+// read returns the network stats, and whether the TCP and UDP socket summaries could be read. A
+// summary that could not be read is left zeroed.
+func (netStatser *netStatser) read() (ret networkStats, tcpOK, udpOK bool) {
+	ret = networkStats{
 		Ifaces: make(map[string]netDevLine),
 	}
 
@@ -36,11 +38,13 @@ func (netStatser *netStatser) Stats() any {
 	if conns, err := windows_net.Connections("tcp"); err == nil {
 		ret.TCP.UsedSockets = uint64(len(conns))
 		// Note: TX/RX queue lengths not exposed here
+		tcpOK = true
 	}
 
 	if conns, err := windows_net.Connections("udp"); err == nil {
 		ret.UDP.UsedSockets = uint64(len(conns))
+		udpOK = true
 	}
 
-	return ret
+	return ret, tcpOK, udpOK
 }

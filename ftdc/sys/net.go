@@ -30,5 +30,16 @@ type networkStats struct {
 
 // NewNetUsageStatser returns a network ftdc statser.
 func NewNetUsageStatser() (ftdc.Statser, error) {
-	return newNetUsage()
+	statser, err := newNetUsage()
+	if err != nil {
+		// Returned as a literal nil so that the interface does not box a nil pointer.
+		return nil, err
+	}
+	return statser, nil
+}
+
+// Stats returns the network stats, with whatever could not be read left zeroed.
+func (netStatser *netStatser) Stats() any {
+	stats, _, _ := netStatser.read()
+	return stats
 }
