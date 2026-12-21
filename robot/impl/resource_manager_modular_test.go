@@ -38,7 +38,7 @@ func TestModularResources(t *testing.T) {
 	setupTest := func(t *testing.T, opts ...Option) (*localRobot, *dummyModMan) {
 		t.Helper()
 
-		logger := logging.NewTestLogger(t)
+		logger := logging.NewInMemoryLogger(t)
 		compAPISvc, err := resource.NewAPIResourceCollection[resource.Resource](compAPI, nil)
 		test.That(t, err, test.ShouldBeNil)
 		svcAPISvc, err := resource.NewAPIResourceCollection[resource.Resource](svcAPI, nil)
@@ -531,7 +531,7 @@ func (m *dummyModMan) PruneModuleStatuses(confs []config.Module) {
 
 func TestTwoModulesSameName(t *testing.T) {
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	simplePath := rtestutils.BuildTempModule(t, "examples/customresources/demos/simplemodule")
 	complexPath := rtestutils.BuildTempModule(t, "examples/customresources/demos/complexmodule")

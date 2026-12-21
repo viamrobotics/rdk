@@ -165,7 +165,7 @@ func TestLogLevelChange(t *testing.T) {
 }
 
 func TestJobManagerHistory(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	fakeSensorModel := resource.DefaultModelFamily.WithModel("fakesensor")
 	injectSensor := inject.NewSensor("fakesensor")
@@ -325,7 +325,7 @@ func TestJobManagerHistory(t *testing.T) {
 // Test continuous mode, include switching to and from.
 func TestJobContinuousSchedule(t *testing.T) {
 	t.Parallel()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	fakeSensorComponent := []resource.Config{
 		{
@@ -437,7 +437,7 @@ func TestJobContinuousSchedule(t *testing.T) {
 
 func TestJobManagerConfigChanges(t *testing.T) {
 	t.Parallel()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	model := resource.DefaultModelFamily.WithModel(utils.RandomAlphaString(8))
 
 	var (

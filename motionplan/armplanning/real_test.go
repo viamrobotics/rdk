@@ -429,7 +429,7 @@ func TestBadPlanNoCrash(t *testing.T) {
 
 func TestOrbPlanTooManySteps(t *testing.T) {
 	t.Parallel()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	req, err := ReadRequestFromFile("data/sanding-too-many-steps.json")
 	test.That(t, err, test.ShouldBeNil)
 

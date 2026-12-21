@@ -654,7 +654,7 @@ func TestWeakDependentsDependedOn(t *testing.T) {
 }
 
 func TestWeakDependencyOnNewRemoteResource(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	// Remote robot starts with no components.
@@ -741,7 +741,7 @@ func TestWeakDependencyOnNewRemoteResource(t *testing.T) {
 // dependency matcher must wire it under every component API it serves: camera, movement_sensor, and the
 // module-defined gizmo.
 func TestWeakDependencyOnComposite(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	// A component that weak-depends on every component and records the deps it received.
@@ -823,7 +823,7 @@ func newOptionalCompositeConsumer(
 // TestOptionalDependencyOnComposite asserts a resource that optionally depends on a composite by simple
 // name receives it under each of the composite's APIs, and still builds when the composite is absent.
 func TestOptionalDependencyOnComposite(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	consumerAPI := resource.NewAPI(uuid.NewString(), "component", "optionalcompositeconsumer")
@@ -882,7 +882,7 @@ func TestOptionalDependencyOnComposite(t *testing.T) {
 // but also serves movement_sensor, and motion/datamanager weak-depend by subtype, so a movement_sensor
 // matcher must pick it up under its movement_sensor API.
 func TestWeakDependencySubtypeMatchesCompositeServedAPI(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	weakAPI := resource.NewAPI(uuid.NewString(), "component", "weaksubtypecomposite")

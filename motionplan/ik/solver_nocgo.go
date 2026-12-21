@@ -53,28 +53,27 @@ func (ik *NloptIK) DoF() []referenceframe.Limit {
 // ErrNloptFailure mimics the error in the cgo compiled code.
 var ErrNloptFailure = errors.New("nlopt: FAILURE")
 
-// NloptOptimizer mimics the type in the cgo compiled code.
-type NloptOptimizer struct{}
+// NloptProblem mimics the type in the cgo compiled code.
+type NloptProblem struct{}
 
-// NewNloptOptimizer is not supported on no_cgo builds.
-func NewNloptOptimizer(
+// NewNloptProblem is not supported on no_cgo builds.
+func NewNloptProblem(
 	logger logging.Logger,
 	minFunc CostFunc,
 	limits []referenceframe.Limit,
-	useRelTol bool,
-) (*NloptOptimizer, error) {
+) (*NloptProblem, error) {
 	return nil, errors.New("nlopt is not supported on this build")
 }
 
 // Optimize refuses to solve problems without cgo.
-func (optimizer *NloptOptimizer) Optimize(ctx context.Context, seed []float64) (*Solution, error) {
+func (problem *NloptProblem) Optimize(ctx context.Context, seed []float64) (*Solution, error) {
 	return nil, errors.New("Cannot solve without cgo")
 }
 
-// Evaluations returns zero. The optimizer isn't real.
-func (optimizer *NloptOptimizer) Evaluations() int {
+// Evaluations returns zero. The problem isn't real.
+func (problem *NloptProblem) Evaluations() int {
 	return 0
 }
 
-// Close does nothing. The optimizer isn't real.
-func (optimizer *NloptOptimizer) Close() {}
+// Close does nothing. The problem isn't real.
+func (problem *NloptProblem) Close() {}

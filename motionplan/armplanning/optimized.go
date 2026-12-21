@@ -246,7 +246,7 @@ type Layer struct {
 
 	// Used to generate more `Solutions`.
 	IK struct {
-		Solver         *ik.NloptOptimizer
+		Solver         *ik.NloptProblem
 		Solves         int
 		UniqueFamilies int
 		// pointer to prior layer
@@ -320,7 +320,7 @@ func NewLayer(
 	ret.Request = ret.Pc.request
 
 	var err error
-	ret.IK.Solver, err = ik.NewNloptOptimizer(logger, minFunc, pc.lis.GetLimits(), true)
+	ret.IK.Solver, err = ik.NewNloptProblem(logger, minFunc, pc.lis.GetLimits())
 	if err != nil {
 		panic(err)
 	}

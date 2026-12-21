@@ -33,16 +33,16 @@ func symmetricLimits(count int, bound float64) []referenceframe.Limit {
 	return limits
 }
 
-func TestNloptOptimizerReusedAcrossSeeds(t *testing.T) {
+func TestNloptProblemReusedAcrossSeeds(t *testing.T) {
 	target := []float64{1, -2, 0.5}
-	optimizer, err := NewNloptOptimizer(logging.NewTestLogger(t), quadraticBowl(target), symmetricLimits(3, 5), true)
+	problem, err := NewNloptProblem(logging.NewTestLogger(t), quadraticBowl(target), symmetricLimits(3, 5))
 	test.That(t, err, test.ShouldBeNil)
 
-	defer optimizer.Close()
+	defer problem.Close()
 
-	evaluationsBefore := optimizer.Evaluations()
+	evaluationsBefore := problem.Evaluations()
 	for _, seed := range [][]float64{{0, 0, 0}, {4, 4, 4}, {-3, 2, -4}} {
-		solution, err := optimizer.Optimize(context.Background(), seed)
+		solution, err := problem.Optimize(context.Background(), seed)
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, solution.Exact, test.ShouldBeTrue)
 		test.That(t, solution.Score, test.ShouldBeLessThan, defaultGoalThreshold)
@@ -51,60 +51,60 @@ func TestNloptOptimizerReusedAcrossSeeds(t *testing.T) {
 			test.That(t, solution.Configuration[idx], test.ShouldAlmostEqual, target[idx], 1e-2)
 		}
 	}
-	test.That(t, optimizer.Evaluations(), test.ShouldBeGreaterThan, evaluationsBefore)
+	test.That(t, problem.Evaluations(), test.ShouldBeGreaterThan, evaluationsBefore)
 }
 
-func TestNloptOptimizerLeavesSeedAlone(t *testing.T) {
-	optimizer, err := NewNloptOptimizer(logging.NewTestLogger(t), quadraticBowl([]float64{1, 1}), symmetricLimits(2, 5), false)
+func TestNloptProblemLeavesSeedAlone(t *testing.T) {
+	problem, err := NewNloptProblem(logging.NewTestLogger(t), quadraticBowl([]float64{1, 1}), symmetricLimits(2, 5))
 	test.That(t, err, test.ShouldBeNil)
 
-	defer optimizer.Close()
+	defer problem.Close()
 
 	seed := []float64{3, -3}
-	_, err = optimizer.Optimize(context.Background(), seed)
+	_, err = problem.Optimize(context.Background(), seed)
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, seed, test.ShouldResemble, []float64{3, -3})
 }
 
-func TestNloptOptimizerClampsSeedAndSolution(t *testing.T) {
+func TestNloptProblemClampsSeedAndSolution(t *testing.T) {
 	// The target sits beyond the upper limit, so the best reachable point is on the limit.
 	limits := symmetricLimits(2, 1)
-	optimizer, err := NewNloptOptimizer(logging.NewTestLogger(t), quadraticBowl([]float64{3, 0}), limits, false)
+	problem, err := NewNloptProblem(logging.NewTestLogger(t), quadraticBowl([]float64{3, 0}), limits)
 	test.That(t, err, test.ShouldBeNil)
 
-	defer optimizer.Close()
+	defer problem.Close()
 
-	solution, err := optimizer.Optimize(context.Background(), []float64{50, -50})
+	solution, err := problem.Optimize(context.Background(), []float64{50, -50})
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, solution.Exact, test.ShouldBeFalse)
 	test.That(t, solution.Configuration[0], test.ShouldAlmostEqual, 1, 1e-6)
 	test.That(t, solution.Configuration[1], test.ShouldAlmostEqual, 0, 1e-3)
 }
 
-func TestNloptOptimizerErrors(t *testing.T) {
+func TestNloptProblemErrors(t *testing.T) {
 	logger := logging.NewTestLogger(t)
 
-	_, err := NewNloptOptimizer(logger, quadraticBowl(nil), nil, false)
+	_, err := NewNloptProblem(logger, quadraticBowl(nil), nil)
 	test.That(t, err, test.ShouldBeError, errBadBounds)
 
 	called := false
-	optimizer, err := NewNloptOptimizer(logger, func(context.Context, []float64) float64 {
+	problem, err := NewNloptProblem(logger, func(context.Context, []float64) float64 {
 		called = true
 		return 0
-	}, symmetricLimits(2, 1), false)
+	}, symmetricLimits(2, 1))
 	test.That(t, err, test.ShouldBeNil)
 
-	_, err = optimizer.Optimize(context.Background(), []float64{0})
+	_, err = problem.Optimize(context.Background(), []float64{0})
 	test.That(t, err, test.ShouldNotBeNil)
 
 	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err = optimizer.Optimize(canceledCtx, []float64{0, 0})
+	_, err = problem.Optimize(canceledCtx, []float64{0, 0})
 	test.That(t, err, test.ShouldBeError, context.Canceled)
 	test.That(t, called, test.ShouldBeFalse)
 
-	optimizer.Close()
-	optimizer.Close()
-	_, err = optimizer.Optimize(context.Background(), []float64{0, 0})
+	problem.Close()
+	problem.Close()
+	_, err = problem.Optimize(context.Background(), []float64{0, 0})
 	test.That(t, err, test.ShouldNotBeNil)
 }

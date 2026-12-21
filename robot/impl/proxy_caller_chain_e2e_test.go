@@ -30,7 +30,7 @@ import (
 // allows a call only if every caller in the chain may make it. A client cannot gain another
 // user's rights on C by sending that user's viam-proxy-caller label to A: A appends the client itself after it.
 func TestProxyCallerChain(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	rec := &proxyCallerRecorder{}

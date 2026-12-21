@@ -44,11 +44,10 @@ jobs:
       with:
         go-version-file: go.mod
         cache: false
-    # license_finder downloads every module but compiles almost nothing, and it
-    # finishes before the host builds that share its build cache key.
+    # license_finder downloads every module but compiles nothing.
     - uses: viamrobotics/rdk/.github/actions/go-cache@main
       with:
-        save-build: 'false'
+        build-cache: 'false'
 
 
     - name: Run license finder

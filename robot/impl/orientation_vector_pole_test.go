@@ -25,7 +25,7 @@ import (
 // goes through an orientation vector. The 2 degree cases are controls outside the pole radius.
 func TestNearVerticalArmPosesOverAPI(t *testing.T) {
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	cfg, err := config.FromReader(ctx, "", strings.NewReader(`{"components": [{
 		"name": "arm1", "api": "rdk:component:arm", "model": "rdk:builtin:fake",
 		"attributes": {"arm-model": "xarm6"}, "frame": {"parent": "world"}}]}`), logger, nil)
