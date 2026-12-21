@@ -498,6 +498,52 @@ func TestNamedFromProvider(t *testing.T) {
 	test.That(t, IsNotFoundError(err), test.ShouldBeTrue)
 }
 
+func TestNamedFromProviderOnDependencies(t *testing.T) {
+	RegisterAPI[testSens](testSensAPI, APIRegistration[testSens]{})
+	defer DeregisterAPI(testSensAPI)
+
+	c := &combo{Named: NewName(testCamAPI, "combo").AsNamed()}
+	single := &combo{Named: NewName(testSensAPI, "single").AsNamed()}
+	remote := &combo{Named: NewName(testSensAPI, "far").AsNamed()}
+	deps := Dependencies{
+		NewName(testCamAPI, "combo"):                     c,
+		NewName(testSensAPI, "combo"):                    c,
+		NewName(testSensAPI, "single"):                   single,
+		{API: testSensAPI, Remote: "r1", Name: "far"}:    remote,
+		{API: testSensAPI, Remote: "r1", Name: "shared"}: remote,
+		{API: testSensAPI, Remote: "r2", Name: "shared"}: remote,
+	}
+
+	res, err := NamedFromProvider(deps, "combo")
+	test.That(t, err, test.ShouldBeNil)
+	composite, ok := res.(MultiAPIResource)
+	test.That(t, ok, test.ShouldBeTrue)
+	test.That(t, composite.APIs(), test.ShouldResemble, []API{testCamAPI, testSensAPI})
+	test.That(t, composite.Name(), test.ShouldResemble, NewName(testCamAPI, "combo"))
+	sens, err := AsType[testSens](res)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, sens, test.ShouldEqual, c)
+
+	res, err = NamedFromProvider(deps, "single")
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, res, test.ShouldEqual, single)
+
+	// a bare name finds a remote resource when only one remote has it
+	res, err = NamedFromProvider(deps, "far")
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, res, test.ShouldEqual, remote)
+	res, err = NamedFromProvider(deps, "r1:shared")
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, res, test.ShouldEqual, remote)
+	_, err = NamedFromProvider(deps, "shared")
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldContainSubstring, "more than one remote resources")
+
+	_, err = NamedFromProvider(deps, "nope")
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldEqual, "Resource missing from dependencies. Resource: nope")
+}
+
 func TestProviderUnwrapsComposite(t *testing.T) {
 	newComposite := func() MultiAPIResource {
 		c := &combo{Named: NewName(testCamAPI, "dev").AsNamed()}
