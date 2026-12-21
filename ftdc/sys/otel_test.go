@@ -95,8 +95,8 @@ func TestRegisterProcessMetrics(t *testing.T) {
 		test.That(t, modules, test.ShouldResemble, map[string]bool{"": true, "mod": true})
 	}
 
-	// Memory is reported in bytes: this process occupies far more than 1000 of them, which a value
-	// in megabytes would not reach.
+	// Memory is reported in bytes: this process occupies more than a megabyte, and a value in
+	// megabytes would not reach 1,000,000.
 	if runtime.GOARCH != "arm" {
 		test.That(t, points["process.memory.usage"][0].value, test.ShouldBeGreaterThan, 1_000_000)
 	}
