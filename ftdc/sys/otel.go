@@ -14,7 +14,8 @@ const (
 	// NetworkSocketCountMetric is the number of sockets in use, labeled by transport.
 	NetworkSocketCountMetric = "viam.network.socket.count"
 	// NetworkSocketQueueLengthMetric is the total length of all socket queues, labeled by transport
-	// and direction. It is only reported on linux.
+	// and direction. The lengths are in bytes, except that a listening TCP socket contributes the
+	// number of connections in its accept backlog to the receive total. It is only reported on linux.
 	NetworkSocketQueueLengthMetric = "viam.network.socket.queue.length"
 	// NetworkUDPDropsMetric is the number of datagrams dropped by the UDP sockets that are currently
 	// open, so it falls when one of them closes. It is only reported on linux.
@@ -134,6 +135,7 @@ func registerNetworkMetrics(statser *netStatser) (func(), error) {
 		return nil, err
 	}
 	queueLength, err := meter.Int64ObservableGauge(NetworkSocketQueueLengthMetric,
+		metric.WithUnit("By"),
 		metric.WithDescription("Total length of all socket queues."))
 	if err != nil {
 		return nil, err
