@@ -22,9 +22,6 @@ const (
 	// Check constraints are still met every this many mm/degrees of movement.
 	defaultResolution = 2.0
 
-	// If an IK solution scores below this much, return it immediately.
-	defaultMinIkScore = 0.01
-
 	// default number of seconds to try to solve in total before returning.
 	defaultTimeout = 300.
 
@@ -62,7 +59,6 @@ func NewBasicPlannerOptions() *PlannerOptions {
 	opt.GoalThreshold = 0.1
 	// Set defaults
 	opt.MaxSolutions = defaultSolutionsToSeed
-	opt.MinScore = defaultMinIkScore
 	opt.Resolution = defaultResolution
 	opt.Timeout = defaultTimeout
 
@@ -87,9 +83,6 @@ type PlannerOptions struct {
 	// For the below values, if left uninitialized, default values will be used. To disable, set < 0
 	// Max number of ik solutions to consider
 	MaxSolutions int `json:"max_ik_solutions"`
-
-	// Movements that score below this amount are considered "good enough" and returned immediately
-	MinScore float64 `json:"min_ik_score"`
 
 	// Check constraints are still met every this many mm/degrees of movement.
 	Resolution float64 `json:"resolution"`
@@ -221,11 +214,6 @@ func (p *PlannerOptions) GetGoalMetricWithOrientationSlack(
 // SetMaxSolutions sets the maximum number of IK solutions to generate for the planner.
 func (p *PlannerOptions) SetMaxSolutions(maxSolutions int) {
 	p.MaxSolutions = maxSolutions
-}
-
-// SetMinScore specifies the IK stopping score for the planner.
-func (p *PlannerOptions) SetMinScore(minScore float64) {
-	p.MinScore = minScore
 }
 
 func (p *PlannerOptions) timeoutDuration() time.Duration {
