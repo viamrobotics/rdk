@@ -595,7 +595,7 @@ func (g *Graph) ReindexComposite(name Name) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if node, ok := g.nodes.Get(name); ok {
-		g.reindexComposite(name, node)
+		g.reindexCompositeAndAdoptDependents(name, node)
 	}
 }
 
@@ -922,7 +922,7 @@ func (g *Graph) addNode(name Name, node *GraphNode) error {
 		g.nodes.UpdateSimpleName(name, prevPrefix, val)
 		// Index now: replacing an uninitialized placeholder with its configured node is where the model,
 		// and thus the API set, first becomes known.
-		g.reindexComposite(name, val)
+		g.reindexCompositeAndAdoptDependents(name, val)
 		// The model just became known, so the node may now be a composite. Its FTDC section was added
 		// under the placeholder's label, so re-key it if the label changed.
 		if g.ftdc != nil {
@@ -950,14 +950,14 @@ func (g *Graph) addNode(name Name, node *GraphNode) error {
 		}
 	}
 	g.transitiveClosureMatrix[name][name] = 1
-	g.reindexComposite(name, node)
+	g.reindexCompositeAndAdoptDependents(name, node)
 	return nil
 }
 
-// reindexComposite records the APIs node serves. A dependent that named one of those APIs before node was
-// known is waiting on a placeholder, so it is repointed at node and the placeholder is removed. Callers
-// must hold g.mu.
-func (g *Graph) reindexComposite(name Name, node *GraphNode) {
+// reindexCompositeAndAdoptDependents records the APIs node serves. A dependent that named one of those
+// APIs before node was known is waiting on a placeholder, so it is repointed at node and the placeholder
+// is removed. Callers must hold g.mu.
+func (g *Graph) reindexCompositeAndAdoptDependents(name Name, node *GraphNode) {
 	g.nodes.reindexCompositeAPIs(name, node)
 	for _, api := range compositeAPIsForNode(node) {
 		served := name.AsAPI(api)
@@ -1263,11 +1263,6 @@ func (g *Graph) ResolveDependencies(logger logging.Logger) error {
 		remainingDeps := make([]string, 0, len(unresolvedDeps))
 		for _, dep := range unresolvedDeps {
 			tryResolve := func() (Name, bool) {
-				if dep == nodeName.String() {
-					allErrs = multierr.Combine(allErrs, errors.Errorf("node cannot depend on itself: %q", nodeName))
-					logger.Errorw("node cannot depend on itself", "name", nodeName)
-					return Name{}, false
-				}
 				if resName, err := NewFromString(dep); err == nil {
 					if composite, ok := g.compositeServing(resName); ok {
 						resName = composite
