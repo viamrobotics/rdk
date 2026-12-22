@@ -1121,6 +1121,7 @@ func getCapturedData(filePaths []string) (int, []*v1.SensorData, error) {
 		if err != nil {
 			return 0, nil, err
 		}
+		defer osFile.Close()
 		dcFile, err := data.ReadCaptureFile(osFile)
 		if err != nil {
 			return 0, nil, err

@@ -421,6 +421,7 @@ func TestMaxCaptureFileSize(t *testing.T) {
 			entries, err := os.ReadDir(fileSizeCollectorTarget.Path())
 			test.That(t, err, test.ShouldBeNil)
 			test.That(t, len(entries), test.ShouldEqual, tc.expectedFiles)
+			test.That(t, fileSizeCollectorTarget.Flush(), test.ShouldBeNil)
 		})
 	}
 }
