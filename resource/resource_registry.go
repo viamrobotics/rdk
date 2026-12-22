@@ -362,7 +362,7 @@ func RegisterMultiAPI[ResourceT Resource, ConfigT ConfigValidator](apis []API, m
 	seen := make(map[API]bool, len(apis))
 	for _, api := range apis {
 		if seen[api] {
-			panic(errors.Errorf("model %q lists api %q more than once in RegisterMultiAPI", model, api))
+			panic(errors.Errorf("model %q attempts to register api %q more than once", model, api))
 		}
 		seen[api] = true
 		if apiIsKinematic(api) {
