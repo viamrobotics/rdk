@@ -128,33 +128,31 @@ func signalPair(t *testing.T, left, right *webrtc.PeerConnection) {
 func testClientServer(t *testing.T, client, server *webrtc.PeerConnection, logger logging.Logger) {
 	clientPeerConnReady, clientPeerConnClosed, err := rpc.ConfigureForRenegotiation(client, rpc.PeerRoleClient, logger)
 	test.That(t, err, test.ShouldBeNil)
-
-	defer func() {
-		test.That(t, client.GracefulClose(), test.ShouldBeNil)
-		<-clientPeerConnClosed
-	}()
 	serverPeerConnReady, serverPeerConnClosed, err := rpc.ConfigureForRenegotiation(server, rpc.PeerRoleServer, logger)
 	test.That(t, err, test.ShouldBeNil)
+
+	// The closed channels only fire once the negotiation channel has opened; waiting on them after a
+	// failed connect would hang until the package timeout.
+	var connected bool
 	defer func() {
+		test.That(t, client.GracefulClose(), test.ShouldBeNil)
 		server.GracefulClose()
-		<-serverPeerConnClosed
+		if connected {
+			<-clientPeerConnClosed
+			<-serverPeerConnClosed
+		}
 	}()
 	timeoutCtx, timeoutFn := context.WithTimeout(context.Background(), time.Second*10)
 	defer timeoutFn()
 
 	signalPair(t, client, server)
 
-	select {
-	case <-timeoutCtx.Done():
-		t.Log("timeout")
-		t.FailNow()
-	case <-clientPeerConnReady:
+	for _, ready := range []<-chan struct{}{clientPeerConnReady, serverPeerConnReady} {
+		select {
+		case <-timeoutCtx.Done():
+			t.Fatal("timed out waiting for peer connection")
+		case <-ready:
+		}
 	}
-
-	select {
-	case <-timeoutCtx.Done():
-		t.Log("timeout")
-		t.FailNow()
-	case <-serverPeerConnReady:
-	}
+	connected = true
 }
