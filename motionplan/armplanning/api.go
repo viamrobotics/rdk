@@ -113,6 +113,14 @@ func (req *PlanRequest) validatePlanRequest() error {
 		return errors.New("PlanRequest must have at least one goal")
 	}
 
+	if req.Constraints != nil {
+		for _, rp := range req.Constraints.RelativePoseConstraint {
+			if err := rp.Validate(); err != nil {
+				return err
+			}
+		}
+	}
+
 	if req.PlannerOptions.MeshesAsOctrees {
 		// convert any meshes in the obstacles to octrees
 		if req.ObstaclesInWorldFrame == nil {
@@ -381,6 +389,15 @@ func PlanMotion(ctx context.Context, parentLogger logging.Logger, request *PlanR
 	// are allowed to collide with one another.
 	if request.StartState.structuredConfiguration == nil {
 		return nil, meta, errors.New("must populate start state configuration")
+	}
+
+	if request.Constraints != nil {
+		startConf := request.StartState.LinearConfiguration()
+		for _, rp := range request.Constraints.RelativePoseConstraint {
+			if err := rp.CheckAt(request.FrameSystem, startConf); err != nil {
+				return nil, meta, fmt.Errorf("start state: %w", err)
+			}
+		}
 	}
 
 	// Replace the frames with degrees of freedom with a static frame/geometry calculated at its current inputs.

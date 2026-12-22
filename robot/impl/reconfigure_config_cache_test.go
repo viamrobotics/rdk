@@ -84,7 +84,7 @@ func TestConfigCacheMaintenanceBlocked(t *testing.T) {
 
 	t.Run("network settings applied by the entrypoint are reported while blocked", func(t *testing.T) {
 		allowed.Store(true)
-		logger := logging.NewTestLogger(t)
+		logger := logging.NewInMemoryLogger(t)
 		r := setupLocalRobot(t, ctx, &config.Config{
 			MaintenanceConfig: maintenanceCfg,
 			Components:        []resource.Config{maintSensor},
@@ -110,7 +110,7 @@ func TestConfigCacheMaintenanceBlocked(t *testing.T) {
 
 	t.Run("blocked resource change is still applied once unblocked", func(t *testing.T) {
 		allowed.Store(true)
-		logger := logging.NewTestLogger(t)
+		logger := logging.NewInMemoryLogger(t)
 		r := setupLocalRobot(t, ctx, &config.Config{
 			Revision:          "rev1",
 			MaintenanceConfig: maintenanceCfg,
@@ -149,7 +149,7 @@ func TestConfigCacheMaintenanceBlocked(t *testing.T) {
 		allowed.Store(true)
 		// localRobot.Close shuts down the global trace objects.
 		trace.SetProvider(t.Context())
-		logger := logging.NewTestLogger(t)
+		logger := logging.NewInMemoryLogger(t)
 		r := setupLocalRobot(t, ctx, &config.Config{
 			MaintenanceConfig: maintenanceCfg,
 			Components:        []resource.Config{maintSensor},
@@ -176,7 +176,7 @@ func TestConfigCacheMaintenanceBlocked(t *testing.T) {
 
 	t.Run("blocked maintenance config change still gates viam-server restarts", func(t *testing.T) {
 		allowed.Store(true)
-		logger := logging.NewTestLogger(t)
+		logger := logging.NewInMemoryLogger(t)
 		r := setupLocalRobot(t, ctx, &config.Config{
 			Components: []resource.Config{maintSensor},
 		}, logger).(*localRobot)
@@ -206,7 +206,7 @@ func TestConfigCacheAbortedReconfigure(t *testing.T) {
 		t.Helper()
 		// localRobot.Close shuts down the global trace objects.
 		trace.SetProvider(t.Context())
-		r := setupLocalRobot(t, ctx, cfg, logging.NewTestLogger(t)).(*localRobot)
+		r := setupLocalRobot(t, ctx, cfg, logging.NewInMemoryLogger(t)).(*localRobot)
 		pm := &syncFailingPackageManager{ManagerSyncer: r.packageManager}
 		r.reconfigurationLock.Lock()
 		r.packageManager = pm
@@ -309,7 +309,7 @@ func TestConfigCacheStartupAbort(t *testing.T) {
 		Network: tunnelNetworkConfig(9090),
 		Tracing: tracingEnabledConfig(),
 	}
-	r := setupLocalRobot(t, ctx, cfg, logging.NewTestLogger(t)).(*localRobot)
+	r := setupLocalRobot(t, ctx, cfg, logging.NewInMemoryLogger(t)).(*localRobot)
 	test.That(t, r.Config().Modules, test.ShouldBeEmpty)
 
 	t.Run("non-resource config is reported", func(t *testing.T) {

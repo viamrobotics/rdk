@@ -554,3 +554,11 @@ func (octree *BasicOctree) CreateNewRecentered(offset spatialmath.Pose) PointClo
 	center := offset.Point().Add(octree.center)
 	return newBasicOctree(center, octree.sideLength, octree.confidenceThreshold)
 }
+
+// setConfidenceThreshold sets the threshold on this node and all descendants, which copy it when they are created.
+func (octree *BasicOctree) setConfidenceThreshold(threshold int) {
+	octree.confidenceThreshold = threshold
+	for _, child := range octree.node.children {
+		child.setConfidenceThreshold(threshold)
+	}
+}

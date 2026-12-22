@@ -19,7 +19,7 @@ import (
 // module's Validate.
 func TestModularValidateFailureThenRecovery(t *testing.T) {
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	modPath := rtestutils.BuildTempModule(t, "module/validatecycle")
 	model := resource.NewModel("rdk", "test", "validatecycle")

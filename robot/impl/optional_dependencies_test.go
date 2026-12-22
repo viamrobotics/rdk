@@ -960,7 +960,7 @@ func TestModularOptionalDependencyOnRemote(t *testing.T) {
 }
 
 func TestOptionalDependencyLocalWinsOverRemote(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	lr := setupLocalRobot(t, ctx, &config.Config{}, logger, WithDisableCompleteConfigWorker()).(*localRobot)
@@ -2439,7 +2439,7 @@ func TestModularStalePointerAfterWeakOptionalRebuild(t *testing.T) {
 	// target-via-holder and asserts their instance IDs match. Without the cascade, the holder
 	// ends up pointing at a closed prior instance and its proxied DoCommand either errors or
 	// returns a stale ID.
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	lr := setupLocalRobot(t, ctx, &config.Config{}, logger, WithDisableCompleteConfigWorker())
@@ -2567,7 +2567,7 @@ func TestModularStalePointerCascadeFanOut(t *testing.T) {
 	// target instances), some holder's instance_id would diverge from the others or from the
 	// target itself.
 
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	lr := setupLocalRobot(t, ctx, &config.Config{}, logger, WithDisableCompleteConfigWorker())
@@ -2691,7 +2691,7 @@ func TestModularStalePointerCascadeChain(t *testing.T) {
 	// current target's instance_id. Any break in the chain would either error or report a
 	// stale ID.
 
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	lr := setupLocalRobot(t, ctx, &config.Config{}, logger, WithDisableCompleteConfigWorker())

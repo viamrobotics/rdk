@@ -71,18 +71,18 @@ func (vs kdValues) Swap(i, j int) {
 }
 
 func (vs kdValues) Pivot(d kdtree.Dim) int {
-	return kdValuesSlicer{vs: vs}.Pivot()
+	return kdValuesSlicer{vs: vs, dim: d}.Pivot()
 }
 
 type kdValuesSlicer struct {
-	vs kdValues
+	vs  kdValues
+	dim kdtree.Dim
 }
 
 func (kdv kdValuesSlicer) Len() int { return len(kdv.vs) }
 
 func (kdv kdValuesSlicer) Less(i, j int) bool {
-	// Compare by distance from origin (norm)
-	return kdv.vs[i].vec.Norm() < kdv.vs[j].vec.Norm()
+	return kdv.vs[i].Compare(kdv.vs[j], kdv.dim) < 0
 }
 
 func (kdv kdValuesSlicer) Pivot() int { return kdtree.Partition(kdv, kdtree.MedianOfMedians(kdv)) }
@@ -112,32 +112,31 @@ func newKDTreeWithPrealloc(size int) *KDTree {
 	}
 }
 
-// ToKDTree creates a KDTree from an input PointCloud.
+// ToKDTree creates a balanced KDTree from an input PointCloud. If pc is already a KDTree it is returned as is;
+// a nil pc gives an empty tree.
 func ToKDTree(pc PointCloud) *KDTree {
+	if pc == nil {
+		return newKDTreeWithPrealloc(0)
+	}
 	kd, ok := pc.(*KDTree)
 	if ok {
 		return kd
 	}
 	t := newKDTreeWithPrealloc(pc.Size())
+	pc.Iterate(0, 0, func(p r3.Vector, d Data) bool {
+		if err := t.points.Set(p, d); err != nil {
+			panic(err)
+		}
+		return true
+	})
 
-	if pc != nil {
-		pc.Iterate(0, 0, func(p r3.Vector, d Data) bool {
-			_, pointExists := t.At(p.X, p.Y, p.Z)
-			err := t.Set(p, d)
-			if err != nil {
-				panic(err)
-			}
-			err = t.points.Set(p, d)
-			if err != nil {
-				panic(err)
-			}
-			if !pointExists {
-				t.meta.Merge(p, d)
-			}
-			return true
-		})
-	}
-
+	values := make(kdValues, 0, t.points.Size())
+	t.points.Iterate(0, 0, func(p r3.Vector, d Data) bool {
+		values = append(values, treeComparableR3Vector{p})
+		t.meta.Merge(p, d)
+		return true
+	})
+	t.tree = kdtree.New(values, false)
 	return t
 }
 

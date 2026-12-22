@@ -87,7 +87,7 @@ func nodeNotFoundError(name string, api resource.API) error {
 }
 
 func TestConfig1(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	cfg, err := config.Read(context.Background(), "data/cfgtest1.json", logger, nil)
 	test.That(t, err, test.ShouldBeNil)
 
@@ -108,7 +108,7 @@ func TestConfig1(t *testing.T) {
 }
 
 func TestConfigFake(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	cfg, err := config.Read(context.Background(), "data/fake.json", logger, nil)
 	test.That(t, err, test.ShouldBeNil)
 
@@ -118,7 +118,7 @@ func TestConfigFake(t *testing.T) {
 // this serves as a test for updateWeakDependents as the web service defines a weak
 // dependency on all resources.
 func TestConfigRemote(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	cfg, err := config.Read(context.Background(), "data/fake.json", logger, nil)
 	test.That(t, err, test.ShouldBeNil)
 
@@ -210,7 +210,7 @@ func TestConfigRemote(t *testing.T) {
 }
 
 func TestConfigRemoteWithConflicts(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	cfg, err := config.Read(context.Background(), "data/fake.json", logger, nil)
 	test.That(t, err, test.ShouldBeNil)
 
@@ -301,7 +301,7 @@ func TestConfigRemoteWithConflicts(t *testing.T) {
 }
 
 func TestConfigRemoteWithPrefixes(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	cfg, err := config.Read(context.Background(), "data/fake.json", logger, nil)
 	test.That(t, err, test.ShouldBeNil)
 
@@ -448,7 +448,7 @@ func TestConfigRemoteWithPrefixes(t *testing.T) {
 }
 
 func TestConfigRemoteWithAuth(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	cfg, err := config.Read(context.Background(), "data/fake.json", logger, nil)
 	test.That(t, err, test.ShouldBeNil)
 
@@ -555,7 +555,7 @@ func TestConfigRemoteWithAuth(t *testing.T) {
 }
 
 func TestConfigRemoteWithTLSAuth(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	cfg, err := config.Read(context.Background(), "data/fake.json", logger, nil)
 	test.That(t, err, test.ShouldBeNil)
 
@@ -669,7 +669,7 @@ func TestConfigRemoteWithTLSAuth(t *testing.T) {
 }
 
 func TestStopAll(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	channel := make(chan struct{})
 
 	model := resource.DefaultModelFamily.WithModel(utils.RandomAlphaString(8))
@@ -797,7 +797,7 @@ func TestStopAll(t *testing.T) {
 // RPC creates an operation whose context is passed into StopAll. Canceling that
 // op would make modular actuator.Stop RPCs fail with context canceled.
 func TestStopAllDoesNotCancelOwnContext(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	model := resource.DefaultModelFamily.WithModel(utils.RandomAlphaString(8))
 
 	var (
@@ -856,7 +856,7 @@ func TestStopAllDoesNotCancelOwnContext(t *testing.T) {
 }
 
 func TestNewTeardown(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	model := resource.DefaultModelFamily.WithModel(utils.RandomAlphaString(8))
 
@@ -922,7 +922,7 @@ func TestNewTeardown(t *testing.T) {
 }
 
 func TestMetadataUpdate(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	cfg, err := config.Read(context.Background(), "data/fake.json", logger, nil)
 	test.That(t, err, test.ShouldBeNil)
 
@@ -959,7 +959,7 @@ func TestGetRemoteResourceAndGrandFather(t *testing.T) {
 	options, _, addr1 := robottestutils.CreateBaseOptionsAndListener(t)
 
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	remoteRemoteConfig := &config.Config{
 		Components: []resource.Config{
@@ -1070,7 +1070,7 @@ func (someConfig) Validate(path string) ([]string, []string, error) {
 }
 
 func TestValidationErrorOnReconfigure(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	badConfig := &config.Config{
@@ -1120,7 +1120,7 @@ func TestValidationErrorOnReconfigure(t *testing.T) {
 }
 
 func TestConfigStartsInvalidReconfiguresValid(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	badConfig := &config.Config{
@@ -1216,7 +1216,7 @@ func TestConfigStartsInvalidReconfiguresValid(t *testing.T) {
 }
 
 func TestConfigStartsValidReconfiguresInvalid(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 	armConfig := resource.Config{
 		Name:  "arm1",
@@ -1323,7 +1323,7 @@ func TestConfigStartsValidReconfiguresInvalid(t *testing.T) {
 }
 
 func TestResourceStartsOnReconfigure(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	badConfig := &config.Config{
@@ -1392,7 +1392,7 @@ func TestResourceStartsOnReconfigure(t *testing.T) {
 
 func TestConfigPackages(t *testing.T) {
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	fakePackageServer, err := putils.NewFakePackageServer(ctx, logger)
 	test.That(t, err, test.ShouldBeNil)
@@ -1490,7 +1490,7 @@ func createTarballModule(t *testing.T, firstRunScript string) string {
 
 func TestMachineStatusPackages(t *testing.T) {
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	fakePackageServer, err := putils.NewFakePackageServer(ctx, logger)
 	test.That(t, err, test.ShouldBeNil)
@@ -1644,7 +1644,7 @@ func TestMachineStatusPackages(t *testing.T) {
 
 func TestMachineStatusPackageFirstRun(t *testing.T) {
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	// The first_run script connects to this listener and blocks until the test writes a
 	// line back, holding the module's package in the first-run state.
@@ -1733,7 +1733,7 @@ func removeDefaultServices(cfg *config.Config) []resource.Config {
 
 func TestConfigMethod(t *testing.T) {
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	// Precompile complex module to avoid timeout issues when building takes too long.
 	complexPath := rtestutils.BuildTempModule(t, "examples/customresources/demos/complexmodule")
@@ -1883,7 +1883,7 @@ func TestConfigMethod(t *testing.T) {
 // The max allowed datamanager services is 1 so only one of the datamanager services
 // from this config should build.
 func TestCheckMaxInstanceInvalid(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	cfg := &config.Config{
 		Services: []resource.Config{
 			{
@@ -1946,7 +1946,7 @@ func TestCheckMaxInstanceSkipRemote(t *testing.T) {
 	options, _, addr := robottestutils.CreateBaseOptionsAndListener(t)
 
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	remoteConfig := setupLocalRobot(t, ctx, &config.Config{
 		Services: []resource.Config{
@@ -1998,7 +1998,7 @@ func TestCheckMaxInstanceSkipRemote(t *testing.T) {
 
 func TestDependentResources(t *testing.T) {
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	cfg := &config.Config{
 		Components: []resource.Config{
@@ -2480,7 +2480,7 @@ func (d *doodad) doThroughGizmo(ctx context.Context,
 
 func TestDependentAndOrphanedResources(t *testing.T) {
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	// Precompile modules to avoid timeout issues when building takes too long.
 	complexPath := rtestutils.BuildTempModule(t, "examples/customresources/demos/complexmodule")
@@ -3234,7 +3234,7 @@ func TestImplicitDepsAcrossModules(t *testing.T) {
 
 func TestResourceByNameAcrossRemotes(t *testing.T) {
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	// Setup a robot1 -> robot2 -> robot3 -> robot4 remote chain. Ensure that if
 	// robot4 has an encoder "e", all robots in the chain can retrieve it by
@@ -3354,7 +3354,7 @@ func TestResourceByNameAcrossRemotes(t *testing.T) {
 
 func TestModuleDependencyToRemotes(t *testing.T) {
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	// Setup a robot1 -> robot2 -> robot3 -> robot4 remote chain. Ensure that if
 	// robot4 has an sensor "s4", ensure that a modular sensor "s1" on robot1,
@@ -3501,7 +3501,7 @@ func TestModuleDependencyToRemotes(t *testing.T) {
 
 func TestModuleDependencyToRemotesWithPrefix(t *testing.T) {
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	// Setup a robot1 -> robot2 -> robot3 -> robot4 remote chain. Ensure that if
 	// robot4 has an sensor "s4", ensure that a modular sensor "s1" on robot1,
@@ -3649,7 +3649,7 @@ func TestModuleDependencyToRemotesWithPrefix(t *testing.T) {
 }
 
 func TestCloudMetadata(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 	t.Run("no cloud data", func(t *testing.T) {
 		cfg := &config.Config{}
@@ -3679,7 +3679,7 @@ func TestCloudMetadata(t *testing.T) {
 }
 
 func TestUploadDataFromPath(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	t.Run("no data manager configured", func(t *testing.T) {
@@ -3710,7 +3710,7 @@ func TestUploadDataFromPath(t *testing.T) {
 
 func TestReconfigureOnModuleRename(t *testing.T) {
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	// Precompile complex module to avoid timeout issues when building takes too long.
 	complexPath := rtestutils.BuildTempModule(t, "examples/customresources/demos/complexmodule")
@@ -3776,7 +3776,7 @@ func TestReconfigureOnModuleRename(t *testing.T) {
 
 func TestCustomResourceBuildsOnModuleAddition(t *testing.T) {
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	// Precompile complex module to avoid timeout issues when building takes too long.
 	complexPath := rtestutils.BuildTempModule(t, "examples/customresources/demos/complexmodule")
@@ -3848,7 +3848,7 @@ func TestSendTriggerConfig(t *testing.T) {
 	// sendTriggerConfig does not block whether or not the channel has
 	// capacity.
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	// Set up local robot normally so that the triggerConfig channel is set up normally
 	r := setupLocalRobot(t, ctx, &config.Config{}, logger, WithDisableCompleteConfigWorker())
@@ -3881,7 +3881,7 @@ func assertContents(t *testing.T, path, expectedContents string) {
 
 func TestRestartModule(t *testing.T) {
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	t.Run("isRunning=false", func(t *testing.T) {
 		tmp := t.TempDir()
@@ -4092,7 +4092,7 @@ func getExpectedDefaultStatuses(_ string, md cloud.Metadata) []resource.Status {
 }
 
 func TestMachineStatus(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	resource.RegisterComponent(
@@ -4295,7 +4295,7 @@ func TestMachineStatus(t *testing.T) {
 }
 
 func TestMachineStatusWithRemotes(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	testCases := []struct {
 		name          string
@@ -4442,7 +4442,7 @@ func TestMachineStatusWithTwoRemotes(t *testing.T) {
 	// test that if one remote returns an error, MachineStatus returns correctly.
 	// ResourceStatuses for the erroring remote should not have CloudMetadata while
 	// ResourceStatuses for the non-erroring remote should have CloudMetadata.
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	resName1 := resource.NewName(resource.APINamespace("acme").WithComponentType("huwat"), "thing1")
@@ -4580,7 +4580,7 @@ func TestMachineStatusWithRemoteChain(t *testing.T) {
 	// The topography is local -> remote1 -> remote2
 	// remote2 will always have cloud metadata, but this test will test behavior
 	// depending on whether remote1 is online and has cloud metadata, and whether remote2 is online
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	testCases := []struct {
 		name           string
@@ -4775,7 +4775,7 @@ func assertDialFails(t *testing.T, client *client.RobotClient) {
 // TestStickyWebRTCConnection ensures that once a RobotClient object makes a WebRTC connection, it
 // will only make future WebRTC connections.
 func TestStickyWebRTCConnection(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	// Start a robot and stand up its "web". Hold the port so every restart below can
@@ -4950,7 +4950,7 @@ func TestModuleLogging(t *testing.T) {
 }
 
 func TestModuleCanGetViamClientInfo(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	logger.SetLevel(logging.INFO)
 	helperModel := resource.NewModel("rdk", "test", "helper")
 	testPath := rtestutils.BuildTempModule(t, "module/testmodule")
@@ -5199,7 +5199,7 @@ func TestLogPropagation(t *testing.T) {
 }
 
 func TestCheckMaintenanceSensorReadings(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	t.Run("Sensor reading errors out", func(t *testing.T) {
 		r := setupLocalRobot(t, context.Background(), &config.Config{}, logger)
 		localRobot := r.(*localRobot)
@@ -5243,7 +5243,7 @@ func TestCheckMaintenanceSensorReadings(t *testing.T) {
 }
 
 func TestCheckMaintenanceSensorReadingsSuccess(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	testsValid := []struct {
 		testName              string
 		canReconfigure        bool
@@ -5309,7 +5309,7 @@ func newInvalidSensor() sensor.Sensor {
 
 func TestMaintenanceConfig(t *testing.T) {
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	model := resource.DefaultModelFamily.WithModel(utils.RandomAlphaString(8))
 	modelErrorSensor := resource.DefaultModelFamily.WithModel(utils.RandomAlphaString(8))
 	resource.RegisterComponent(
@@ -5561,7 +5561,7 @@ func TestMaintenanceConfig(t *testing.T) {
 // reconfigure decision to another part.
 func TestMaintenanceConfigFollowPart(t *testing.T) {
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	model := resource.DefaultModelFamily.WithModel(utils.RandomAlphaString(8))
 	resource.RegisterComponent(
 		sensor.API,
@@ -6028,7 +6028,7 @@ func TestRemovingOfflineRemote(t *testing.T) {
 // prevents that behavior and removes the remote correctly.
 func TestRemovingOfflineRemotes(t *testing.T) {
 	// Close the robot to stop the background workers from processing any messages to triggerConfig
-	r := setupLocalRobot(t, context.Background(), &config.Config{}, logging.NewTestLogger(t), WithDisableCompleteConfigWorker())
+	r := setupLocalRobot(t, context.Background(), &config.Config{}, logging.NewInMemoryLogger(t), WithDisableCompleteConfigWorker())
 	localRobot := r.(*localRobot)
 
 	// Create a context that we can cancel to similuate the remote connection timeout
@@ -6105,7 +6105,7 @@ func TestRemovingOfflineRemotes(t *testing.T) {
 // properly. Such that incoming requests from module -> viam-server identify themselves. And can be
 // observed on contexts via `[r]grpc.GetModuleName(ctx)`.
 func TestModuleNamePassing(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	ctx := context.Background()
 
@@ -6180,7 +6180,7 @@ func TestModuleNamePassing(t *testing.T) {
 }
 
 func TestListTunnels(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	trafficTunnelEndpoints := []config.TrafficTunnelEndpoint{
@@ -6489,7 +6489,7 @@ func TestReconfigureTracing(t *testing.T) {
 // links to the healthy "s" once the collision clears.
 func TestDependentReconnectsAfterDependencyNodeReadded(t *testing.T) {
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 
 	// Precompile modules to avoid timeout issues when building takes too long.
 	testPath := rtestutils.BuildTempModule(t, "module/testmodule")
@@ -6532,7 +6532,7 @@ func TestDependentReconnectsAfterDependencyNodeReadded(t *testing.T) {
 }
 
 func TestUserPermissionsHotReconfiguration(t *testing.T) {
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	ctx := context.Background()
 
 	r := setupLocalRobot(t, ctx, &config.Config{}, logger)
@@ -6574,7 +6574,7 @@ func TestUserPermissionsHotReconfiguration(t *testing.T) {
 
 func TestPackageManagerForModule(t *testing.T) {
 	ctx := context.Background()
-	logger := logging.NewTestLogger(t)
+	logger := logging.NewInMemoryLogger(t)
 	r := setupLocalRobot(t, ctx, &config.Config{}, logger, WithViamHomeDir(t.TempDir())).(*localRobot)
 
 	// The app names registry module packages differently from the module itself.

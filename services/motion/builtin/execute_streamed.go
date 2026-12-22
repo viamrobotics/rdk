@@ -14,6 +14,7 @@ import (
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/motionplan"
 	"go.viam.com/rdk/referenceframe"
+	"go.viam.com/rdk/services/motion"
 	"go.viam.com/rdk/services/motion/builtin/streaming"
 )
 
@@ -35,15 +36,35 @@ type streamedArm struct {
 // it, all of them are arms, and all of them support streaming. The arms' joints are timed together, so
 // at any time every arm is at the same place along the planned path, and each arm is streamed its own
 // joints. It reports whether it took the trajectory; if not, nothing has moved.
-func (ms *builtIn) executeStreamed(ctx context.Context, trajectory motionplan.Trajectory) (bool, error) {
-	arms, waypoints := ms.armsAndWaypoints(ctx, trajectory)
-	if len(arms) < 2 || !ms.allStream(ctx, arms) {
+//
+// Only a streamed move can keep to opts. So if they aren't nil, a lone arm is streamed too, and it's an
+// error if the trajectory can't be streamed.
+func (ms *builtIn) executeStreamed(
+	ctx context.Context, trajectory motionplan.Trajectory, opts *arm.MoveOptions,
+) (bool, error) {
+	arms, waypoints, err := ms.armsAndWaypoints(ctx, trajectory)
+	if err == nil && len(arms) < 2 && (opts == nil || len(arms) == 0) {
 		return false, ctx.Err()
 	}
-	points, err := streaming.TimePath(ctx, waypoints)
-	if err != nil {
-		ms.logger.CWarnf(ctx, "can't stream this move, moving in steps instead: %v", err)
+	if err == nil {
+		err = allStream(ctx, arms)
+	}
+	var points []arm.TrajectoryPoint
+	if err == nil {
+		limits := streaming.NewStreamOptions(motion.TempStreamOptions{MoveOptions: opts}).MoveOptions
+		if points, err = streaming.TimePath(ctx, waypoints, limits); err != nil && opts == nil && ctx.Err() == nil {
+			ms.logger.CWarnf(ctx, "couldn't time a streamed move: %v", err)
+		}
+	}
+	if ctx.Err() != nil {
 		return false, ctx.Err()
+	}
+	if err != nil {
+		if opts != nil {
+			return false, fmt.Errorf("can't move with %s, which need a streamed move: %w", motion.MoveOptionsKey, err)
+		}
+		ms.logger.CDebugf(ctx, "can't stream this move, moving in steps instead: %v", err)
+		return false, nil
 	}
 
 	offset := 0
@@ -66,13 +87,13 @@ func (ms *builtIn) executeStreamed(ctx context.Context, trajectory motionplan.Tr
 }
 
 // armsAndWaypoints returns the arms that move in trajectory, and the trajectory as waypoints of those
-// arms' joints side by side. It returns no arms if anything else moves, or an arm has a joint that
-// isn't revolute, since the timing limits are angular.
+// arms' joints side by side. It's an error if anything else moves, or an arm has a joint that isn't
+// revolute, since the timing limits are angular.
 func (ms *builtIn) armsAndWaypoints(
 	ctx context.Context, trajectory motionplan.Trajectory,
-) ([]streamedArm, [][]referenceframe.Input) {
+) ([]streamedArm, [][]referenceframe.Input, error) {
 	if len(trajectory) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	at := map[string][]referenceframe.Input{}
 	for name, inputs := range trajectory[0] {
@@ -85,7 +106,7 @@ func (ms *builtIn) armsAndWaypoints(
 				continue
 			}
 			if len(inputs) != len(at[name]) {
-				return nil, nil
+				return nil, nil, fmt.Errorf("the plan doesn't start with all of %s's joints", name)
 			}
 			if movesFrom(at[name], [][]referenceframe.Input{inputs}) {
 				moving[name] = true
@@ -96,8 +117,11 @@ func (ms *builtIn) armsAndWaypoints(
 	arms := make([]streamedArm, 0, len(moving))
 	for name := range moving {
 		a, ok := ms.components[name].(arm.Arm)
-		if !ok || !allRevolute(ctx, a, len(at[name])) {
-			return nil, nil
+		if !ok {
+			return nil, nil, fmt.Errorf("%s isn't an arm", name)
+		}
+		if !allRevolute(ctx, a, len(at[name])) {
+			return nil, nil, fmt.Errorf("%s has joints that aren't revolute", name)
 		}
 		arms = append(arms, streamedArm{name: name, arm: a})
 	}
@@ -114,7 +138,7 @@ func (ms *builtIn) armsAndWaypoints(
 		}
 		waypoints = append(waypoints, wp)
 	}
-	return arms, waypoints
+	return arms, waypoints, nil
 }
 
 // allRevolute reports whether every joint of a is revolute. Like the arm client, it takes an arm
@@ -128,10 +152,10 @@ func allRevolute(ctx context.Context, a arm.Arm, dof int) bool {
 	return len(revolute) == dof && !slices.Contains(revolute, false)
 }
 
-// allStream reports whether every arm supports streaming. The only way to find out is to try, so it
+// allStream returns an error if any of the arms doesn't support streaming. The only way to find out is to try, so it
 // opens a stream to each and ends it without sending any points. Finding out before anything moves
 // matters: once one arm is moving, it's too late to choose another way.
-func (ms *builtIn) allStream(ctx context.Context, arms []streamedArm) bool {
+func allStream(ctx context.Context, arms []streamedArm) error {
 	errs := make([]error, len(arms))
 	var wg sync.WaitGroup
 	for i, a := range arms {
@@ -144,11 +168,10 @@ func (ms *builtIn) allStream(ctx context.Context, arms []streamedArm) bool {
 	wg.Wait()
 	for i, err := range errs {
 		if err != nil {
-			ms.logger.CDebugf(ctx, "%s doesn't support streaming, moving in steps instead: %v", arms[i].name, err)
-			return false
+			return fmt.Errorf("%s doesn't support streaming: %w", arms[i].name, err)
 		}
 	}
-	return true
+	return nil
 }
 
 // streamTogether streams each arm its points, all at the same time, and waits for all of them. If any

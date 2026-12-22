@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/pkg/errors"
+	"go.opentelemetry.io/otel/metric"
 	"go.uber.org/multierr"
 	pb "go.viam.com/api/module/v1"
 	"go.viam.com/utils"
@@ -63,6 +64,7 @@ func NewManager(
 		restartCtxCancel:        restartCtxCancel,
 		packagesDir:             options.PackagesDir,
 		ftdc:                    options.FTDC,
+		meterProvider:           options.MeterProvider,
 		modPeerConnTracker:      options.ModPeerConnTracker,
 		moduleStatusMap:         make(map[string]modulestatus.Status),
 		readyCounts:             make(map[string]uint),
@@ -148,6 +150,7 @@ type Manager struct {
 	restartCtx              context.Context
 	restartCtxCancel        context.CancelFunc
 	ftdc                    *ftdc.FTDC
+	meterProvider           metric.MeterProvider
 
 	// modPeerConnTracker must be updated as modules create/destroy any underlying WebRTC
 	// PeerConnections.
@@ -336,12 +339,13 @@ func (mgr *Manager) add(ctx context.Context, conf config.Module, moduleLogger lo
 	}
 
 	mod := &module{
-		cfg:       conf,
-		dataDir:   moduleDataDir,
-		runAs:     runAs,
-		resources: map[resource.Name]*addedResource{},
-		logger:    moduleLogger,
-		ftdc:      mgr.ftdc,
+		cfg:           conf,
+		dataDir:       moduleDataDir,
+		runAs:         runAs,
+		resources:     map[resource.Name]*addedResource{},
+		logger:        moduleLogger,
+		ftdc:          mgr.ftdc,
+		meterProvider: mgr.meterProvider,
 	}
 
 	if err := mgr.startModule(ctx, mod); err != nil {
@@ -1026,6 +1030,14 @@ func (mgr *Manager) newOnUnexpectedExitHandler(ctx context.Context, mod *module)
 
 				mod.cleanupAfterCrash(mgr)
 				cleanupPerformed = true
+
+				// A module that crashes right after restarting (e.g. while its resources are
+				// re-added) would otherwise restart in a tight loop.
+				if since := time.Since(mod.lastRestart); since < oueRestartInterval {
+					unlock()
+					utils.SelectContextOrWait(ctx, oueRestartInterval-since)
+					continue
+				}
 			}
 
 			err := mgr.attemptRestart(ctx, mod)
@@ -1067,11 +1079,15 @@ func (mgr *Manager) newOnUnexpectedExitHandler(ctx context.Context, mod *module)
 // that the failed process is killed and will not be restarted by pexec or an
 // OUE handler.
 func (mgr *Manager) attemptRestart(ctx context.Context, mod *module) error {
-	var success, processRestarted bool
+	var success bool
+	// The process spawned by this attempt, if it failed. Stopped by the first-registered defer so
+	// it runs after close(blockRestart); stopping earlier can deadlock on its blocked OUE.
+	var failedProcess pexec.ManagedProcess
 	defer func() {
 		if !success {
-			if processRestarted {
-				if err := mod.stopProcess(); err != nil {
+			if failedProcess != nil {
+				// Not mod.stopProcess: that would cancel the OUE retry loop.
+				if err := stopManagedProcess(failedProcess); err != nil {
 					msg := "Error while stopping process of crashed module"
 					mgr.logger.Errorw(msg, "module", mod.cfg.Name, "error", err)
 				}
@@ -1117,7 +1133,10 @@ func (mgr *Manager) attemptRestart(ctx context.Context, mod *module) error {
 			// (the failed MPs are discarded).
 			mod.prevProcess = currentOUEManagedProcess
 		} else {
-			// if fail: restore module processes state. The failed managedProcess is dormant and will be GC'ed.
+			// if fail: restore module processes state.
+			if mod.process != currentOUEManagedProcess {
+				failedProcess = mod.process
+			}
 			mod.prevProcess = currentOUEPrevManagedProcess
 			mod.process = currentOUEManagedProcess
 		}
@@ -1128,7 +1147,6 @@ func (mgr *Manager) attemptRestart(ctx context.Context, mod *module) error {
 			"module", mod.cfg.Name, "error", err)
 		return err
 	}
-	processRestarted = true
 
 	if err := mod.dial(); err != nil {
 		mgr.logger.CErrorw(ctx, "Error while dialing restarted module",
@@ -1148,6 +1166,7 @@ func (mgr *Manager) attemptRestart(ctx context.Context, mod *module) error {
 	mod.registerResourceModels(mgr)
 	// so activity observers can tell recovery from a module that stayed down
 	mod.logger.Activity("module", "start", "module", mod.cfg.Name, "reason", "restart")
+	mod.lastRestart = time.Now()
 	mgr.setModuleStatusReady(mod)
 	success = true
 	return nil
@@ -1285,6 +1304,9 @@ func (mgr *Manager) setModuleState(moduleName string, state modulestatus.State, 
 	}
 	status.State = state
 	status.LastUpdated = time.Now()
+	if state != modulestatus.ModuleStateReady {
+		status.Version = ""
+	}
 	if state == modulestatus.ModuleStateUnhealthy {
 		status.Error = err
 		status.ConsecutiveFailures++

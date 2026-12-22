@@ -200,7 +200,13 @@ func LoginWithAPIKeyAction(ctx context.Context, cmd *cli.Command, args loginWith
 	if err != nil {
 		return err
 	}
-	return c.loginWithAPIKeyAction(ctx, cmd, args)
+	if err := c.loginWithAPIKeyAction(ctx, cmd, args); err != nil {
+		return err
+	}
+	// Only `viam login api-key` prints this. ensureLoggedIn also calls loginWithAPIKeyAction to log a
+	// profile back in, and printing there would put this line before other commands' output.
+	printf(cmd.Root().Writer, "Successfully logged in with api key %q", args.KeyID)
+	return nil
 }
 
 func (c viamClient) loginWithAPIKeyAction(ctx context.Context, cmd *cli.Command, args loginWithAPIKeyArgs) error {
@@ -219,7 +225,6 @@ func (c viamClient) loginWithAPIKeyAction(ctx context.Context, cmd *cli.Command,
 	if _, err := c.listOrganizations(ctx); err != nil {
 		return errors.Wrapf(err, "unable to connect to %q using the provided api key", c.conf.BaseURL)
 	}
-	printf(cmd.Root().Writer, "Successfully logged in with api key %q", key.KeyID)
 	return nil
 }
 

@@ -20,8 +20,10 @@ func newNetUsage() (*netStatser, error) {
 	return &netStatser{fs}, nil
 }
 
-func (netStatser *netStatser) Stats() any {
-	ret := networkStats{
+// read returns the network stats, and whether the TCP and UDP socket summaries could be read. A
+// summary that could not be read is left zeroed.
+func (netStatser *netStatser) read() (ret networkStats, tcpOK, udpOK bool) {
+	ret = networkStats{
 		Ifaces: make(map[string]netDevLine),
 	}
 	if dev, err := netStatser.fs.NetDev(); err == nil {
@@ -37,6 +39,7 @@ func (netStatser *netStatser) Stats() any {
 		ret.TCP.TxQueueLength = netTCPSummary.TxQueueLength
 		ret.TCP.RxQueueLength = netTCPSummary.RxQueueLength
 		ret.TCP.UsedSockets = netTCPSummary.UsedSockets
+		tcpOK = true
 	}
 
 	if netUDPSummary, err := netStatser.fs.NetUDPSummary(); err == nil {
@@ -46,7 +49,8 @@ func (netStatser *netStatser) Stats() any {
 		if netUDPSummary.Drops != nil {
 			ret.UDP.Drops = *netUDPSummary.Drops
 		}
+		udpOK = true
 	}
 
-	return ret
+	return ret, tcpOK, udpOK
 }

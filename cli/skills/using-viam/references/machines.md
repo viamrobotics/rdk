@@ -7,8 +7,8 @@ Commands for creating machines and parts, changing a part's config from the CLI,
 - `viam machines create --name=<name> --location=<location>` creates a machine with one part, its main part. `--organization` picks between locations of the same name in different organizations.
 - `viam machines update --machine=<machine>` renames a machine (`--new-name`) or moves it to another location (`--new-location`).
 - `viam machines delete --machine=<machine>` deletes the machine, all of its parts and their config. There is no undo.
-- `viam machines part create --machine=<machine> --part-name=<name>` adds a part; `viam machines part list --machine=<machine>` lists them; `viam machines part delete` removes one.
-- `viam locations list` lists the locations a machine can be created in or moved to.
+- `viam machines part create --machine=<machine> --part-name=<name>` adds a part; `viam machines part list --machine=<machine> --format=json` lists them; `viam machines part delete` removes one.
+- `viam locations list --format=json` lists the locations a machine can be created in or moved to.
 
 A new machine or part exists only in the cloud until `viam-server` runs on a computer with that part's credentials. Until then its status is awaiting setup, and config saved to it is applied when it first connects.
 
@@ -51,7 +51,7 @@ These need the part online. `shell`, `cp` and `get-ftdc` also need a shell servi
 
 - `viam machines part logs --part=<part>` prints recent logs; `--errors` shows only errors, `--tail` follows new ones, and `--start`, `--end` and `--count` narrow them.
 - `viam machines logs --machine=<machine>` reads logs across all parts, with `--levels`, `--keyword`, `--range` (such as `10m`) and `--format=json`.
-- `viam machines status --machine=<machine>` and `viam machines part status --part=<part>` show each part's last access time.
+- `viam machines status --machine=<machine> --format=json` returns each part's `online_state` and `last_access`. `viam machines part status --part=<part>` shows one part's last access time, as text only.
 
 Log reads count toward the organization's data egress.
 

@@ -20,3 +20,12 @@ func TestMoveReqToProtoRejectsFrozenFrameConstraint(t *testing.T) {
 	_, err = req.ToProto("builtin")
 	test.That(t, err, test.ShouldBeNil)
 }
+
+func TestMoveReqToProtoRejectsRelativePoses(t *testing.T) {
+	req := MoveReq{ComponentName: "arm", Constraints: &motionplan.Constraints{
+		RelativePoseConstraint: []motionplan.RelativePoseConstraint{{FrameA: "left", FrameB: "right"}},
+	}}
+	_, err := req.ToProto("builtin")
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldContainSubstring, "relative_pose_constraints")
+}

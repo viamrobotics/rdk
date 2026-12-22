@@ -44,7 +44,10 @@ jobs:
       with:
         go-version-file: go.mod
         cache: false
+    # license_finder downloads every module but compiles nothing.
     - uses: viamrobotics/rdk/.github/actions/go-cache@main
+      with:
+        build-cache: 'false'
 
 
     - name: Run license finder

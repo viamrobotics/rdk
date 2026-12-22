@@ -15,6 +15,7 @@ import (
 	"go.viam.com/rdk/motionplan"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/resource"
+	"go.viam.com/rdk/services/motion"
 	"go.viam.com/rdk/testutils/inject"
 )
 
@@ -95,7 +96,7 @@ func TestExecuteMovesComponentsInLockstep(t *testing.T) {
 		{"body": zero, "arm": zero},
 		{"body": {0.2, 0}, "arm": {0, -0.1}},
 	}
-	test.That(t, ms.execute(context.Background(), traj, math.MaxFloat64), test.ShouldBeNil)
+	test.That(t, ms.execute(context.Background(), traj, math.MaxFloat64, nil), test.ShouldBeNil)
 
 	bodyMoves, armMoves := rec.moves("body", zero), rec.moves("arm", zero)
 	test.That(t, len(bodyMoves), test.ShouldEqual, 4)
@@ -131,8 +132,67 @@ func TestExecuteSendsASingleMovingComponentItsWholeMove(t *testing.T) {
 		{"body": zero, "arm": zero},
 		{"body": zero, "arm": {0.5, 0.5}},
 	}
-	test.That(t, ms.execute(context.Background(), traj, math.MaxFloat64), test.ShouldBeNil)
+	test.That(t, ms.execute(context.Background(), traj, math.MaxFloat64, nil), test.ShouldBeNil)
 
 	test.That(t, rec.moves("arm", zero), test.ShouldResemble, [][]referenceframe.Input{{0.5, 0.5}})
 	test.That(t, rec.moves("body", zero), test.ShouldBeEmpty)
+}
+
+func TestExecuteTreatsDifferencesWithinEpsilonAsHoldingStill(t *testing.T) {
+	armAt := []referenceframe.Input{0.7510296, -0.4410902, -0.3528706, -0.0411158, -1.6270344, -0.7482801}
+	armGoal := []referenceframe.Input{0.75104, -0.441098, -0.352875, -0.040852, -1.627043, -0.748302} // 2.6e-4 rad off
+	armPose := []referenceframe.Input{0.601, -0.199337, -0.220189, 0.157477, -1.237763, -0.614333}
+
+	for _, tc := range []struct {
+		name               string
+		gantryFrom, gantry []referenceframe.Input
+		armTo              []referenceframe.Input
+		moving             string
+	}{
+		{"gantry travels", []referenceframe.Input{100}, []referenceframe.Input{900}, armGoal, "gantry"},
+		{"arm travels", []referenceframe.Input{4099.998}, []referenceframe.Input{4100}, armPose, "arm"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ms, rec := newLockstepService(t, map[string][]referenceframe.Input{"gantry": tc.gantryFrom, "arm": armAt})
+			traj := motionplan.Trajectory{
+				{"gantry": tc.gantryFrom, "arm": armAt},
+				{"gantry": tc.gantry, "arm": tc.armTo},
+			}
+			test.That(t, ms.execute(context.Background(), traj, math.MaxFloat64, nil), test.ShouldBeNil)
+
+			from := map[string][]referenceframe.Input{"gantry": tc.gantryFrom, "arm": armAt}
+			test.That(t, rec.moves(tc.moving, from[tc.moving]), test.ShouldResemble, [][]referenceframe.Input{traj[1][tc.moving]})
+			test.That(t, rec.maxInFlight, test.ShouldEqual, 1)
+		})
+	}
+}
+
+func TestExecuteFailsIfItCannotKeepToMoveOptions(t *testing.T) {
+	zero := []referenceframe.Input{0, 0}
+	opts := &arm.MoveOptions{MaxVelRads: 1, MaxAccRads: 2}
+	ms, rec := newLockstepService(t, map[string][]referenceframe.Input{"body": zero, "arm": zero})
+
+	// These fake arms can't stream.
+	for _, end := range []map[string][]referenceframe.Input{
+		{"body": {0.2, 0}, "arm": {0.2, 0}},
+		{"body": {0.2, 0}, "arm": zero},
+	} {
+		err := ms.execute(context.Background(), motionplan.Trajectory{{"body": zero, "arm": zero}, end}, math.MaxFloat64, opts)
+		test.That(t, err, test.ShouldNotBeNil)
+		test.That(t, err.Error(), test.ShouldContainSubstring, "move_options")
+		test.That(t, rec.calls, test.ShouldBeEmpty)
+	}
+}
+
+func TestMoveRejectsBadMoveOptions(t *testing.T) {
+	ms := &builtIn{logger: logging.NewTestLogger(t)}
+	bad := map[string]interface{}{"max_speed": 30}
+	_, err := ms.Move(context.Background(), motion.MoveReq{Extra: map[string]interface{}{motion.MoveOptionsKey: bad}})
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldContainSubstring, "move_options")
+	_, err = ms.DoCommand(context.Background(), map[string]interface{}{
+		DoExecute: motionplan.Trajectory{}, motion.MoveOptionsKey: bad,
+	})
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldContainSubstring, "move_options")
 }
