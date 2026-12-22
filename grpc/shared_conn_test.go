@@ -138,18 +138,21 @@ func signalPair(t *testing.T, left, right *webrtc.PeerConnection) {
 }
 
 func testClientServer(t *testing.T, client, server *webrtc.PeerConnection, logger logging.Logger) {
-	clientPeerConnReady, clientPeerConnClosed, err := rpc.ConfigureForRenegotiation(client, rpc.PeerRoleClient, logger)
-	test.That(t, err, test.ShouldBeNil)
-	serverPeerConnReady, serverPeerConnClosed, err := rpc.ConfigureForRenegotiation(server, rpc.PeerRoleServer, logger)
-	test.That(t, err, test.ShouldBeNil)
-
 	// The closed channels never fire if negotiation never opened; waiting would hang the package.
 	var connected bool
+	clientPeerConnReady, clientPeerConnClosed, err := rpc.ConfigureForRenegotiation(client, rpc.PeerRoleClient, logger)
+	test.That(t, err, test.ShouldBeNil)
 	defer func() {
 		test.That(t, client.GracefulClose(), test.ShouldBeNil)
-		server.GracefulClose()
 		if connected {
 			<-clientPeerConnClosed
+		}
+	}()
+	serverPeerConnReady, serverPeerConnClosed, err := rpc.ConfigureForRenegotiation(server, rpc.PeerRoleServer, logger)
+	test.That(t, err, test.ShouldBeNil)
+	defer func() {
+		server.GracefulClose()
+		if connected {
 			<-serverPeerConnClosed
 		}
 	}()
