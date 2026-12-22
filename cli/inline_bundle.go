@@ -432,7 +432,7 @@ func goMainImport(module modulegen.ModuleInputs) string {
 }
 
 func goMainModel(module modulegen.ModuleInputs) string {
-	return fmt.Sprintf("resource.APIModel{ %s.API, %s.%s}",
+	return fmt.Sprintf("resource.APIModel{API: %s.API, Model: %s.%s}",
 		module.ResourceSubtypeAlias, module.ModuleLowercase, module.ModelPascal)
 }
 

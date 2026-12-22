@@ -163,6 +163,9 @@ func TestGoBundleUsesLocalStubsAndPinsTheTag(t *testing.T) {
 		test.That(t, shell, test.ShouldContainSubstring, token)
 	}
 	test.That(t, shell, test.ShouldNotContainSubstring, "/*inline-slot:")
+	mainGo := bundle.Shell["cmd/module/main.go"]
+	test.That(t, mainGo, test.ShouldContainSubstring, "${inline_main_imports}")
+	test.That(t, mainGo, test.ShouldContainSubstring, "module.ModularMain(${inline_main_models})")
 	modules, modErr := inlineModules(golang)
 	test.That(t, modErr, test.ShouldBeNil)
 	pairs := placeholderPairs(modules[0])
@@ -415,6 +418,7 @@ func TestAssembledGoModulesBuild(t *testing.T) {
 	goMod := "module example.com/inlinecheck\n\ngo 1.26.10\n\nrequire go.viam.com/rdk v0.0.0\n\nreplace go.viam.com/rdk => " +
 		root + "\n"
 	test.That(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o644), test.ShouldBeNil)
+	copyGoSum(t, root, dir)
 
 	apis := make([]string, 0, len(bundle.StubSections))
 	for api := range bundle.StubSections {
@@ -425,8 +429,7 @@ func TestAssembledGoModulesBuild(t *testing.T) {
 		section := bundle.StubSections[api]
 		source := restoreGeneratorNames(assembleGoModule(bundle.Shell["module.go"], section), pairs)
 		test.That(t, os.WriteFile(filepath.Join(dir, "module.go"), []byte(source), 0o644), test.ShouldBeNil)
-		// -mod=mod fills go.sum from the replaced RDK checkout. The default
-		// readonly mode has no sums in this throwaway module.
+		// -mod=mod adds the replaced RDK checkout's requirements to go.mod.
 		cmd := exec.CommandContext(t.Context(), "go", "build", "-mod=mod", ".")
 		cmd.Dir = dir
 		out, buildErr := cmd.CombinedOutput()
@@ -434,6 +437,15 @@ func TestAssembledGoModulesBuild(t *testing.T) {
 			t.Fatalf("%s failed to build: %v\n%s", api, buildErr, out)
 		}
 	}
+}
+
+// copyGoSum gives a throwaway module the checkout's checksums. Without them every build
+// verifies its dependencies against sum.golang.org, which fails CI when that lookup does.
+func copyGoSum(t *testing.T, root, dir string) {
+	t.Helper()
+	goSum, err := os.ReadFile(filepath.Join(root, "go.sum"))
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, os.WriteFile(filepath.Join(dir, "go.sum"), goSum, 0o644), test.ShouldBeNil)
 }
 
 func goBundleWithFakeTidy(t *testing.T, root, tag string) languageBundle {
