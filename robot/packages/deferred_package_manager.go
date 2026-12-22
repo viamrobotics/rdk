@@ -186,9 +186,9 @@ func (m *deferredPackageManager) PackageStatuses() []PackageStatus {
 	return m.lastSyncedManager.PackageStatuses()
 }
 
-// SetPackageState delegates to the last synced manager.
-func (m *deferredPackageManager) SetPackageState(name PackageName, state PackageState, errMsg string) {
+// SetFirstRunState delegates to the last synced manager.
+func (m *deferredPackageManager) SetFirstRunState(name PackageName, state PackageState, errMsg string) {
 	m.lastSyncedManagerLock.Lock()
 	defer m.lastSyncedManagerLock.Unlock()
-	m.lastSyncedManager.SetPackageState(name, state, errMsg)
+	m.lastSyncedManager.SetFirstRunState(name, state, errMsg)
 }

@@ -136,9 +136,9 @@ func (m *cloudManager) PackageStatuses() []PackageStatus {
 	return statuses
 }
 
-// SetPackageState updates the in-memory state for the named package. Used by local_robot
+// SetFirstRunState updates the in-memory state for the named package. Used by local_robot
 // to transition a module package through the first-run stage.
-func (m *cloudManager) SetPackageState(name PackageName, state PackageState, errMsg string) {
+func (m *cloudManager) SetFirstRunState(name PackageName, state PackageState, errMsg string) {
 	m.statusMu.Lock()
 	defer m.statusMu.Unlock()
 	s, ok := m.packageStatuses[name]
@@ -301,8 +301,9 @@ func (m *cloudManager) Sync(ctx context.Context, packages []config.PackageConfig
 		if p.Type == config.PackageTypeMlModel {
 			if symlinkErr := m.mLModelSymlinkCreation(p); symlinkErr != nil {
 				m.logger.Errorf("Error creating ml model symlink. Err: %v", symlinkErr)
-				m.setPackageStatus(p, PackageStateFailed, fmt.Sprintf("failed to create ml model symlink: %v", err.Error()))
+				m.setPackageStatus(p, PackageStateFailed, fmt.Sprintf("failed to create ml model symlink: %v", symlinkErr))
 				outErr = multierr.Append(outErr, symlinkErr)
+				continue
 			}
 		}
 

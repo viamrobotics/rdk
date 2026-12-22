@@ -305,8 +305,8 @@ func (m *localManager) PackageStatuses() []PackageStatus {
 	return statuses
 }
 
-// SetPackageState updates the in-memory state for the named package.
-func (m *localManager) SetPackageState(name PackageName, state PackageState, errMsg string) {
+// SetFirstRunState updates the in-memory state for the named package.
+func (m *localManager) SetFirstRunState(name PackageName, state PackageState, errMsg string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, ok := m.packageStatuses[name]
