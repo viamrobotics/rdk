@@ -51,15 +51,20 @@ func GetName(ctx context.Context) string {
 	return emptyTraceKey
 }
 
-const traceIDFieldKey = "trace_id"
+const (
+	traceIDFieldKey = "trace_id"
+	spanIDFieldKey  = "span_id"
+)
 
 func contextFields(ctx context.Context) []zapcore.Field {
 	var fields []zapcore.Field
 	if dbgName := GetName(ctx); dbgName != emptyTraceKey {
 		fields = append(fields, zap.String("traceKey", dbgName))
 	}
-	if spanCtx := trace.SpanContextFromContext(ctx); spanCtx.HasTraceID() {
-		fields = append(fields, zap.String(traceIDFieldKey, spanCtx.TraceID().String()))
+	if spanCtx := trace.SpanContextFromContext(ctx); spanCtx.IsValid() {
+		fields = append(fields,
+			zap.String(traceIDFieldKey, spanCtx.TraceID().String()),
+			zap.String(spanIDFieldKey, spanCtx.SpanID().String()))
 	}
 	return fields
 }
