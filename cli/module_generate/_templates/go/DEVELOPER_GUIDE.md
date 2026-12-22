@@ -60,7 +60,7 @@ func (cfg Config) Validate(path string) ([]string, []string, error) {
 
 ```go
 func (r *myResource) DoCommand(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, error) {
-    r.logger.Infof("DoCommand called with: %+v", cmd)
+    r.logger.CInfof(ctx, "DoCommand called with: %+v", cmd)
     return map[string]interface{}{"status": "ok"}, nil
 }
 ```
@@ -74,23 +74,28 @@ func (r *myResource) DoCommand(ctx context.Context, cmd map[string]interface{}) 
 
 Use the provided `logger` for all debug, info, and error messages. You can view these logs on the Viam app when you're module is running on any robot.
 
+When a `ctx` is available, use the context-aware methods (`CInfof`, `CDebugf`, `CErrorf`, ...) and pass it. The log then carries the trace and span IDs of the request it was written under, so you can find every log from one request. Use the plain methods (`Infof`, ...) only where there is no `ctx`, such as in a background goroutine.
+
 Examples:
 
 ```go
 // Informational message
-s.logger.Infof("Starting move sequence for arm %s", s.name)
+s.logger.CInfof(ctx, "Starting move sequence for arm %s", s.name)
 
 // Debug message
-s.logger.Debugf("Current joint positions: %+v", positions)
+s.logger.CDebugf(ctx, "Current joint positions: %+v", positions)
 
 // Error message
-s.logger.Errorf("Failed to move resource: %v", err)
+s.logger.CErrorf(ctx, "Failed to move resource: %v", err)
 
 // Example in a method
 func (s *<ModuleName><ModelName>) EndPosition(ctx context.Context, extra map[string]interface{}) (spatialmath.Pose, error) {
-    s.logger.Infof("EndPosition called for resource %s", s.name)
+    s.logger.CInfof(ctx, "EndPosition called for resource %s", s.name)
     return spatialmath.Pose{}, nil
 }
+
+// No ctx available
+s.logger.Infof("Background poller started for %s", s.name)
 ```
 
 
