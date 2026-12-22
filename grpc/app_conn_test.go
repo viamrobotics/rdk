@@ -3,6 +3,7 @@ package grpc
 import (
 	"context"
 	"os"
+	"runtime"
 	"sync/atomic"
 	"testing"
 
@@ -43,6 +44,9 @@ func TestJWTCache(t *testing.T) {
 	})
 
 	t.Run("JWT file is 0600 and its dir is 0700", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows has no POSIX permission bits")
+		}
 		test.That(t, jwtCacheWrite(partID, host, token), test.ShouldBeNil)
 		cacheDir, jwtPath := jwtInfo(partID, host)
 

@@ -2,6 +2,7 @@ package grpc
 
 import (
 	"context"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -86,6 +87,7 @@ func TestNewLocalPeerConnection(t *testing.T) {
 	})
 
 	t.Run("one NewLocalPeerConnection non local server", func(t *testing.T) {
+		skipMixedLoopbackOnWindows(t)
 		logger := logging.NewTestLogger(t)
 		client, err := NewLocalPeerConnection(logger)
 		test.That(t, err, test.ShouldBeNil)
@@ -96,6 +98,7 @@ func TestNewLocalPeerConnection(t *testing.T) {
 	})
 
 	t.Run("one NewLocalPeerConnection non local client", func(t *testing.T) {
+		skipMixedLoopbackOnWindows(t)
 		logger := logging.NewTestLogger(t)
 		server, err := NewLocalPeerConnection(logger)
 		test.That(t, err, test.ShouldBeNil)
@@ -104,6 +107,15 @@ func TestNewLocalPeerConnection(t *testing.T) {
 
 		testClientServer(t, client, server, logger)
 	})
+}
+
+// Windows rejects UDP sends between loopback and non-loopback addresses (WSAEADDRNOTAVAIL), so a
+// loopback-only peer can't reach a default one. Production pairs are loopback-only on both ends.
+func skipMixedLoopbackOnWindows(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not route between loopback and non-loopback addresses")
+	}
 }
 
 func signalPair(t *testing.T, left, right *webrtc.PeerConnection) {
@@ -131,8 +143,7 @@ func testClientServer(t *testing.T, client, server *webrtc.PeerConnection, logge
 	serverPeerConnReady, serverPeerConnClosed, err := rpc.ConfigureForRenegotiation(server, rpc.PeerRoleServer, logger)
 	test.That(t, err, test.ShouldBeNil)
 
-	// The closed channels only fire once the negotiation channel has opened; waiting on them after a
-	// failed connect would hang until the package timeout.
+	// The closed channels never fire if negotiation never opened; waiting would hang the package.
 	var connected bool
 	defer func() {
 		test.That(t, client.GracefulClose(), test.ShouldBeNil)
