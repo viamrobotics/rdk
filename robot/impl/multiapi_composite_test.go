@@ -206,6 +206,43 @@ func TestCompositeDependencyResolvesAllAPIs(t *testing.T) {
 	test.That(t, err, test.ShouldBeNil)
 }
 
+func TestConstructorResolvesCompositeDependencyByBareName(t *testing.T) {
+	logger := logging.NewTestLogger(t)
+	ctx := context.Background()
+	comboModel := registerComboModel(t, "composite-bare-name-dep", nil)
+
+	consumerModel := resource.NewModel("acme", "test", "composite-bare-name-consumer")
+	resource.RegisterComponent(generic.API, consumerModel,
+		resource.Registration[resource.Resource, resource.NoNativeConfig]{
+			Constructor: func(
+				_ context.Context, deps resource.Dependencies, conf resource.Config, _ logging.Logger,
+			) (resource.Resource, error) {
+				combo, err := resource.NamedFromProvider(deps, "combo")
+				if err != nil {
+					return nil, err
+				}
+				if apis := resource.APIsOf(combo); len(apis) != 2 {
+					return nil, fmt.Errorf("expected the composite handle to serve two APIs, got %v", apis)
+				}
+				if _, err := resource.AsType[sensor.Sensor](combo); err != nil {
+					return nil, err
+				}
+				return &comboSensor{Named: conf.ResourceName().AsNamed()}, nil
+			},
+		})
+	defer resource.Deregister(generic.API, consumerModel)
+
+	r := setupLocalRobot(t, ctx, &config.Config{
+		Components: []resource.Config{
+			{Name: "combo", API: sensor.API, Model: comboModel},
+			{Name: "consumer", API: generic.API, Model: consumerModel, ImplicitDependsOn: []string{"combo"}},
+		},
+	}, logger)
+
+	_, err := r.ResourceByName(generic.Named("consumer"))
+	test.That(t, err, test.ShouldBeNil)
+}
+
 // registerComboConsumer registers a generic model that builds only if it resolves the composite "combo"
 // under both of its APIs.
 func registerComboConsumer(t *testing.T, name string) resource.Model {

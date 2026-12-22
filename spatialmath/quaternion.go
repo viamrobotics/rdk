@@ -132,7 +132,7 @@ func QuatToOV(q quat.Number) *OrientationVector {
 }
 
 // QuatToR4AA converts a quat to an R4 axis angle in the same way the C++ Eigen library does.
-// https://eigen.tuxfamily.org/dox/AngleAxis_8h_source.html
+// https://libeigen.gitlab.io/eigen/docs-nightly/AngleAxis_8h_source.html
 func QuatToR4AA(q quat.Number) *R4AA {
 	denom := Norm(q)
 
@@ -148,7 +148,7 @@ func QuatToR4AA(q quat.Number) *R4AA {
 }
 
 // QuatToR3AA converts a quat to an R3 axis angle in the same way the C++ Eigen library does.
-// https://eigen.tuxfamily.org/dox/AngleAxis_8h_source.html
+// https://libeigen.gitlab.io/eigen/docs-nightly/AngleAxis_8h_source.html
 func QuatToR3AA(q quat.Number) r3.Vector {
 	denom := Norm(q)
 

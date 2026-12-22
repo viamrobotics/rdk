@@ -15,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/resource"
 
 	"go.viam.com/rdk/config"
+	"go.viam.com/rdk/ftdc/sys"
 	"go.viam.com/rdk/logging"
 )
 
@@ -23,7 +24,8 @@ var otlpMetricsEndpointEnvs = []string{"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "O
 
 // setupMetricsExport installs a global OTel MeterProvider that exports over OTLP/gRPC when an OTLP
 // endpoint variable is set, so instrumented libraries such as otelgrpc record metrics. Otherwise the
-// global provider stays a no-op and the returned shutdown function does nothing. The exporter reads
+// global provider stays a no-op and the returned shutdown function does nothing. viam-server's own
+// process metrics and the machine's network metrics are reported alongside. The exporter reads
 // the remaining standard OTEL_EXPORTER_OTLP_* variables (insecure, headers, timeout), the reader
 // honors OTEL_METRIC_EXPORT_INTERVAL, and OTEL_SERVICE_NAME and OTEL_RESOURCE_ATTRIBUTES override
 // the resource attributes.
@@ -67,6 +69,13 @@ func setupMetricsExport(
 		sdkmetric.WithView(metricViews()...),
 	)
 	otel.SetMeterProvider(provider)
+	// The provider's shutdown ends these registrations.
+	if _, err := sys.RegisterProcessMetrics(provider, os.Getpid()); err != nil {
+		logger.Warnw("Failed to report process metrics", "err", err)
+	}
+	if _, err := sys.RegisterNetworkMetrics(provider); err != nil {
+		logger.Debugw("Not reporting network metrics", "err", err)
+	}
 	logger.Infow("Exporting OTLP metrics", "endpoint", u.Redacted(), "env", envName)
 	return provider.Shutdown, nil
 }

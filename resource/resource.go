@@ -19,8 +19,10 @@ package resource
 import (
 	"context"
 	"iter"
+	"maps"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/jhump/protoreflect/desc"
@@ -140,6 +142,9 @@ func (d Dependencies) GetResource(name Name) (Resource, error) {
 
 // Lookup searches for a given dependency by name.
 func (d Dependencies) Lookup(name Name) (Resource, error) {
+	if name.API == (API{}) {
+		return d.lookupSimpleName(name)
+	}
 	res, ok := d[name]
 	if !ok {
 		if !name.ContainsRemoteNames() {
@@ -161,6 +166,43 @@ func (d Dependencies) Lookup(name Name) (Resource, error) {
 		return nil, DependencyNotFoundError(name)
 	}
 	return res, nil
+}
+
+func (d Dependencies) lookupSimpleName(name Name) (Resource, error) {
+	const local = ""
+	matches := map[string]map[API]Resource{}
+	for depName, depRes := range d {
+		if depName.Name != name.Name {
+			continue
+		}
+		if matches[depName.Remote] == nil {
+			matches[depName.Remote] = map[API]Resource{}
+		}
+		matches[depName.Remote][depName.API] = depRes
+	}
+
+	remote := name.Remote
+	if _, hasLocal := matches[local]; remote == local && !hasLocal {
+		remotes := slices.Collect(maps.Keys(matches))
+		if len(remotes) > 1 {
+			return nil, utils.NewRemoteResourceClashError(name.Name)
+		}
+		if len(remotes) == 1 {
+			remote = remotes[0]
+		}
+	}
+
+	byAPI := matches[remote]
+	apis := slices.Collect(maps.Keys(byAPI))
+	SortAPIs(apis)
+	switch len(apis) {
+	case 0:
+		return nil, NewNotFoundError(name)
+	case 1:
+		return byAPI[apis[0]], nil
+	default:
+		return NewMultiAPIResource(Name{API: apis[0], Remote: remote, Name: name.Name}, byAPI), nil
+	}
 }
 
 // An RPCAPI provides RPC information about a particular API.
