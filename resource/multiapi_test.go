@@ -561,8 +561,7 @@ func TestBareNameLookupOnDependencies(t *testing.T) {
 
 	t.Run("unknown name is not found", func(t *testing.T) {
 		_, err := NamedFromProvider(deps, "nope")
-		test.That(t, err, test.ShouldNotBeNil)
-		test.That(t, err.Error(), test.ShouldEqual, "Resource missing from dependencies. Resource: nope")
+		test.That(t, IsNotFoundError(err), test.ShouldBeTrue)
 	})
 }
 

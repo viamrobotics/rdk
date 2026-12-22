@@ -197,7 +197,7 @@ func (d Dependencies) lookupSimpleName(name Name) (Resource, error) {
 	SortAPIs(apis)
 	switch len(apis) {
 	case 0:
-		return nil, errors.Errorf("Resource missing from dependencies. Resource: %s", name.ShortName())
+		return nil, NewNotFoundError(name)
 	case 1:
 		return byAPI[apis[0]], nil
 	default:
