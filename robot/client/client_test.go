@@ -856,7 +856,6 @@ func TestClientRefresh(t *testing.T) {
 		}
 		mu.Unlock()
 
-		start := time.Now()
 		client, err := New(
 			context.Background(),
 			listener.Addr().String(),
@@ -866,6 +865,7 @@ func TestClientRefresh(t *testing.T) {
 			WithReconnectEvery(dur),
 		)
 		test.That(t, err, test.ShouldBeNil)
+		start := time.Now()
 		// block here until ResourceNames is called 6 times
 		<-calledEnough
 		test.That(t, time.Since(start), test.ShouldBeGreaterThanOrEqualTo, 5*dur)
@@ -899,7 +899,6 @@ func TestClientRefresh(t *testing.T) {
 		}
 		mu.Unlock()
 
-		start := time.Now()
 		client, err := New(
 			context.Background(),
 			listener.Addr().String(),
@@ -909,6 +908,7 @@ func TestClientRefresh(t *testing.T) {
 			WithReconnectEvery(dur),
 		)
 		test.That(t, err, test.ShouldBeNil)
+		start := time.Now()
 		// block here until ResourceNames is called 7 times
 		<-calledEnough
 		test.That(t, time.Since(start), test.ShouldBeGreaterThanOrEqualTo, 3*dur)
