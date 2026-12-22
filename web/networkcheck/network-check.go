@@ -33,11 +33,11 @@ const udp4Network = "udp4"
 func RunNetworkChecks(ctx context.Context, rdkLogger logging.Logger, continueRunningTests bool) {
 	logger := rdkLogger.Sublogger("network-checks")
 	if testing.Testing() {
-		logger.Debug("Skipping network checks in a testing environment")
+		logger.CDebug(ctx, "Skipping network checks in a testing environment")
 		return
 	}
 
-	logger.Info("Starting network checks")
+	logger.CInfo(ctx, "Starting network checks")
 	healthLogger := logger.Sublogger("health")
 	dnsSublogger := logger.Sublogger("dns")
 	udpSublogger := logger.Sublogger("udp")
@@ -364,7 +364,7 @@ func TestPacketLoss(ctx context.Context, logger logging.Logger, verbose bool) Pa
 	var targets []target
 	gatewayIP, err := getDefaultGateway(ctx)
 	if err != nil {
-		logger.Warnw("Could not determine default gateway; skipping router packet loss test", "error", err)
+		logger.CWarnw(ctx, "Could not determine default gateway; skipping router packet loss test", "error", err)
 	} else {
 		targets = append(targets, target{gatewayIP, gatewayResultDescription})
 	}
@@ -373,7 +373,7 @@ func TestPacketLoss(ctx context.Context, logger logging.Logger, verbose bool) Pa
 	var results []*PacketLossResult
 	for _, t := range targets {
 		if ctx.Err() != nil {
-			logger.Info("Shutdown detected; stopping packet loss tests")
+			logger.CInfo(ctx, "Shutdown detected; stopping packet loss tests")
 			return summarizePacketLoss(results)
 		}
 		result := probePacketLoss(ctx, t.ip, packetLossProbeCount)
@@ -583,7 +583,7 @@ func TestDNS(ctx context.Context, logger logging.Logger, verbose bool) DNSSummar
 
 	for _, dnsServer := range serverIPSToTestDNS {
 		if ctx.Err() != nil {
-			logger.Info("Shutdown detected; stopping DNS connectivity tests")
+			logger.CInfo(ctx, "Shutdown detected; stopping DNS connectivity tests")
 			return summarizeDNS(dnsResults)
 		}
 
@@ -603,7 +603,7 @@ func TestDNS(ctx context.Context, logger logging.Logger, verbose bool) DNSSummar
 
 	for _, hostname := range hostnamesToResolveDNS {
 		if ctx.Err() != nil {
-			logger.Info("Shutdown detected; stopping DNS resolution tests")
+			logger.CInfo(ctx, "Shutdown detected; stopping DNS resolution tests")
 			return summarizeDNS(dnsResults)
 		}
 
@@ -751,7 +751,7 @@ func testUDP(ctx context.Context, logger logging.Logger, verbose bool) (STUNSumm
 	//nolint: noctx
 	conn, err := net.ListenPacket("udp", "0.0.0.0:0")
 	if err != nil {
-		logger.Warnw("Failed to listen over UDP on a port; UDP traffic may be blocked",
+		logger.CWarnw(ctx, "Failed to listen over UDP on a port; UDP traffic may be blocked",
 			"error", err)
 		return STUNSummary{Status: FamilyDown}, nil
 	}
@@ -787,7 +787,7 @@ func testUDP(ctx context.Context, logger logging.Logger, verbose bool) (STUNSumm
 	cachedResolvedIPs := make(map[string]net.IP)
 	for _, stunServerURLToTest := range stunServerURLsToTestUDP {
 		if ctx.Err() != nil {
-			logger.Info("Shutdown detected; stopping UDP network tests")
+			logger.CInfo(ctx, "Shutdown detected; stopping UDP network tests")
 			return summarizeSTUN(stunResponses, "udp"), nil
 		}
 
@@ -950,7 +950,7 @@ func testTCP(ctx context.Context, logger logging.Logger, verbose bool) (STUNSumm
 	var stunResponses []*STUNResponse
 	for _, stunServerURLToTest := range stunServerURLsToTestTCP {
 		if ctx.Err() != nil {
-			logger.Info("Shutdown detected; stopping TCP network tests")
+			logger.CInfo(ctx, "Shutdown detected; stopping TCP network tests")
 			return summarizeSTUN(stunResponses, "tcp"), nil
 		}
 

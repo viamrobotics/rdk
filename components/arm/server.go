@@ -87,7 +87,7 @@ func (s *serviceServer) MoveToPosition(ctx context.Context, req *pb.MoveToPositi
 		return nil, err
 	}
 
-	s.logger.Debugw("Move to position", "res", req.Name, "getTo", req.GetTo())
+	s.logger.CDebugw(ctx, "Move to position", "res", req.Name, "getTo", req.GetTo())
 	return &pb.MoveToPositionResponse{}, arm.MoveToPosition(
 		ctx,
 		spatialmath.NewPoseFromProtobuf(req.GetTo()),
@@ -106,7 +106,7 @@ func (s *serviceServer) MoveToJointPositions(
 		return nil, err
 	}
 
-	s.logger.Debugw("Move to joint positions", "res", req.Name, "pos", req.Positions)
+	s.logger.CDebugw(ctx, "Move to joint positions", "res", req.Name, "pos", req.Positions)
 	// safe to ignore error because conversion function below can handle nil values and warning messages are logged from client
 	//nolint:errcheck
 	m, _ := arm.Kinematics(ctx)
@@ -128,7 +128,7 @@ func (s *serviceServer) MoveThroughJointPositions(
 		return nil, err
 	}
 
-	s.logger.Debugw("Move through joint positions", "res", req.Name, "pos", req.Positions)
+	s.logger.CDebugw(ctx, "Move through joint positions", "res", req.Name, "pos", req.Positions)
 	// safe to ignore error because conversion function below can handle nil values and warning messages are logged from client
 	//nolint:errcheck
 	m, _ := arm.Kinematics(ctx)
@@ -167,7 +167,7 @@ func (s *serviceServer) MoveThroughJointPositionsStreamed(
 		return status.Error(codes.InvalidArgument, "first message must be Init")
 	}
 	name := first.GetName()
-	s.logger.Debugw("Move through joint positions streamed", "res", name)
+	s.logger.CDebugw(ctx, "Move through joint positions streamed", "res", name)
 	a, err := s.coll.Resource(name)
 	if err != nil {
 		return err
@@ -392,7 +392,7 @@ func (s *serviceServer) DoCommand(ctx context.Context,
 		return nil, err
 	}
 
-	s.logger.Debugw("DoCommand", "res", req.Name, "req", req)
+	s.logger.CDebugw(ctx, "DoCommand", "res", req.Name, "req", req)
 	return protoutils.DoFromResourceServer(ctx, arm, req)
 }
 

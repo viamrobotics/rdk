@@ -103,7 +103,7 @@ func Visualize(
 		return nil
 	}
 
-	logger.Infof("Rendering motion plan. Num steps: %d Frames: %d Duration: %.2fs",
+	logger.CInfof(ctx, "Rendering motion plan. Num steps: %d Frames: %d Duration: %.2fs",
 		len(trajectory), len(timed), timed[len(timed)-1].Time)
 	playbackStart := time.Now()
 	for _, state := range timed {

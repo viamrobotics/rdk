@@ -416,7 +416,7 @@ func (ssc *smartSeedCache) findSeeds(ctx context.Context,
 		return nil, nil, fmt.Errorf("smartSeedCache findSeed only works with 1 goal for now")
 	}
 
-	logger.Debugf("findSeeds goal: %v", goal)
+	logger.CDebugf(ctx, "findSeeds goal: %v", goal)
 
 	goalFrame := ""
 	var goalPIF *referenceframe.PoseInFrame
@@ -431,7 +431,7 @@ func (ssc *smartSeedCache) findSeeds(ctx context.Context,
 		return nil, nil, err
 	}
 
-	logger.Debugf("goalPIF: %v movingFrame: %v movingPose: %v", goalPIF, movingFrame, movingPose)
+	logger.CDebugf(ctx, "goalPIF: %v movingFrame: %v movingPose: %v", goalPIF, movingFrame, movingPose)
 	seeds, divisors, err := ssc.findSeedsForFrame(movingFrame, start.Get(movingFrame), movingPose, maxSeeds, logger)
 	if err != nil {
 		return nil, nil, err

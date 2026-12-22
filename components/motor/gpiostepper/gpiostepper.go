@@ -178,7 +178,7 @@ func newGPIOStepper(
 		maxFreq := mc.MaxRPM * float64(m.stepsPerRotation) / 60.0
 		m.minDelay = time.Duration(float64(time.Second) / maxFreq)
 		if mc.StepperDelay > 0 {
-			logger.Warnf(
+			logger.CWarnf(ctx,
 				"motor (%s) has both max_rpm and stepper_delay_usec set; max_rpm wins. "+
 					"stepper_delay_usec is deprecated, drop it from the config.",
 				conf.ResourceName().Name,
@@ -186,13 +186,13 @@ func newGPIOStepper(
 		}
 	case mc.StepperDelay > 0:
 		m.minDelay = time.Duration(mc.StepperDelay) * time.Microsecond
-		logger.Warnf(
+		logger.CWarnf(ctx,
 			"motor (%s) uses deprecated stepper_delay_usec; set max_rpm instead",
 			conf.ResourceName().Name,
 		)
 	}
 
-	logger.Infof(
+	logger.CInfof(ctx,
 		"motor (%s) configured with %d full steps/rev * %d microsteps = %d pulses/rev",
 		conf.ResourceName().Name, mc.TicksPerRotation, microsteps, m.stepsPerRotation,
 	)
@@ -275,7 +275,7 @@ func (m *gpioStepper) startPWM(ctx context.Context, forward bool, freqHz uint) (
 	// Read back confirmed frequency. Non-fatal: fall back to requested freq on error.
 	confirmedFreq, err := m.stepPin.PWMFreq(ctx, nil)
 	if err != nil {
-		m.logger.Infof("PWM freq requested %d Hz, readback failed: %v; using requested value", freqHz, err)
+		m.logger.CInfof(ctx, "PWM freq requested %d Hz, readback failed: %v; using requested value", freqHz, err)
 		return float64(freqHz), nil
 	}
 
@@ -284,7 +284,7 @@ func (m *gpioStepper) startPWM(ctx context.Context, forward bool, freqHz uint) (
 		actualFreq = float64(freqHz)
 	}
 
-	m.logger.Infow("PWM started on step pin",
+	m.logger.CInfow(ctx, "PWM started on step pin",
 		"requested_freq_hz", freqHz,
 		"confirmed_freq_hz", actualFreq,
 		"forward", forward,
@@ -312,7 +312,7 @@ func (m *gpioStepper) trackPosition(ctx context.Context, doneCh chan<- error,
 		if ctx.Err() == nil {
 			// Natural exit (target reached) — we own hardware cleanup
 			if err := m.stopHardware(context.Background()); err != nil {
-				m.logger.Warnf("error stopping hardware after motion complete: %v", err)
+				m.logger.CWarnf(ctx, "error stopping hardware after motion complete: %v", err)
 			}
 		}
 		// If cancelled, hardware is managed by the caller (new movement or Stop)

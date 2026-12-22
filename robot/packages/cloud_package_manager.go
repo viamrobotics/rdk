@@ -195,7 +195,7 @@ func (m *cloudManager) Sync(ctx context.Context, packages []config.PackageConfig
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	m.logger.Debug("Evaluating package sync...")
+	m.logger.CDebug(ctx, "Evaluating package sync...")
 
 	newManagedPackages := make(map[PackageName]*config.PackageConfig, len(packages))
 
@@ -206,12 +206,12 @@ func (m *cloudManager) Sync(ctx context.Context, packages []config.PackageConfig
 	for _, p := range existingPackages {
 		statusFile, err := readStatusFile(p, m.packagesDir)
 		if err != nil {
-			m.logger.Errorf("Failed reading status file for synced package %s: %v", p.Name, err)
+			m.logger.CErrorf(ctx, "Failed reading status file for synced package %s: %v", p.Name, err)
 			m.setPackageStatus(p, PackageStateFailed, fmt.Sprintf("failed to read status file: %v", err.Error()))
 			return multierr.Append(outErr, err)
 		}
 		if statusFile.Status == syncStatusFailed {
-			m.logger.Errorf("Package %s was fully downloaded but failed to unzip, please try a different version", p.Name)
+			m.logger.CErrorf(ctx, "Package %s was fully downloaded but failed to unzip, please try a different version", p.Name)
 			m.setPackageStatus(p, PackageStateFailed, "failed to unzip, please try a different version")
 			return multierr.Append(outErr, fmt.Errorf("package %s was fully downloaded but failed to unzip, please try a different version", p.Name))
 		}
@@ -221,7 +221,7 @@ func (m *cloudManager) Sync(ctx context.Context, packages []config.PackageConfig
 	}
 
 	if len(changedPackages) > 0 {
-		m.logger.Info("Package changes have been detected, starting sync")
+		m.logger.CInfo(ctx, "Package changes have been detected, starting sync")
 	}
 
 	start := time.Now()
@@ -229,11 +229,11 @@ func (m *cloudManager) Sync(ctx context.Context, packages []config.PackageConfig
 		p := p
 		pkgStart := time.Now()
 		if err := ctx.Err(); err != nil {
-			m.logger.Errorf("Context canceled. Canceling cloud package manager sync. Time spent: %v", time.Since(start))
+			m.logger.CErrorf(ctx, "Context canceled. Canceling cloud package manager sync. Time spent: %v", time.Since(start))
 			return multierr.Append(outErr, err)
 		}
 
-		m.logger.Debugf("Starting package sync [%d/%d] %s:%s", idx+1, len(changedPackages), p.Package, p.Version)
+		m.logger.CDebugf(ctx, "Starting package sync [%d/%d] %s:%s", idx+1, len(changedPackages), p.Package, p.Version)
 		m.setPackageStatus(p, PackageStateDownloading, "")
 
 		// Lookup the packages http url
@@ -241,7 +241,7 @@ func (m *cloudManager) Sync(ctx context.Context, packages []config.PackageConfig
 
 		packageType, err := config.PackageTypeToProto(p.Type)
 		if err != nil {
-			m.logger.Warnw("failed to get package type", "package", p.Name, "error", err)
+			m.logger.CWarnw(ctx, "failed to get package type", "package", p.Name, "error", err)
 		}
 
 		resp, err := m.client.GetPackage(ctx, &pb.GetPackageRequest{
@@ -251,13 +251,13 @@ func (m *cloudManager) Sync(ctx context.Context, packages []config.PackageConfig
 			IncludeUrl: &includeURL,
 		})
 		if err != nil {
-			m.logger.Errorf("Failed fetching package details for package %s:%s. Err: %v", p.Package, p.Version, err)
+			m.logger.CErrorf(ctx, "Failed fetching package details for package %s:%s. Err: %v", p.Package, p.Version, err)
 			m.setPackageStatus(p, PackageStateFailed, fmt.Sprintf("failed to fetch package details: %v", err.Error()))
 			outErr = multierr.Append(outErr, fmt.Errorf("failed loading package url for %s:%s %w", p.Package, p.Version, err))
 			continue
 		}
 
-		m.logger.Debugf("Downloading from %s", sanitizeURLForLogs(resp.Package.Url))
+		m.logger.CDebugf(ctx, "Downloading from %s", sanitizeURLForLogs(resp.Package.Url))
 
 		// download package from a http endpoint
 		err = installPackage(ctx, m.logger, m.packagesDir, resp.Package.Url, p, true,
@@ -287,7 +287,7 @@ func (m *cloudManager) Sync(ctx context.Context, packages []config.PackageConfig
 			},
 		)
 		if err != nil {
-			m.logger.Errorf(
+			m.logger.CErrorf(ctx,
 				"Failed downloading/unzipping package %s:%s from %s, %s",
 				p.Package,
 				p.Version,
@@ -302,7 +302,7 @@ func (m *cloudManager) Sync(ctx context.Context, packages []config.PackageConfig
 
 		if p.Type == config.PackageTypeMlModel {
 			if symlinkErr := m.mLModelSymlinkCreation(p); symlinkErr != nil {
-				m.logger.Errorf("Error creating ml model symlink. Err: %v", symlinkErr)
+				m.logger.CErrorf(ctx, "Error creating ml model symlink. Err: %v", symlinkErr)
 				m.setPackageStatus(p, PackageStateFailed, fmt.Sprintf("failed to create ml model symlink: %v", err.Error()))
 				outErr = multierr.Append(outErr, symlinkErr)
 			}
@@ -312,11 +312,12 @@ func (m *cloudManager) Sync(ctx context.Context, packages []config.PackageConfig
 		m.setPackageStatus(p, PackageStateReady, "")
 		newManagedPackages[PackageName(p.Name)] = &p
 
-		m.logger.Debugf("Package sync complete [%d/%d] %s:%s after %v", idx+1, len(changedPackages), p.Package, p.Version, time.Since(pkgStart))
+		m.logger.CDebugf(ctx, "Package sync complete [%d/%d] %s:%s after %v",
+			idx+1, len(changedPackages), p.Package, p.Version, time.Since(pkgStart))
 	}
 
 	if len(changedPackages) > 0 {
-		m.logger.Infof("Package sync complete after %v", time.Since(start))
+		m.logger.CInfof(ctx, "Package sync complete after %v", time.Since(start))
 	}
 
 	// Prune packageStatuses to match the requested config so stale entries from removed
@@ -370,7 +371,7 @@ func (m *cloudManager) Cleanup(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	m.logger.Debug("Starting package cleanup...")
+	m.logger.CDebug(ctx, "Starting package cleanup...")
 
 	var allErrors error
 
@@ -578,7 +579,7 @@ func (m *cloudManager) downloadFileWithChecksum(
 
 	var startBytes int64
 	if stat, err := os.Stat(downloadPath); err == nil {
-		m.logger.Infow("download to existing", "dest", downloadPath, "size", stat.Size())
+		m.logger.CInfow(ctx, "download to existing", "dest", downloadPath, "size", stat.Size())
 		startBytes = stat.Size()
 	}
 	m.setDownloadProgress(name, startBytes, totalBytes)
@@ -637,7 +638,7 @@ func (m *cloudManager) downloadFileWithChecksum(
 			trimmedChecksumBytes, trimmedOutHashBytes,
 		)
 	}
-	m.logger.Debugf("Package %s checksum verification complete after %v", name, time.Since(checksumStart))
+	m.logger.CDebugf(progressCtx, "Package %s checksum verification complete after %v", name, time.Since(checksumStart))
 
 	return checksum, contentType, nil
 }

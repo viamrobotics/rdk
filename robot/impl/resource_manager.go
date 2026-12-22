@@ -293,7 +293,7 @@ func (manager *resourceManager) updateRemoteResourceNames(
 	// reachable->unreachable transition, emits a disconnect activity event.
 	markRemoteUnreachable := func() {
 		if err := manager.resources.MarkReachability(remoteName, false); err != nil {
-			logger.Error("unable to mark remote resources as unreachable", "error", err)
+			logger.CError(ctx, "unable to mark remote resources as unreachable", "error", err)
 		}
 		if prevReachable {
 			manager.logger.Activity("remote", "disconnect", "remote", remoteName.Name)
@@ -309,7 +309,7 @@ func (manager *resourceManager) updateRemoteResourceNames(
 
 	err := manager.resources.MarkReachability(remoteName, true)
 	if err != nil {
-		logger.Error(
+		logger.CError(ctx,
 			"unable to mark remote resources as reachable",
 			"error", err,
 		)
@@ -436,7 +436,7 @@ func (manager *resourceManager) updateRemoteResourceNames(
 				conflicts = append(conflicts, match)
 			}
 			if len(conflicts) > 0 {
-				manager.logger.Errorw(logMsgRemoteNameCollision,
+				manager.logger.CErrorw(ctx, logMsgRemoteNameCollision,
 					"name", prefixedSimpleName, "api", resName.API,
 					"conflicts_with", resource.NamesToStrings(conflicts), "remote", remoteName.Name)
 			}
@@ -790,7 +790,7 @@ func (manager *resourceManager) removeMarkedAndClose(
 ) error {
 	defer func() {
 		if err := manager.viz.SaveSnapshot(manager.resources); err != nil {
-			manager.logger.Warnw("failed to save graph snapshot", "error", err)
+			manager.logger.CWarnw(ctx, "failed to save graph snapshot", "error", err)
 		}
 	}()
 
@@ -858,7 +858,7 @@ func (manager *resourceManager) completeConfig(
 ) {
 	defer func() {
 		if err := manager.viz.SaveSnapshot(manager.resources); err != nil {
-			manager.logger.Warnw("failed to save graph snapshot", "error", err)
+			manager.logger.CWarnw(ctx, "failed to save graph snapshot", "error", err)
 		}
 	}()
 
@@ -895,7 +895,7 @@ func (manager *resourceManager) completeConfig(
 			}
 			gNode, ok := manager.resources.Node(resName)
 			if manager.logger != nil && manager.logger.GetLevel() < 0 {
-				manager.logger.Debugw("CompleteConfig", "level", i, "resName", resName,
+				manager.logger.CDebugw(ctx, "CompleteConfig", "level", i, "resName", resName,
 					"lastWeakAndOptionalDependentsRound", lr.lastWeakAndOptionalDependentsRound.Load(),
 					"CurrLogicalClockValue", manager.resources.CurrLogicalClockValue(), "NeedsReconfigure", gNode.NeedsReconfigure())
 			}
@@ -1757,7 +1757,7 @@ func (manager *resourceManager) updateResources(
 	// resource whose simple name is shared by another local resource.
 	if colliding := manager.resources.CollidingNames(); len(colliding) > 0 {
 		manager.markResourcesRemoved(colliding, nil, true /* remove dependents */)
-		manager.logger.Errorw(logMsgLocalNameCollision, "colliding", resource.NamesToStrings(colliding))
+		manager.logger.CErrorw(ctx, logMsgLocalNameCollision, "colliding", resource.NamesToStrings(colliding))
 	}
 
 	return allErrs
@@ -2023,25 +2023,25 @@ func (manager *resourceManager) getRemoteResourceStatuses(ctx context.Context) m
 		}
 		res, err := gNode.Resource()
 		if err != nil {
-			manager.logger.Debugw("error getting remote machine node", "remote", resName.Name, "err", err)
+			manager.logger.CDebugw(ctx, "error getting remote machine node", "remote", resName.Name, "err", err)
 			continue
 		}
 		remoteCfg, ok := gNode.Config().ConvertedAttributes.(*config.Remote)
 		if !ok {
-			manager.logger.Errorw("remote machine resource did not contain a configuration of the expected type", "remote", resName.Name)
+			manager.logger.CErrorw(ctx, "remote machine resource did not contain a configuration of the expected type", "remote", resName.Name)
 			continue
 		}
 		remote := res.(internalRemoteRobot)
 		remoteCtx, cancel := contextutils.ContextWithTimeoutIfNoDeadline(ctx, defaultRemoteMachineStatusTimeout)
 		md, err := remote.CloudMetadata(remoteCtx)
 		if err != nil {
-			manager.logger.Debugw("error getting remote cloud metadata", "remote", resName.Name, "err", err)
+			manager.logger.CDebugw(remoteCtx, "error getting remote cloud metadata", "remote", resName.Name, "err", err)
 		}
 		resourceStatusMap[resName] = resource.Status{CloudMetadata: md}
 		machineStatus, err := remote.MachineStatus(remoteCtx)
 		cancel()
 		if err != nil {
-			manager.logger.Debugw("error getting remote machine status", "remote", resName.Name, "err", err)
+			manager.logger.CDebugw(remoteCtx, "error getting remote machine status", "remote", resName.Name, "err", err)
 			continue
 		}
 		for _, remoteResource := range machineStatus.Resources {
