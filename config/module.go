@@ -207,7 +207,7 @@ func parseJSONFile[T any](path string) (*T, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading json file: %w", err)
 	}
-	defer f.Close() //nolint:errcheck
+	defer goutils.UncheckedErrorFunc(f.Close)
 	var target T
 	err = json.NewDecoder(f).Decode(&target)
 	if err != nil {
