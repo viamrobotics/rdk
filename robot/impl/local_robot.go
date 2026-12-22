@@ -1982,10 +1982,10 @@ func (r *localRobot) reconfigure(ctx context.Context, newConfig *config.Config, 
 	for _, mod := range mods {
 		// Determine which package manager owns this module's package and transition it to first-run state.
 		pkgMgr, pkgName := r.packageManagerForModule(mod, newConfig.Packages)
-		pkgMgr.SetPackageState(pkgName, packages.PackageStateFirstRun, "")
+		pkgMgr.SetFirstRunState(pkgName, packages.PackageStateFirstRun, "")
 
 		if err := r.manager.moduleManager.FirstRun(ctx, mod); err != nil {
-			pkgMgr.SetPackageState(pkgName, packages.PackageStateFailed, err.Error())
+			pkgMgr.SetFirstRunState(pkgName, packages.PackageStateFailed, err.Error())
 			r.logger.CErrorw(
 				ctx,
 				"reconfiguration aborted because of error executing first run. falling back to last config "+
@@ -1996,7 +1996,7 @@ func (r *localRobot) reconfigure(ctx context.Context, newConfig *config.Config, 
 			)
 			return
 		}
-		pkgMgr.SetPackageState(pkgName, packages.PackageStateReady, "")
+		pkgMgr.SetFirstRunState(pkgName, packages.PackageStateReady, "")
 	}
 
 	// Package sync and first-run scripts can take minutes, so read the sensor again

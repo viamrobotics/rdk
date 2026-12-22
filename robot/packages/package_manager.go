@@ -55,7 +55,7 @@ type ManagerSyncer interface {
 	// Returns any errors during the cleanup process.
 	Cleanup(ctx context.Context) error
 
-	// SetPackageState updates the in-memory state for a named package. Used by local_robot to
+	// SetFirstRunState updates the in-memory state for a named package. Used by local_robot to
 	// transition a module package through the first-run lifecycle stage.
-	SetPackageState(name PackageName, state PackageState, errMsg string)
+	SetFirstRunState(name PackageName, state PackageState, errMsg string)
 }

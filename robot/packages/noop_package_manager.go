@@ -54,5 +54,5 @@ func (m *noopManager) PackageStatuses() []PackageStatus {
 	return nil
 }
 
-// SetPackageState is a no-op for this package manager variant.
-func (m *noopManager) SetPackageState(_ PackageName, _ PackageState, _ string) {}
+// SetFirstRunState is a no-op for this package manager variant.
+func (m *noopManager) SetFirstRunState(_ PackageName, _ PackageState, _ string) {}
