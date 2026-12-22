@@ -43,7 +43,8 @@ func TestReplaceDirErrorRealPin(t *testing.T) {
 	test.That(t, child.Start(), test.ShouldBeNil)
 	t.Cleanup(func() {
 		cancel() // kills the child
-		_, _ = child.Process.Wait()
+		// cmd.Wait, not Process.Wait, so exec's context-watcher goroutine exits.
+		_ = child.Wait()
 		time.Sleep(200 * time.Millisecond) // let Windows release the handle before TempDir cleanup
 	})
 

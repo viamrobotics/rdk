@@ -73,7 +73,7 @@ func TestSyntheticModule(t *testing.T) {
 	}
 	modNotTar := Module{
 		Type:    ModuleTypeLocal,
-		ExePath: "/home/user/whatever.sh",
+		ExePath: filepath.Join(tmp, "exe", "whatever.sh"),
 	}
 	modNotLocal := Module{
 		Type: ModuleTypeRegistry,
