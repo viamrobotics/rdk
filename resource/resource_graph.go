@@ -588,10 +588,11 @@ func (g *Graph) NodeBySimpleNameAndAPI(name string, api API) (*GraphNode, error)
 	return node, nil
 }
 
-// ReindexComposite refreshes a node's composite index entries to match its model's current API set. Reads
+// ReindexCompositeAndAdoptDependents refreshes a node's composite index entries to match its model's
+// current API set, and moves onto it any dependent waiting on a placeholder for one of those APIs. Reads
 // the node's current model, so call it after an in-place model swap. No-op for a missing node or a
 // single-API resource.
-func (g *Graph) ReindexComposite(name Name) {
+func (g *Graph) ReindexCompositeAndAdoptDependents(name Name) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if node, ok := g.nodes.Get(name); ok {

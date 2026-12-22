@@ -1682,7 +1682,7 @@ func TestCompositeIndexMaintenance(t *testing.T) {
 
 func TestCompositeIndexModelReconfigure(t *testing.T) {
 	// An in-place model reconfigure rebuilds on the same node via SwapResource and never re-runs Set or
-	// UpdateSimpleName, so the composite index must be refreshed explicitly (ReindexComposite). When the
+	// UpdateSimpleName, so the composite index must be refreshed explicitly (ReindexCompositeAndAdoptDependents). When the
 	// model's served API set changes, a newly-served API must resolve and a dropped one must stop resolving
 	// to this node.
 	modelCamSens := NewModel("acme", "test", "idxrecfg-camsens")
@@ -1712,7 +1712,7 @@ func TestCompositeIndexModelReconfigure(t *testing.T) {
 	// resource swapped onto the same node), then re-index.
 	node.SetNewConfig(Config{Name: "dev", API: testCamAPI, Model: modelCamMotor}, nil)
 	node.SwapResource(&combo{Named: name.AsNamed()}, modelCamMotor, nil, false)
-	g.ReindexComposite(name)
+	g.ReindexCompositeAndAdoptDependents(name)
 
 	// The dropped sens API no longer resolves to this node; the newly-served motor API now does; and
 	// the configured API still resolves throughout.
