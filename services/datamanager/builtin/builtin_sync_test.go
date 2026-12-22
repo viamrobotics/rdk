@@ -1113,41 +1113,42 @@ func TestSyncConfigUpdateBehavior(t *testing.T) {
 }
 
 func getCapturedData(filePaths []string) (int, []*v1.SensorData, error) {
-	var allFiles []*data.CaptureFile
-	var numFiles int
-
-	for _, f := range filePaths {
-		osFile, err := os.Open(f)
-		if err != nil {
-			return 0, nil, err
-		}
-		defer osFile.Close()
-		dcFile, err := data.ReadCaptureFile(osFile)
-		if err != nil {
-			return 0, nil, err
-		}
-		allFiles = append(allFiles, dcFile)
-	}
-
 	var ret []*v1.SensorData
-	for _, dcFile := range allFiles {
-		containsData := false
-		for {
-			next, err := dcFile.ReadNext()
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			containsData = true
-			if err != nil {
-				return 0, nil, err
-			}
-			ret = append(ret, next)
+	var numFiles int
+	for _, f := range filePaths {
+		readings, err := readCaptureFileReadings(f)
+		if err != nil {
+			return 0, nil, err
 		}
-		if containsData {
+		if len(readings) > 0 {
 			numFiles++
 		}
+		ret = append(ret, readings...)
 	}
 	return numFiles, ret, nil
+}
+
+func readCaptureFileReadings(path string) ([]*v1.SensorData, error) {
+	osFile, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer osFile.Close()
+	dcFile, err := data.ReadCaptureFile(osFile)
+	if err != nil {
+		return nil, err
+	}
+	var ret []*v1.SensorData
+	for {
+		next, err := dcFile.ReadNext()
+		if errors.Is(err, io.EOF) {
+			return ret, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		ret = append(ret, next)
+	}
 }
 
 // requestKey returns a stable content key for an upload request; distinct capture
