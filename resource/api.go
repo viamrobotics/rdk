@@ -166,9 +166,21 @@ func NewAPI(namespace, typeName, subtypeName string) API {
 }
 
 // SortAPIs sorts apis in place into canonical-first order, so apis[0] is a composite's deterministic
-// canonical API.
+// canonical API. mlmodel sorts last because its gRPC service has no DoCommand method.
 func SortAPIs(apis []API) {
-	slices.SortFunc(apis, func(a, b API) int { return strings.Compare(a.String(), b.String()) })
+	slices.SortFunc(apis, compareAPIs)
+}
+
+var mlModelAPI = APINamespaceRDK.WithServiceType("mlmodel")
+
+func compareAPIs(a, b API) int {
+	if a != b && (a == mlModelAPI || b == mlModelAPI) {
+		if a == mlModelAPI {
+			return 1
+		}
+		return -1
+	}
+	return strings.Compare(a.String(), b.String())
 }
 
 // NewAPIFromString creates a new API from a fully qualified string in the format namespace:type:subtype.

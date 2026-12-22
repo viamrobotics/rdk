@@ -42,7 +42,7 @@ func NewMultiAPIResource(name Name, byAPI map[API]Resource) MultiAPIResource {
 	first := true
 	for api, sub := range byAPI {
 		subs[api] = sub
-		if first || api.String() < canonical.String() {
+		if first || compareAPIs(api, canonical) < 0 {
 			canonical, first = api, false
 		}
 	}
