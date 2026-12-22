@@ -48,15 +48,21 @@ func TestReplaceDirErrorRealPin(t *testing.T) {
 		time.Sleep(200 * time.Millisecond) // let Windows release the handle before TempDir cleanup
 	})
 
-	// Poll until the pin takes effect (removal fails); recreate if we won the race before the child did.
-	var err error
-	for i := 0; i < 50; i++ {
-		if err = os.RemoveAll(dir); err != nil {
+	// The child opens its working directory during its own startup, after Start returns. Probe with
+	// a rename, which the pin also blocks; unlike remove-and-recreate, renaming back keeps the
+	// directory the child is about to open.
+	pinned := false
+	for range 50 {
+		if os.Rename(dir, dir+"-probe") != nil {
+			pinned = true
 			break
 		}
-		_ = os.MkdirAll(dir, 0o755)
+		test.That(t, os.Rename(dir+"-probe", dir), test.ShouldBeNil)
 		time.Sleep(100 * time.Millisecond)
 	}
+	test.That(t, pinned, test.ShouldBeTrue)
+
+	err := os.RemoveAll(dir)
 	test.That(t, err, test.ShouldNotBeNil)
 	t.Logf("os.RemoveAll error: %v", err)
 
