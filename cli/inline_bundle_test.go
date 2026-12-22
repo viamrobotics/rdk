@@ -163,6 +163,9 @@ func TestGoBundleUsesLocalStubsAndPinsTheTag(t *testing.T) {
 		test.That(t, shell, test.ShouldContainSubstring, token)
 	}
 	test.That(t, shell, test.ShouldNotContainSubstring, "/*inline-slot:")
+	mainGo := bundle.Shell["cmd/module/main.go"]
+	test.That(t, mainGo, test.ShouldContainSubstring, "\t${inline_main_imports}\n")
+	test.That(t, mainGo, test.ShouldContainSubstring, "module.ModularMain(${inline_main_models})")
 	modules, modErr := inlineModules(golang)
 	test.That(t, modErr, test.ShouldBeNil)
 	pairs := placeholderPairs(modules[0])
