@@ -2161,10 +2161,14 @@ func restartModule(
 	if machine != nil {
 		debugf(cmd.Root().Writer, args.Debug, "restarting module %v", restartReq)
 		err := machine.RestartModule(ctx, *restartReq)
-		if code := status.Code(err); code != codes.PermissionDenied && code != codes.Unauthenticated {
+		switch code := status.Code(err); {
+		case code == codes.PermissionDenied || code == codes.Unauthenticated:
+			debugf(cmd.Root().Writer, args.Debug, "restart rejected (%v); retrying with the machine API key", err)
+		case lostMachineConnection(err):
+			debugf(cmd.Root().Writer, args.Debug, "lost the machine connection (%v); redialing with the machine API key", err)
+		default:
 			return err
 		}
-		debugf(cmd.Root().Writer, args.Debug, "restart rejected (%v); retrying with the machine API key", err)
 	}
 	if err := vc.redialApp(ctx); err != nil {
 		return err

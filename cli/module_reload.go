@@ -607,6 +607,13 @@ func assumedReloadComplete(moduleName string, lastUpdated time.Time) modulestatu
 	}
 }
 
+// lostMachineConnection reports whether err means the machine connection dropped: robot/client
+// returns Unavailable for that. The CLI's client stays down once it drops, since it only reconnects
+// when --check-connection-interval is set, so the caller has to dial a new one.
+func lostMachineConnection(err error) bool {
+	return status.Code(err) == codes.Unavailable
+}
+
 func machineStatusUnsupported(err error) bool {
 	return status.Code(err) == codes.Unimplemented
 }
@@ -695,17 +702,26 @@ func (c *viamClient) waitForModuleReload(
 		return modulestatus.Status{}, err
 	}
 
-	robotClient := machine
-	if robotClient == nil {
+	dial := func() (*client.RobotClient, error) {
 		dialCtx, fqdn, rpcOpts, err := c.prepareDialInner(ctx, part.Fqdn, args.Debug)
 		if err != nil {
+			return nil, err
+		}
+		return c.connectToRobot(dialCtx, fqdn, rpcOpts, args.Debug, logger)
+	}
+	// dialed is a connection this wait opened itself, and closes.
+	var dialed *client.RobotClient
+	defer func() {
+		if dialed != nil {
+			goutils.UncheckedError(dialed.Close(ctx))
+		}
+	}()
+	robotClient := machine
+	if robotClient == nil {
+		if dialed, err = dial(); err != nil {
 			return modulestatus.Status{}, err
 		}
-		robotClient, err = c.connectToRobot(dialCtx, fqdn, rpcOpts, args.Debug, logger)
-		if err != nil {
-			return modulestatus.Status{}, err
-		}
-		defer robotClient.Close(ctx) //nolint:errcheck
+		robotClient = dialed
 	}
 	// The restart RPC returns once the module is back up; the config carrying reload_time only
 	// updates metadata, so waiting for the machine's next config poll would add nothing.
@@ -733,6 +749,15 @@ func (c *viamClient) waitForModuleReload(
 		}
 
 		machineStatus, statusErr := robotClient.MachineStatus(ctx)
+		if dialed == nil && lostMachineConnection(statusErr) {
+			// The connection shared with the copy and restart dropped. Dial a new one, once.
+			debugf(cmd.Root().Writer, args.Debug, "lost the machine connection (%v); redialing", statusErr)
+			if dialed, err = dial(); err != nil {
+				return modulestatus.Status{}, err
+			}
+			robotClient = dialed
+			machineStatus, statusErr = robotClient.MachineStatus(ctx)
+		}
 		if statusErr != nil {
 			if machineStatusUnsupported(statusErr) {
 				return assumedReloadComplete(moduleName, time.Time{}), nil
