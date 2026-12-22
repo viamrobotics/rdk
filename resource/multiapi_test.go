@@ -356,6 +356,19 @@ func TestRegisterMultiAPIRecordsSet(t *testing.T) {
 	})
 }
 
+func TestRegisterMultiAPIRejectsDuplicateAPI(t *testing.T) {
+	api := APINamespaceRDK.WithComponentType("testdup")
+	other := APINamespaceRDK.WithComponentType("testdupother")
+	model := NewModel("acme", "test", "dupapi")
+
+	test.That(t, func() {
+		RegisterMultiAPI([]API{api, other, api}, model, newComboConstructor())
+	}, test.ShouldPanic)
+	test.That(t, APIsForModel(model), test.ShouldBeEmpty)
+	_, registered := LookupRegistration(api, model)
+	test.That(t, registered, test.ShouldBeFalse)
+}
+
 func TestRegisterMultiAPIRejectsMultipleKinematic(t *testing.T) {
 	kin1 := APINamespaceRDK.WithComponentType("testkin1")
 	kin2 := APINamespaceRDK.WithComponentType("testkin2")
