@@ -48,8 +48,7 @@ func newSysUsageStatser(pid int) (*UsageStatser, error) {
 	return &UsageStatser{process}, nil
 }
 
-// Stats returns Stats.
-func (sys *UsageStatser) Stats() any {
+func (sys *UsageStatser) usage() (processUsage, error) {
 	// Stats files refer to time in "clock ticks". The right way to learn of the tick time (on
 	// linux) is via a system call to `sysconf(_SC_CLK_TCK)`. That system call, however, requires
 	// cgo. And it's almost universally true that 100hz is the configured value for "modern"
@@ -62,7 +61,7 @@ func (sys *UsageStatser) Stats() any {
 
 	stat, err := sys.proc.Stat()
 	if err != nil {
-		return stats{}
+		return processUsage{}, err
 	}
 
 	// relativeStartTimeSecs is the time the program started in seconds since the machine was
@@ -73,11 +72,11 @@ func (sys *UsageStatser) Stats() any {
 	absoluteStartTimeSecs := machineBootTimeSecsSinceEpoch + relativeStartTimeSecs
 
 	const nanosPerSecond = float64(1_000_000_000)
-	return stats{
-		UserCPUSecs:     float64(stat.UTime) / float64(userHz),
-		SystemCPUSecs:   float64(stat.STime) / float64(userHz),
-		ElapsedTimeSecs: float64(time.Now().UnixNano())/nanosPerSecond - absoluteStartTimeSecs,
-		VssMB:           float64(stat.VSize) / 1_000_000.0,
-		RssMB:           float64(stat.RSS*osPageSize) / 1_000_000.0,
-	}
+	return processUsage{
+		userCPUSecs:   float64(stat.UTime) / float64(userHz),
+		systemCPUSecs: float64(stat.STime) / float64(userHz),
+		uptimeSecs:    float64(time.Now().UnixNano())/nanosPerSecond - absoluteStartTimeSecs,
+		vssBytes:      int64(stat.VSize),
+		rssBytes:      int64(stat.RSS) * int64(osPageSize),
+	}, nil
 }
