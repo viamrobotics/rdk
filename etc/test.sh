@@ -51,11 +51,12 @@ fi
 
 if [[ "$1" == "cover" ]]; then
 	COVER=-coverprofile=coverage.txt
+else
+	LOGFILE="--jsonfile json.log"
 fi
 
 if [[ "$1" == "race" ]]; then
 	RACE=-race
-	LOGFILE="--jsonfile json.log"
 fi
 
 FORMAT="${FORMAT:-standard-verbose}"
@@ -67,7 +68,7 @@ fi
 PION_LOG_WARN=webrtc,datachannel,sctp gotestsum --format $FORMAT $LOGFILE -- -tags=$GO_TAGS $LDFLAGS -timeout 40m $RACE $COVER $TEST_TARGET
 SUCCESS=$?
 
-if [[ $RACE != "" ]]; then
+if [[ -n "$LOGFILE" ]]; then
 	cat json.log | go run ./etc/analyzetests/main.go
 	if [ "$?" != "0" ]; then
 		exit 1
