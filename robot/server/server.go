@@ -79,6 +79,8 @@ func (s *Server) SendTraces(ctx context.Context, req *pb.SendTracesRequest) (*pb
 func (s *Server) UploadDataFromPath(ctx context.Context, req *pb.UploadDataFromPathRequest) (
 	*pb.UploadDataFromPathResponse, error,
 ) {
+	s.robot.Logger().Activity("data_upload", "start",
+		append([]any{"path", req.GetPath()}, rdkgrpc.AuditLogFields(ctx)...)...)
 	res, err := s.robot.UploadDataFromPath(ctx, req.GetPath(), req.GetUploadMetadata(), req.Extra.AsMap())
 	if err != nil {
 		return nil, err
