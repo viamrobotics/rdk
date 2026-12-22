@@ -313,6 +313,7 @@ func TestContextLoggingWithTraceID(t *testing.T) {
 		TraceID: traceID,
 		SpanID:  trace.SpanID{1},
 	}))
+	const traceFields = `"trace_id":"0af7651916cd43dd8448eb211c80319c","span_id":"0100000000000000"`
 
 	logger.CInfo(context.Background(), "Info log")
 	assertLogMatches(t, notStdout,
@@ -323,25 +324,24 @@ func TestContextLoggingWithTraceID(t *testing.T) {
 
 	logger.CInfo(ctxWithTrace, "Info log")
 	assertLogMatches(t, notStdout,
-		`2023-10-30T09:12:09.459Z	INFO	impl	logging/impl_test.go:200	Info log	{"trace_id":"0af7651916cd43dd8448eb211c80319c"}`)
+		`2023-10-30T09:12:09.459Z	INFO	impl	logging/impl_test.go:200	Info log	{`+traceFields+`}`)
 
 	logger.CInfof(ctxWithTrace, "Infof log %v", "Infof")
 	assertLogMatches(t, notStdout,
-		`2023-10-30T09:12:09.459Z	INFO	impl	logging/impl_test.go:200	Infof log Infof	{"trace_id":"0af7651916cd43dd8448eb211c80319c"}`)
+		`2023-10-30T09:12:09.459Z	INFO	impl	logging/impl_test.go:200	Infof log Infof	{`+traceFields+`}`)
 
 	logger.CInfow(ctxWithTrace, "Infow log", "key", "value")
 	assertLogMatches(t, notStdout,
-		`2023-10-30T09:12:09.459Z	INFO	impl	logging/impl_test.go:200	Infow log	{"trace_id":"0af7651916cd43dd8448eb211c80319c","key":"value"}`)
+		`2023-10-30T09:12:09.459Z	INFO	impl	logging/impl_test.go:200	Infow log	{`+traceFields+`,"key":"value"}`)
 
 	logger.WithFields("with", "field").CInfo(ctxWithTrace, "With log")
 	assertLogMatches(t, notStdout,
-		`2023-10-30T09:12:09.459Z	INFO	impl	logging/impl_test.go:200	With log	{"trace_id":"0af7651916cd43dd8448eb211c80319c","with":"field"}`)
+		`2023-10-30T09:12:09.459Z	INFO	impl	logging/impl_test.go:200	With log	{`+traceFields+`,"with":"field"}`)
 
 	ctxWithBoth := EnableDebugModeWithKey(ctxWithTrace, "foobar")
 	logger.CDebug(ctxWithBoth, "Debug log")
 	assertLogMatches(t, notStdout,
-		//nolint:lll
-		`2023-10-30T09:12:09.459Z	DEBUG	impl	logging/impl_test.go:200	Debug log	{"traceKey":"foobar","trace_id":"0af7651916cd43dd8448eb211c80319c"}`)
+		`2023-10-30T09:12:09.459Z	DEBUG	impl	logging/impl_test.go:200	Debug log	{"traceKey":"foobar",`+traceFields+`}`)
 }
 
 func TestSublogger(t *testing.T) {

@@ -74,6 +74,7 @@ var ignoredLogFieldKeys = map[string]struct{}{
 	"grpc.start_time": {},
 	"log_ts":          {},
 	traceIDFieldKey:   {},
+	spanIDFieldKey:    {},
 }
 
 // HashKey creates a hash key string for a `LogEntry`. Should be used to emplace a log
