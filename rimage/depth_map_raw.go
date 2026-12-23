@@ -96,25 +96,32 @@ func readDepthMapViam(ff io.Reader) (*DepthMap, error) {
 	dm := &DepthMap{}
 	data := make([]byte, 8)
 
-	_, err := f.Read(data)
-	if err != nil {
+	if _, err := io.ReadFull(f, data); err != nil {
 		return nil, errors.Wrapf(err, "could not read vnd.viam.dep width")
 	}
-	rawWidth := binary.BigEndian.Uint64(data)
-	dm.width = int(rawWidth)
+	dm.width = int(binary.BigEndian.Uint64(data))
 
-	_, err = f.Read(data)
-	if err != nil {
+	if _, err := io.ReadFull(f, data); err != nil {
 		return nil, errors.Wrapf(err, "could not read vnd.viam.dep height")
 	}
-	rawHeight := binary.BigEndian.Uint64(data)
-	dm.height = int(rawHeight)
+	dm.height = int(binary.BigEndian.Uint64(data))
 
-	// dump the rest of the bytes in a depth slice
-	datSlice := make([]Depth, dm.height*dm.width)
-	err = binary.Read(f, binary.BigEndian, &datSlice)
+	if dm.width < 0 || dm.height < 0 {
+		return nil, errors.Errorf("vnd.viam.dep dimensions overflowed int: %dx%d", dm.width, dm.height)
+	}
+
+	buf, err := io.ReadAll(f)
 	if err != nil {
 		return nil, errors.Wrapf(err, "could not read vnd.viam.dep data slice")
+	}
+	expected := dm.width * dm.height * 2
+	if len(buf) != expected {
+		return nil, errors.Errorf("vnd.viam.dep body length mismatch: header claims %d bytes (%dx%d depth values), body has %d",
+			expected, dm.width, dm.height, len(buf))
+	}
+	datSlice := make([]Depth, dm.width*dm.height)
+	for i := range datSlice {
+		datSlice[i] = Depth(binary.BigEndian.Uint16(buf[i*2 : i*2+2]))
 	}
 	dm.data = datSlice
 	return dm, nil

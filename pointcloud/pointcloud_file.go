@@ -262,6 +262,11 @@ func parsePCDHeaderLine(line string, index int, pcdHeader *pcdHeader) error {
 			if err != nil {
 				return fmt.Errorf("invalid SIZE field %s", token)
 			}
+			switch pcdHeader.size[i] {
+			case 1, 2, 4, 8:
+			default:
+				return fmt.Errorf("invalid SIZE field %d: PCD spec requires 1, 2, 4, or 8", pcdHeader.size[i])
+			}
 		}
 	case "TYPE":
 		if len(tokens) != int(pcdHeader.fields) {
@@ -378,15 +383,13 @@ func readPCDHelper(inRaw io.Reader, cfg TypeConfig) (PointCloud, error) {
 		return nil, err
 	}
 
-	pc := cfg.NewWithParams(int(header.points))
-
 	switch header.data {
 	case PCDAscii:
-		return readPCDASCII(in, *header, pc)
+		return readPCDASCII(in, *header, cfg)
 	case PCDBinary:
-		return readPCDBinary(in, *header, pc)
+		return readPCDBinary(in, *header, cfg)
 	case PCDCompressed:
-		return readPCDCompressed(in, *header, pc)
+		return readPCDCompressed(in, *header, cfg)
 	default:
 		return nil, fmt.Errorf("unsupported pcd data type %v", header.data)
 	}
@@ -417,14 +420,31 @@ func extractPCDPointASCII(in *bufio.Reader, header pcdHeader, i int) (PointAndDa
 	return PointAndData{P: pcPoint, D: data}, nil
 }
 
-func readPCDASCII(in *bufio.Reader, header pcdHeader, pc PointCloud) (PointCloud, error) {
+func readPCDASCII(in *bufio.Reader, header pcdHeader, cfg TypeConfig) (PointCloud, error) {
+	body, err := io.ReadAll(in)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to read ASCII PCD body")
+	}
+	actual := 0
+	for _, line := range bytes.Split(body, []byte{'\n'}) {
+		t := bytes.TrimSpace(line)
+		if len(t) == 0 || t[0] == pcdCommentChar[0] {
+			continue
+		}
+		actual++
+	}
+	if actual != int(header.points) {
+		return nil, fmt.Errorf("ASCII PCD line count mismatch: header claims %d points, body has %d", header.points, actual)
+	}
+
+	pc := cfg.NewWithParams(int(header.points))
+	bodyReader := bufio.NewReader(bytes.NewReader(body))
 	for i := 0; i < int(header.points); i++ {
-		pd, err := extractPCDPointASCII(in, header, i)
+		pd, err := extractPCDPointASCII(bodyReader, header, i)
 		if err != nil {
 			return nil, err
 		}
-		err = pc.Set(pd.P, pd.D)
-		if err != nil {
+		if err := pc.Set(pd.P, pd.D); err != nil {
 			return nil, err
 		}
 	}
@@ -461,17 +481,28 @@ func extractPCDPointBinary(in *bufio.Reader, header pcdHeader) (PointAndData, er
 	return PointAndData{P: point, D: colorData}, nil
 }
 
-func readPCDBinary(in *bufio.Reader, header pcdHeader, pc PointCloud) (PointCloud, error) {
+func readPCDBinary(in *bufio.Reader, header pcdHeader, cfg TypeConfig) (PointCloud, error) {
+	var stride uint64
+	for i := range header.size {
+		stride += header.size[i] * header.count[i]
+	}
+	expected := header.points * stride
+	body, err := io.ReadAll(io.LimitReader(in, int64(expected)+1))
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to read binary PCD body")
+	}
+	if uint64(len(body)) != expected {
+		return nil, fmt.Errorf("binary PCD body length mismatch: header claims %d bytes, body has %d", expected, len(body))
+	}
+
+	pc := cfg.NewWithParams(int(header.points))
+	bodyReader := bufio.NewReader(bytes.NewReader(body))
 	for i := 0; i < int(header.points); i++ {
-		pd, err := extractPCDPointBinary(in, header)
-		if errors.Is(err, io.EOF) {
-			break
-		}
+		pd, err := extractPCDPointBinary(bodyReader, header)
 		if err != nil {
 			return nil, err
 		}
-		err = pc.Set(pd.P, pd.D)
-		if err != nil {
+		if err := pc.Set(pd.P, pd.D); err != nil {
 			return nil, err
 		}
 	}
@@ -631,7 +662,7 @@ func writePCDCompressed(cloud PointCloud, out io.Writer) error {
 }
 
 // readPCDCompressed reads compressed point cloud data using LZF decompression.
-func readPCDCompressed(in *bufio.Reader, header pcdHeader, pc PointCloud) (PointCloud, error) {
+func readPCDCompressed(in *bufio.Reader, header pcdHeader, cfg TypeConfig) (PointCloud, error) {
 	// Read compressed size (4 bytes)
 	var compressedSize uint32
 	if err := binary.Read(in, binary.LittleEndian, &compressedSize); err != nil {
@@ -644,13 +675,15 @@ func readPCDCompressed(in *bufio.Reader, header pcdHeader, pc PointCloud) (Point
 		return nil, errors.Wrap(err, "failed to read uncompressed size")
 	}
 
-	// Read compressed data
-	compressedData := make([]byte, compressedSize)
-	if _, err := io.ReadFull(in, compressedData); err != nil {
+	compressedData, err := io.ReadAll(io.LimitReader(in, int64(compressedSize)+1))
+	if err != nil {
 		return nil, errors.Wrap(err, "failed to read compressed data")
 	}
+	if uint32(len(compressedData)) != compressedSize {
+		return nil, fmt.Errorf("compressed PCD body length mismatch: header claims %d bytes, body has %d",
+			compressedSize, len(compressedData))
+	}
 
-	// Decompress the data
 	uncompressedData := make([]byte, uncompressedSize)
 	decompressedBytes, err := lzf.Decompress(compressedData, uncompressedData)
 	if err != nil {
@@ -661,14 +694,14 @@ func readPCDCompressed(in *bufio.Reader, header pcdHeader, pc PointCloud) (Point
 	}
 
 	// Parse the decompressed data from structure-of-arrays format
-	return parseStructureOfArrays(uncompressedData, header, pc)
+	return parseStructureOfArrays(uncompressedData, header, cfg)
 }
 
 // parseStructureOfArrays parses structure-of-arrays format data back to point cloud.
-func parseStructureOfArrays(data []byte, header pcdHeader, pc PointCloud) (PointCloud, error) {
+func parseStructureOfArrays(data []byte, header pcdHeader, cfg TypeConfig) (PointCloud, error) {
 	numPoints := int(header.points)
 	if numPoints == 0 {
-		return pc, nil
+		return cfg.NewWithParams(0), nil
 	}
 
 	hasColor := header.fields == pcdPointColor
@@ -680,6 +713,8 @@ func parseStructureOfArrays(data []byte, header pcdHeader, pc PointCloud) (Point
 	if len(data) != expectedSize {
 		return nil, fmt.Errorf("unexpected data size: got %d, expected %d", len(data), expectedSize)
 	}
+
+	pc := cfg.NewWithParams(numPoints)
 
 	// Parse structure-of-arrays format
 	offset := 0
