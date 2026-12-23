@@ -62,8 +62,21 @@ func init() {
 			header := rawBytes[:RawRGBAHeaderLength]
 			width := int(binary.BigEndian.Uint32(header[4:8]))
 			height := int(binary.BigEndian.Uint32(header[8:12]))
-			img := image.NewNRGBA(image.Rect(0, 0, width, height))
 			imgBytes := rawBytes[RawRGBAHeaderLength:]
+			if width < 0 || height < 0 {
+				return nil, errors.Errorf("raw RGBA dimensions overflowed int: %dx%d", width, height)
+			}
+			// This function is named weirdly--it's more like calculateTotalImageBytes and
+			// expectedImgBytes or something?
+			expected, err := checkedBytesPerPixel(width, height, 4)
+			if err != nil {
+				return nil, errors.Wrap(err, "raw RGBA dimensions")
+			}
+			if len(imgBytes) != expected {
+				return nil, errors.Errorf("raw RGBA body length mismatch: header claims %d bytes (%dx%d), body has %d",
+					expected, width, height, len(imgBytes))
+			}
+			img := image.NewNRGBA(image.Rect(0, 0, width, height))
 			img.Pix = imgBytes
 			return img, nil
 		},
