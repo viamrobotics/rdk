@@ -18,9 +18,31 @@ import (
 // CollectorConstructor contains a function for constructing an instance of a Collector.
 type CollectorConstructor func(resource interface{}, params CollectorParams) (Collector, error)
 
+// CaptureClock schedules a collector's readings on a clock other than the wall clock, such as
+// a simulator's.
+type CaptureClock interface {
+	// NewTicker returns a ticker for readings taken once per interval of the clock's time.
+	NewTicker(interval time.Duration) CaptureTicker
+}
+
+// CaptureTicker tells one collector when its readings are due on a CaptureClock.
+type CaptureTicker interface {
+	// C delivers the clock's time each time a reading is due. That time is the reading's
+	// timestamp.
+	C() <-chan time.Time
+	// Done reports that the reading for the last time received from C is finished, whether or
+	// not it produced data. The clock may hold its source still until then.
+	Done()
+	// Stop ends the ticker. Nothing is delivered on C afterwards.
+	Stop()
+}
+
 // CollectorParams contain the parameters needed to construct a Collector.
 type CollectorParams struct {
-	BufferSize      int
+	BufferSize int
+	// CaptureClock, when set, decides when each reading is taken and what time it is stamped
+	// with, in place of Clock and the capture function's own timestamps.
+	CaptureClock    CaptureClock
 	Clock           clock.Clock
 	ComponentName   string
 	ComponentType   string

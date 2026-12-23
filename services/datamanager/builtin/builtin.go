@@ -26,6 +26,7 @@ import (
 	goutils "go.viam.com/utils"
 	"google.golang.org/grpc"
 
+	"go.viam.com/rdk/components/generic"
 	"go.viam.com/rdk/components/sensor"
 	"go.viam.com/rdk/data"
 	"go.viam.com/rdk/internal/cloud"
@@ -226,6 +227,13 @@ func (b *builtIn) BuiltInReconfigure(ctx context.Context, deps resource.Dependen
 	syncConfig := c.syncConfig(syncSensor, syncSensorEnabled, b.logger)
 
 	controlSensor, controlSensorKey := captureControlSensorFromDeps(c.CaptureControlSensor, deps, b.logger)
+
+	clockSource, clockSourceConfigured := clockSourceFromDeps(c.ClockSource, deps, b.logger)
+	captureConfig.ClockSource = clockSource
+	if clockSourceConfigured && clockSource == nil {
+		// Capturing on the wall clock instead would store data whose timing is silently wrong.
+		captureConfig.CaptureDisabled = true
+	}
 
 	var frameSystem framesystem.Service
 	if svc, err := resource.FromProvider[framesystem.Service](deps, framesystem.InternalServiceName); err != nil {
@@ -507,6 +515,22 @@ func syncSensorFromDeps(name string, deps resource.Dependencies, logger logging.
 		return nil, true
 	}
 	return syncSensor, true
+}
+
+// clockSourceFromDeps resolves the clock source from dependencies. It returns whether one is
+// configured, and nil if it is configured but cannot be found.
+func clockSourceFromDeps(name string, deps resource.Dependencies, logger logging.Logger) (resource.Resource, bool) {
+	if name == "" {
+		return nil, false
+	}
+	clockSource, err := generic.FromProvider(deps, name)
+	if err != nil {
+		logger.Errorw(
+			"unable to find clock_source; will not capture data at all until fixed or removed from config", "error", err.Error(),
+		)
+		return nil, true
+	}
+	return clockSource, true
 }
 
 // Lookup the collector configs associated with the data manager service.

@@ -1,0 +1,409 @@
+package capture
+
+import (
+	"context"
+	"math"
+	"sync"
+	"time"
+
+	"github.com/benbjohnson/clock"
+	"github.com/pkg/errors"
+	goutils "go.viam.com/utils"
+
+	"go.viam.com/rdk/data"
+	"go.viam.com/rdk/logging"
+	"go.viam.com/rdk/resource"
+)
+
+// The DoCommands a clock source serves. A clock source is the simulator resource whose simulated
+// time capture runs on.
+const (
+	// SimCommandKey is the key of a command's name.
+	SimCommandKey = "command"
+	// PauseAtSimTimeCommand has the clock source run until its simulated time reaches the
+	// SimTimeKey of the command, pause there, and then answer. A time it has already reached
+	// pauses it where it is. It stays paused until the next command. A new command replaces
+	// one it has not finished. If its simulated time went backwards since the last command, or
+	// does on the way, it answers at once. Were it to run on to the time asked for, the start
+	// of a restarted simulation would go uncaptured.
+	PauseAtSimTimeCommand = "pause_at_sim_time"
+	// ResumeSimTimeCommand has the clock source run on, with no time to pause at.
+	ResumeSimTimeCommand = "resume_sim_time"
+	// SimTimeKey is a simulated time in seconds. The answer to PauseAtSimTimeCommand has the
+	// clock source's time as it answers.
+	SimTimeKey = "sim_time_s"
+	// PausedKey is in the answer to PauseAtSimTimeCommand: whether the clock source is paused.
+	// It is false when the clock source gave up waiting to reach the time, which it still
+	// pauses at.
+	PausedKey = "paused"
+)
+
+const (
+	// simTimeTolerance is how far from the time asked for a clock source may pause and still
+	// have its readings stamped with exactly that time. It absorbs the floating point error of
+	// a clock that sums physics steps, and is far below any physics step.
+	simTimeTolerance = time.Microsecond
+	// simClockRetryInterval is the wait before asking again a clock source that failed or did
+	// not pause, so one that answers without waiting is not asked in a tight loop.
+	simClockRetryInterval = 100 * time.Millisecond
+	// simClockReleaseTimeout bounds how long a clock that stops following its source waits for
+	// readings in flight, and then for the source to take the resume command.
+	simClockReleaseTimeout = 5 * time.Second
+	// unscheduled is the next reading time of a ticker that has none yet.
+	unscheduled = time.Duration(-1)
+)
+
+// simClock is a data.CaptureClock that runs on the simulated time of a clock source.
+//
+// A reading is due at every whole multiple of its interval in simulated time. For each such
+// time the clock has the source run to it and pause, delivers the time to every ticker due
+// then, and waits for their readings before sending the source on to the next one. A reading
+// is therefore of the instant it is stamped with, and readings due together are of one instant.
+//
+// Timestamps are simulated time laid on a timeline that starts at the wall clock's time when
+// the source first reports its own. For as long as the clock lives the timeline does not go
+// backwards, even when the simulation restarts. Another clock starts another timeline.
+type simClock struct {
+	clk    clock.Clock
+	logger logging.Logger
+
+	// follower paces source. Both are nil while the clock follows nothing. They are only
+	// touched by follow, which is not safe for concurrent use.
+	follower *goutils.StoppableWorkers
+	source   resource.Resource
+
+	// simTime is the latest simulated time the source reported, and epoch the timestamp of
+	// simulated time zero, which is the zero time until the source first reports. They are
+	// only touched by the follower.
+	simTime time.Duration
+	epoch   time.Time
+
+	mu      sync.Mutex
+	tickers map[*simTicker]struct{}
+	// inFlight is the number of delivered times whose readings are not done.
+	inFlight int
+	// changed is signaled when inFlight drops to zero and when a ticker is added.
+	changed chan struct{}
+	// interruptStep, while the source is running to the next reading time, cancels that
+	// command so a ticker added meanwhile is scheduled from where the source is now.
+	interruptStep context.CancelFunc
+}
+
+func newSimClock(clk clock.Clock, logger logging.Logger) *simClock {
+	return &simClock{
+		clk:     clk,
+		logger:  logger,
+		tickers: map[*simTicker]struct{}{},
+		changed: make(chan struct{}, 1),
+	}
+}
+
+// simTicker is one collector's schedule on a simClock. next and inFlight are guarded by
+// clock.mu.
+type simTicker struct {
+	clock    *simClock
+	interval time.Duration
+	c        chan time.Time
+	// next is the simulated time of the next reading, or unscheduled.
+	next time.Duration
+	// inFlight is whether the reading for the last time delivered is not done.
+	inFlight bool
+}
+
+// NewTicker implements data.CaptureClock.
+func (s *simClock) NewTicker(interval time.Duration) data.CaptureTicker {
+	t := &simTicker{clock: s, interval: interval, c: make(chan time.Time, 1), next: unscheduled}
+	s.mu.Lock()
+	s.tickers[t] = struct{}{}
+	interruptStep := s.interruptStep
+	s.mu.Unlock()
+	if interruptStep != nil {
+		interruptStep()
+	}
+	s.signalChanged()
+	return t
+}
+
+func (t *simTicker) C() <-chan time.Time { return t.c }
+
+func (t *simTicker) Done() { t.clock.settle(t, false) }
+
+func (t *simTicker) Stop() { t.clock.settle(t, true) }
+
+func (s *simClock) settle(t *simTicker, stop bool) {
+	s.mu.Lock()
+	if stop {
+		delete(s.tickers, t)
+	}
+	if t.inFlight {
+		t.inFlight = false
+		s.inFlight--
+	}
+	idle := s.inFlight == 0
+	s.mu.Unlock()
+	if idle {
+		s.signalChanged()
+	}
+}
+
+func (s *simClock) signalChanged() {
+	select {
+	case s.changed <- struct{}{}:
+	default:
+	}
+}
+
+// follow has the clock pace source in place of any source it followed before, and lets that
+// one run on. A nil source stops the clock. Tickers and the timeline carry over.
+func (s *simClock) follow(source resource.Resource) {
+	if source == s.source {
+		return
+	}
+	if s.follower != nil {
+		s.follower.Stop()
+		s.follower = nil
+	}
+	s.source = source
+	if source != nil {
+		s.follower = goutils.NewBackgroundStoppableWorkers(func(ctx context.Context) { s.run(ctx, source) })
+	}
+}
+
+func (s *simClock) run(ctx context.Context, source resource.Resource) {
+	// held is whether source may be paused for this clock: it was told to pause and has not
+	// been told to resume since.
+	held := false
+	// synced is whether the clock knows where source is: paused where it last answered from,
+	// or running to the time last asked for.
+	synced := false
+	failing := false
+	defer func() {
+		if held {
+			s.release(source)
+		}
+	}()
+
+	for {
+		if !s.awaitReadings(ctx) {
+			return
+		}
+
+		s.mu.Lock()
+		if len(s.tickers) == 0 {
+			s.mu.Unlock()
+			if held {
+				// A resume that did not get through is sent again when the clock stops.
+				held = !s.resume(ctx, source)
+				synced = false
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.changed:
+			}
+			continue
+		}
+		// Without a time to step to, the clock pauses source where it is to learn its time.
+		// Simulated time zero is a time every source has reached.
+		step := synced && s.allScheduledLocked()
+		var target time.Duration
+		pauseCtx, cancelPause := context.WithCancel(ctx)
+		if step {
+			target = s.nextDueLocked()
+			s.interruptStep = cancelPause
+		}
+		s.mu.Unlock()
+
+		held = true
+		simTime, paused, err := pauseAt(pauseCtx, source, target)
+		interrupted := pauseCtx.Err() != nil
+		s.mu.Lock()
+		s.interruptStep = nil
+		s.mu.Unlock()
+		cancelPause()
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			synced = false
+			if interrupted {
+				continue
+			}
+			if !failing {
+				s.logger.Warnw("clock source did not take the command to pause; capture waits until it does",
+					"clock_source", source.Name(), "error", err)
+			}
+			failing = true
+			if !goutils.SelectContextOrWait(ctx, simClockRetryInterval) {
+				return
+			}
+			continue
+		}
+		failing = false
+
+		restarted := s.observe(simTime)
+		// A source that reports itself paused short of the time asked for was paused by
+		// something else. Its readings wait until it gets there.
+		arrived := paused && simTime >= target-simTimeTolerance
+		s.mu.Lock()
+		if restarted {
+			// Every reading time is of the run that ended.
+			for t := range s.tickers {
+				t.next = unscheduled
+			}
+		}
+		switch {
+		case !arrived:
+		case step && !restarted:
+			s.deliverLocked(target, simTime)
+		default:
+			s.scheduleLocked(simTime)
+			synced = true
+		}
+		s.mu.Unlock()
+
+		// A restart is followed up at once: the new run goes uncaptured until the clock has
+		// the source pause again.
+		if !arrived && !restarted && !goutils.SelectContextOrWait(ctx, simClockRetryInterval) {
+			return
+		}
+	}
+}
+
+// awaitReadings waits for the readings of every delivered time to be done. It returns false
+// if ctx ended first.
+func (s *simClock) awaitReadings(ctx context.Context) bool {
+	for {
+		s.mu.Lock()
+		inFlight := s.inFlight
+		s.mu.Unlock()
+		if inFlight == 0 {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-s.changed:
+		}
+	}
+}
+
+// observe moves the timeline to the simulated time source reported. It returns true if that
+// time went backwards, which is a simulation that restarted: the timeline then carries on
+// from where it was, so no timestamp repeats.
+func (s *simClock) observe(simTime time.Duration) bool {
+	if s.epoch.IsZero() {
+		s.epoch = s.clk.Now().Add(-simTime)
+		s.simTime = simTime
+		s.logger.Infow("capture is running on the clock source's simulated time",
+			"sim_time_s", simTime.Seconds(), "timestamp", s.epoch.Add(simTime))
+		return false
+	}
+	if simTime < s.simTime-simTimeTolerance {
+		s.logger.Infow("clock source's simulated time went backwards; capture timestamps carry on from where they were",
+			"from_sim_time_s", s.simTime.Seconds(), "to_sim_time_s", simTime.Seconds())
+		s.epoch = s.epoch.Add(s.simTime - simTime)
+		s.simTime = simTime
+		return true
+	}
+	s.simTime = max(s.simTime, simTime)
+	return false
+}
+
+func (s *simClock) allScheduledLocked() bool {
+	for t := range s.tickers {
+		if t.next == unscheduled {
+			return false
+		}
+	}
+	return true
+}
+
+// scheduleLocked gives every ticker with no reading time at or after simTime, where the
+// source is paused, the first multiple of its interval after it. A reading due at simTime
+// itself stays due, as the source is still there to be read.
+func (s *simClock) scheduleLocked(simTime time.Duration) {
+	for t := range s.tickers {
+		if t.next == unscheduled || t.next < simTime-simTimeTolerance {
+			t.next = nextMultiple(t.interval, simTime)
+		}
+	}
+}
+
+// nextDueLocked returns the earliest simulated time a reading is due. Every ticker must be
+// scheduled, and there must be one.
+func (s *simClock) nextDueLocked() time.Duration {
+	due := time.Duration(math.MaxInt64)
+	for t := range s.tickers {
+		due = min(due, t.next)
+	}
+	return due
+}
+
+// deliverLocked gives every ticker due by target the timestamp of pausedAt, the simulated
+// time source paused at for it. A source whose physics steps do not land on target pauses
+// past it, and the readings are stamped with where it really is.
+func (s *simClock) deliverLocked(target, pausedAt time.Duration) {
+	if pausedAt <= target+simTimeTolerance {
+		pausedAt = target
+	}
+	at := s.epoch.Add(pausedAt)
+	for t := range s.tickers {
+		if t.next == unscheduled || t.next > pausedAt {
+			continue
+		}
+		t.next = nextMultiple(t.interval, pausedAt)
+		t.inFlight = true
+		s.inFlight++
+		// Never blocks: a time is only delivered once the reading for the one before is done.
+		t.c <- at
+	}
+}
+
+// resume lets source run on. It returns whether source took the command.
+func (s *simClock) resume(ctx context.Context, source resource.Resource) bool {
+	_, err := source.DoCommand(ctx, map[string]interface{}{SimCommandKey: ResumeSimTimeCommand})
+	// A command canceled by the clock stopping is sent again by release.
+	if err != nil && !errors.Is(ctx.Err(), context.Canceled) {
+		s.logger.Warnw("clock source did not take the command to resume; its simulation may stay paused",
+			"clock_source", source.Name(), "error", err)
+	}
+	return err == nil
+}
+
+// release lets source run on once the readings in flight are done, as they are of the instant
+// it is paused at. The resume has its own deadline so readings that outlast theirs cannot use
+// it up.
+func (s *simClock) release(source resource.Resource) {
+	ctx, cancel := context.WithTimeout(context.Background(), simClockReleaseTimeout)
+	s.awaitReadings(ctx)
+	cancel()
+
+	ctx, cancel = context.WithTimeout(context.Background(), simClockReleaseTimeout)
+	defer cancel()
+	s.resume(ctx, source)
+}
+
+// pauseAt sends source the PauseAtSimTimeCommand for target and returns the simulated time it
+// answered with and whether it is paused.
+func pauseAt(ctx context.Context, source resource.Resource, target time.Duration) (time.Duration, bool, error) {
+	resp, err := source.DoCommand(ctx, map[string]interface{}{
+		SimCommandKey: PauseAtSimTimeCommand,
+		SimTimeKey:    target.Seconds(),
+	})
+	if err != nil {
+		return 0, false, err
+	}
+	seconds, ok := resp[SimTimeKey].(float64)
+	// The bounds also reject NaN, and a time too large for a time.Duration.
+	if !ok || !(seconds >= 0 && seconds < float64(math.MaxInt64)/float64(time.Second)) {
+		return 0, false, errors.Errorf("answer to %s has no valid %s: %v", PauseAtSimTimeCommand, SimTimeKey, resp[SimTimeKey])
+	}
+	paused, _ := resp[PausedKey].(bool)
+	return time.Duration(math.Round(seconds * float64(time.Second))), paused, nil
+}
+
+// nextMultiple returns the first whole multiple of interval after simTime.
+func nextMultiple(interval, simTime time.Duration) time.Duration {
+	return simTime - simTime%interval + interval
+}

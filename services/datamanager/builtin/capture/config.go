@@ -1,5 +1,7 @@
 package capture
 
+import "go.viam.com/rdk/resource"
+
 // MongoConfig is the optional data capture mongo config.
 type MongoConfig struct {
 	URI        string `json:"uri"`
@@ -26,4 +28,8 @@ type Config struct {
 	MaximumCaptureFileSizeBytes int64
 
 	MongoConfig *MongoConfig
+
+	// ClockSource, when set, is the simulator resource whose simulated time capture runs on in
+	// place of the wall clock. It serves PauseAtSimTimeCommand and ResumeSimTimeCommand.
+	ClockSource resource.Resource
 }

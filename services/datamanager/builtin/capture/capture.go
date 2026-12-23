@@ -81,6 +81,10 @@ type Capture struct {
 
 	// openSequences holds in-flight sequences emitted by the capture control sensor.
 	openSequences map[openSequenceKey]*OpenSequence
+
+	// simClock schedules and timestamps readings on the config's ClockSource. It is nil while
+	// there is none, and capture then runs on the wall clock.
+	simClock *simClock
 }
 
 type captureMongo struct {
@@ -104,6 +108,8 @@ type collectorAndConfig struct {
 	Resource  resource.Resource
 	Collector data.Collector
 	Config    datamanager.DataCaptureConfig
+	// SimClock is the clock the collector was built on: nil for the wall clock.
+	SimClock *simClock
 }
 
 // Identifier for a particular collector: component name, component model, component type,
@@ -256,6 +262,7 @@ func (c *Capture) Reconfigure(
 	}
 
 	collection := c.mongoReconfigure(ctx, config.MongoConfig)
+	c.setClockSource(config.ClockSource)
 	newCollectors := c.newCollectors(collectorConfigsByResource, config, collection)
 	// If a component/method has been removed from the config, close the collector.
 	c.collectorsMu.Lock()
@@ -274,11 +281,31 @@ func (c *Capture) Reconfigure(
 	c.maxCaptureFileSize = config.MaximumCaptureFileSizeBytes
 }
 
+// setClockSource moves capture onto source's simulated time, or back onto the wall clock when
+// source is nil. Collectors built on the other clock are rebuilt by initializeOrUpdateCollector.
+func (c *Capture) setClockSource(source resource.Resource) {
+	if source == nil {
+		if c.simClock != nil {
+			c.simClock.follow(nil)
+			c.simClock = nil
+		}
+		return
+	}
+	if c.simClock == nil {
+		c.simClock = newSimClock(c.clk, c.logger)
+	}
+	c.simClock.follow(source)
+}
+
 // Close closes the capture manager.
 func (c *Capture) Close(ctx context.Context) {
 	c.flushOpenSequences()
 	c.FlushCollectors()
 	c.closeCollectors()
+	// The clock is kept so its timeline carries on if capture is enabled again.
+	if c.simClock != nil {
+		c.simClock.follow(nil)
+	}
 	c.mongoMU.Lock()
 	defer c.mongoMU.Unlock()
 	if c.mongo.client != nil {
@@ -313,6 +340,7 @@ func (c *Capture) initializeOrUpdateCollector(
 	if storedCollectorAndConfig, ok := c.collectors[md]; ok {
 		if storedCollectorAndConfig.Config.Equals(&collectorConfig) &&
 			res == storedCollectorAndConfig.Resource &&
+			storedCollectorAndConfig.SimClock == c.simClock &&
 			!maxFileSizeChanged {
 			// If the attributes have not changed, do nothing and leave the existing collector.
 			return c.collectors[md], nil
@@ -385,7 +413,13 @@ func (c *Capture) buildCollector(
 	// Parameters to initialize collector.
 	queueSize := defaultIfZeroVal(collectorConfig.CaptureQueueSize, defaultCaptureQueueSize)
 	bufferSize := defaultIfZeroVal(collectorConfig.CaptureBufferSize, defaultCaptureBufferSize)
+	// Left nil rather than set to a nil *simClock, which a collector would take for a clock.
+	var captureClock data.CaptureClock
+	if c.simClock != nil {
+		captureClock = c.simClock
+	}
 	collector, err := collectorConstructor(res, data.CollectorParams{
+		CaptureClock:    captureClock,
 		MongoCollection: collection,
 		DataType:        dataType,
 		ComponentName:   collectorConfig.Name.ShortName(),
@@ -410,7 +444,7 @@ func (c *Capture) buildCollector(
 		md, collectorConfigDescription(collectorConfig, targetDir, maxCaptureFileSize, queueSize, bufferSize))
 	collector.Collect()
 
-	return &collectorAndConfig{res, collector, collectorConfig}, nil
+	return &collectorAndConfig{res, collector, collectorConfig, c.simClock}, nil
 }
 
 func collectorConfigDescription(

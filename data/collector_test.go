@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -306,6 +307,91 @@ func TestLogErrorsOnlyOnce(t *testing.T) {
 	mockClock.Add(3 * time.Second)
 	test.That(t, logs.FilterLevelExact(zapcore.ErrorLevel).Len(), test.ShouldEqual, 3)
 	c.Close()
+}
+
+type fakeCaptureClock struct {
+	ticks   chan time.Time
+	done    chan struct{}
+	stopped chan struct{}
+}
+
+func (c *fakeCaptureClock) NewTicker(time.Duration) CaptureTicker { return c }
+func (c *fakeCaptureClock) C() <-chan time.Time                   { return c.ticks }
+func (c *fakeCaptureClock) Done()                                 { c.done <- struct{}{} }
+func (c *fakeCaptureClock) Stop()                                 { close(c.stopped) }
+
+func TestCaptureClock(t *testing.T) {
+	captureClock := &fakeCaptureClock{
+		ticks:   make(chan time.Time),
+		done:    make(chan struct{}),
+		stopped: make(chan struct{}),
+	}
+	// The first reading is filtered out, the second fails, and the rest succeed.
+	captures := 0
+	capturer := CaptureFunc(func(ctx context.Context, _ map[string]*anypb.Any) (CaptureResult, error) {
+		captures++
+		switch captures {
+		case 1:
+			return CaptureResult{}, ErrNoCaptureToStore
+		case 2:
+			return CaptureResult{}, errors.New("I am an error")
+		default:
+			return dummyStructReading, nil
+		}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tmpDir := t.TempDir()
+	target := newSignalingBuffer(ctx, tmpDir)
+	c, err := NewCollector(capturer, CollectorParams{
+		DataType:      CaptureTypeTabular,
+		ComponentName: "testComponent",
+		Interval:      time.Second,
+		Target:        target,
+		QueueSize:     queueSize,
+		BufferSize:    bufferSize,
+		Logger:        logging.NewTestLogger(t),
+		CaptureClock:  captureClock,
+	})
+	test.That(t, err, test.ShouldBeNil)
+	c.Collect()
+
+	// Every delivered time is reported done, whether or not its reading produced data.
+	var captureTimes []time.Time
+	for i := range 4 {
+		captureTimes = append(captureTimes, dummyTime.Add(time.Duration(i+1)*time.Hour))
+	}
+	for _, captureTime := range captureTimes {
+		captureClock.ticks <- captureTime
+		select {
+		case <-captureClock.done:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for the reading to be reported done")
+		}
+	}
+	// A reading still queued when the collector closes is dropped, so wait for both writes.
+	for range 2 {
+		select {
+		case <-target.wrote:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for data to be written")
+		}
+	}
+	c.Close()
+	<-captureClock.stopped
+
+	// The stored readings carry the capture clock's times, not the capture function's.
+	var stored []time.Time
+	for _, file := range getAllFiles(tmpDir) {
+		readings, err := SensorDataFromCaptureFilePath(filepath.Join(tmpDir, file.Name()))
+		test.That(t, err, test.ShouldBeNil)
+		for _, reading := range readings {
+			test.That(t, reading.GetMetadata().GetTimeRequested().AsTime(), test.ShouldEqual, reading.GetMetadata().GetTimeReceived().AsTime())
+			stored = append(stored, reading.GetMetadata().GetTimeReceived().AsTime())
+		}
+	}
+	slices.SortFunc(stored, time.Time.Compare)
+	test.That(t, stored, test.ShouldResemble, captureTimes[2:])
 }
 
 func validateReadings(t *testing.T, act []*v1.SensorData, n int) {
