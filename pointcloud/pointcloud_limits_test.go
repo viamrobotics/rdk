@@ -56,16 +56,42 @@ func TestPCDCompressedHugePointsTinyBody(t *testing.T) {
 	test.That(t, err, test.ShouldNotBeNil)
 }
 
+func TestPCDCompressedHugeUncompressedSize(t *testing.T) {
+	hdr := pcdHeaderText(1, 1, 1, "binary_compressed")
+	var buf bytes.Buffer
+	buf.WriteString(hdr)
+	binary.Write(&buf, binary.LittleEndian, uint32(10))
+	binary.Write(&buf, binary.LittleEndian, uint32(0xFFFFFFFF))
+	buf.Write(make([]byte, 10))
+
+	_, err := readPCD(bytes.NewReader(buf.Bytes()), basicConfig)
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldContainSubstring, "uncompressed size mismatch")
+}
+
 func TestPCDCompressedBodyLengthMismatch(t *testing.T) {
 	hdr := pcdHeaderText(1, 1, 1, "binary_compressed")
 	var buf bytes.Buffer
 	buf.WriteString(hdr)
-	// Compressed size is written into the buf not in the header. Shouldn't allow a mismatch
-	// either.
 	binary.Write(&buf, binary.LittleEndian, uint32(0xFFFFFFFF))
-	binary.Write(&buf, binary.LittleEndian, uint32(0xFFFFFFFF))
+	binary.Write(&buf, binary.LittleEndian, uint32(12))
 
 	_, err := readPCD(bytes.NewReader(buf.Bytes()), basicConfig)
 	test.That(t, err, test.ShouldNotBeNil)
 	test.That(t, err.Error(), test.ShouldContainSubstring, "body length mismatch")
+}
+
+func TestPCDBinaryOverflowRejected(t *testing.T) {
+	hdr := "VERSION .7\nFIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 2147483648 2147483648 2147483648\n" +
+		"WIDTH 2048\nHEIGHT 1048576\nVIEWPOINT 0 0 0 1 0 0 0\nPOINTS 2147483648\nDATA binary\n"
+	_, err := readPCD(strings.NewReader(hdr), basicConfig)
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldContainSubstring, "overflow")
+}
+
+func TestPCDBinaryEOFNotSwallowed(t *testing.T) {
+	hdr := pcdHeaderText(2, 1, 2, "binary")
+	body := make([]byte, 11)
+	_, err := readPCD(strings.NewReader(hdr+string(body)), basicConfig)
+	test.That(t, err, test.ShouldNotBeNil)
 }

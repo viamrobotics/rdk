@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"image"
 	"io"
+	"math"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -110,11 +112,14 @@ func readDepthMapViam(ff io.Reader) (*DepthMap, error) {
 		return nil, errors.Errorf("vnd.viam.dep dimensions overflowed int: %dx%d", dm.width, dm.height)
 	}
 
-	buf, err := io.ReadAll(f)
+	expected, err := checkedBytesPerPixel(dm.width, dm.height, 2)
+	if err != nil {
+		return nil, errors.Wrap(err, "vnd.viam.dep dimensions")
+	}
+	buf, err := io.ReadAll(io.LimitReader(f, int64(expected)+1))
 	if err != nil {
 		return nil, errors.Wrapf(err, "could not read vnd.viam.dep data slice")
 	}
-	expected := dm.width * dm.height * 2
 	if len(buf) != expected {
 		return nil, errors.Errorf("vnd.viam.dep body length mismatch: header claims %d bytes (%dx%d depth values), body has %d",
 			expected, dm.width, dm.height, len(buf))
@@ -125,6 +130,18 @@ func readDepthMapViam(ff io.Reader) (*DepthMap, error) {
 	}
 	dm.data = datSlice
 	return dm, nil
+}
+
+func checkedBytesPerPixel(width, height, bytesPerPixel int) (int, error) {
+	hi, lo := bits.Mul64(uint64(width), uint64(height))
+	if hi != 0 {
+		return 0, errors.Errorf("dimensions %dx%d overflow uint64", width, height)
+	}
+	hi, lo = bits.Mul64(lo, uint64(bytesPerPixel))
+	if hi != 0 || lo > math.MaxInt {
+		return 0, errors.Errorf("payload size for %dx%d at %d bytes/pixel overflows int", width, height, bytesPerPixel)
+	}
+	return int(lo), nil
 }
 
 func readDepthMapVersionX(rr io.Reader) (*DepthMap, error) {
@@ -183,31 +200,25 @@ func readDepthMapVersionX(rr io.Reader) (*DepthMap, error) {
 	if dm.width <= 0 || dm.width >= 100000 || dm.height <= 0 || dm.height >= 100000 {
 		return nil, errors.Errorf("bad width or height for depth map %v %v", dm.width, dm.height)
 	}
-
-	temp := make([]byte, 2)
+	expected, err := checkedBytesPerPixel(dm.width, dm.height, 2)
+	if err != nil {
+		return nil, errors.Wrap(err, "versionX depth map dimensions")
+	}
+	body, err := io.ReadAll(io.LimitReader(r, int64(expected)+1))
+	if err != nil {
+		return nil, errors.Wrap(err, "could not read versionX depth map body")
+	}
+	if len(body) != expected {
+		return nil, errors.Errorf("versionX depth map body length mismatch: header claims %d bytes (%dx%d, 2 bytes each), body has %d",
+			expected, dm.width, dm.height, len(body))
+	}
 	dm.data = make([]Depth, dm.width*dm.height)
-
 	for y := 0; y < dm.height; y++ {
 		for x := 0; x < dm.width; x++ {
-			n, err := r.Read(temp)
-			if n == 1 {
-				b2, err2 := r.ReadByte()
-				if err2 != nil {
-					err = err2
-				} else {
-					n++
-				}
-				temp[1] = b2
-			}
-
-			if n != 2 || err != nil {
-				return nil, errors.Wrapf(err, "didn't read 2 bytes, got: %d x,y: %d,%x", n, x, y)
-			}
-
-			dm.Set(x, y, Depth(units*float64(binary.LittleEndian.Uint16(temp))))
+			offset := (y*dm.width + x) * 2
+			dm.Set(x, y, Depth(units*float64(binary.LittleEndian.Uint16(body[offset:offset+2]))))
 		}
 	}
-
 	return &dm, nil
 }
 
@@ -216,19 +227,25 @@ func setRawDepthMapValues(f *bufio.Reader, dm *DepthMap) (*DepthMap, error) {
 	if dm.width <= 0 || dm.width >= 100000 || dm.height <= 0 || dm.height >= 100000 {
 		return nil, errors.Errorf("bad width or height for depth map %v %v", dm.width, dm.height)
 	}
-
+	expected, err := checkedBytesPerPixel(dm.width, dm.height, 8)
+	if err != nil {
+		return nil, errors.Wrap(err, "raw depth map dimensions")
+	}
+	body, err := io.ReadAll(io.LimitReader(f, int64(expected)+1))
+	if err != nil {
+		return nil, errors.Wrap(err, "could not read raw depth map body")
+	}
+	if len(body) != expected {
+		return nil, errors.Errorf("raw depth map body length mismatch: header claims %d bytes (%dx%d depth values at 8 bytes each), body has %d",
+			expected, dm.width, dm.height, len(body))
+	}
 	dm.data = make([]Depth, dm.width*dm.height)
-
 	for x := 0; x < dm.width; x++ {
 		for y := 0; y < dm.height; y++ {
-			temp, err := _readNext(f)
-			if err != nil {
-				return nil, err
-			}
-			dm.Set(x, y, Depth(temp))
+			offset := (x*dm.height + y) * 8
+			dm.Set(x, y, Depth(binary.LittleEndian.Uint64(body[offset:offset+8])))
 		}
 	}
-
 	return dm, nil
 }
 

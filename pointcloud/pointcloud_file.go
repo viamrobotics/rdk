@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"io"
 	"math"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -225,7 +226,10 @@ type pcdHeader struct {
 	data      PCDType
 }
 
-const pcdCommentChar = "#"
+const (
+	pcdCommentChar  = "#"
+	maxPCDFieldSize = 8 // PCD spec maximum SIZE for a numeric field (i.e. double).
+)
 
 var pcdHeaderFields = []string{"VERSION", "FIELDS", "SIZE", "TYPE", "COUNT", "WIDTH", "HEIGHT", "VIEWPOINT", "POINTS", "DATA"}
 
@@ -396,21 +400,30 @@ func readPCDHelper(inRaw io.Reader, cfg TypeConfig) (PointCloud, error) {
 }
 
 func extractPCDPointASCII(in *bufio.Reader, header pcdHeader, i int) (PointAndData, error) {
-	line, err := in.ReadString('\n')
-	if err != nil {
-		return PointAndData{}, err
+	var line string
+	for {
+		raw, err := in.ReadString('\n')
+		if err != nil {
+			return PointAndData{}, err
+		}
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || strings.HasPrefix(trimmed, pcdCommentChar) {
+			continue
+		}
+		line = trimmed
+		break
 	}
-	line = strings.TrimSpace(line)
 	tokens := strings.Split(line, " ")
 	if len(tokens) != int(header.fields) {
 		return PointAndData{}, fmt.Errorf("unexpected number of fields in point %d", i)
 	}
 	point := make([]float64, len(tokens))
 	for j, token := range tokens {
-		point[j], err = strconv.ParseFloat(token, 64)
-		if err != nil {
-			return PointAndData{}, fmt.Errorf("invalid point %d field %s: %w", i, token, err)
+		parsed, parseErr := strconv.ParseFloat(token, 64)
+		if parseErr != nil {
+			return PointAndData{}, fmt.Errorf("invalid point %d field %s: %w", i, token, parseErr)
 		}
+		point[j] = parsed
 	}
 	pcPoint, data, err := readSliceToPoint(point, header)
 	if err != nil {
@@ -452,14 +465,10 @@ func readPCDASCII(in *bufio.Reader, header pcdHeader, cfg TypeConfig) (PointClou
 }
 
 func extractPCDPointBinary(in *bufio.Reader, header pcdHeader) (PointAndData, error) {
-	var err error
 	pointBuf := make([]float64, 3)
 	colorData := NewBasicData()
 	for j := 0; j < 3; j++ {
 		buf, err := readBuffer(in, header, j)
-		if errors.Is(err, io.EOF) {
-			break
-		}
 		if err != nil {
 			return PointAndData{}, err
 		}
@@ -469,7 +478,7 @@ func extractPCDPointBinary(in *bufio.Reader, header pcdHeader) (PointAndData, er
 	// Converts PCD units (meters) to millimeters for RDK
 	point := r3.Vector{X: 1000. * pointBuf[0], Y: 1000. * pointBuf[1], Z: 1000. * pointBuf[2]}
 
-	if header.fields == pcdPointColor && !errors.Is(err, io.EOF) {
+	if header.fields == pcdPointColor {
 		buf, err := readBuffer(in, header, 3)
 		if err != nil {
 			return PointAndData{}, err
@@ -482,16 +491,19 @@ func extractPCDPointBinary(in *bufio.Reader, header pcdHeader) (PointAndData, er
 }
 
 func readPCDBinary(in *bufio.Reader, header pcdHeader, cfg TypeConfig) (PointCloud, error) {
-	var stride uint64
-	for i := range header.size {
-		stride += header.size[i] * header.count[i]
+	stride, err := pcdStride(header)
+	if err != nil {
+		return nil, err
 	}
-	expected := header.points * stride
+	expected, err := checkedPCDPayloadBytes(header.points, stride)
+	if err != nil {
+		return nil, err
+	}
 	body, err := io.ReadAll(io.LimitReader(in, int64(expected)+1))
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to read binary PCD body")
 	}
-	if uint64(len(body)) != expected {
+	if len(body) != expected {
 		return nil, fmt.Errorf("binary PCD body length mismatch: header claims %d bytes, body has %d", expected, len(body))
 	}
 
@@ -675,6 +687,19 @@ func readPCDCompressed(in *bufio.Reader, header pcdHeader, cfg TypeConfig) (Poin
 		return nil, errors.Wrap(err, "failed to read uncompressed size")
 	}
 
+	stride, err := pcdStride(header)
+	if err != nil {
+		return nil, err
+	}
+	expectedUncompressed, err := checkedPCDPayloadBytes(header.points, stride)
+	if err != nil {
+		return nil, err
+	}
+	if int(uncompressedSize) != expectedUncompressed {
+		return nil, fmt.Errorf("compressed PCD uncompressed size mismatch: header claims %d bytes but points*stride = %d",
+			uncompressedSize, expectedUncompressed)
+	}
+
 	compressedData, err := io.ReadAll(io.LimitReader(in, int64(compressedSize)+1))
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to read compressed data")
@@ -752,4 +777,31 @@ func parseStructureOfArrays(data []byte, header pcdHeader, cfg TypeConfig) (Poin
 	}
 
 	return pc, nil
+}
+
+func pcdStride(header pcdHeader) (uint64, error) {
+	var stride uint64
+	for i := range header.size {
+		if header.size[i] > maxPCDFieldSize {
+			return 0, fmt.Errorf("PCD SIZE[%d] = %d exceeds maximum field size %d", i, header.size[i], maxPCDFieldSize)
+		}
+		hi, product := bits.Mul64(header.size[i], header.count[i])
+		if hi != 0 {
+			return 0, fmt.Errorf("PCD SIZE[%d]*COUNT[%d] overflows uint64", i, i)
+		}
+		next, carry := bits.Add64(stride, product, 0)
+		if carry != 0 {
+			return 0, fmt.Errorf("PCD stride overflows uint64")
+		}
+		stride = next
+	}
+	return stride, nil
+}
+
+func checkedPCDPayloadBytes(points, stride uint64) (int, error) {
+	hi, lo := bits.Mul64(points, stride)
+	if hi != 0 || lo > math.MaxInt {
+		return 0, fmt.Errorf("PCD payload size for %d points at stride %d overflows int", points, stride)
+	}
+	return int(lo), nil
 }
