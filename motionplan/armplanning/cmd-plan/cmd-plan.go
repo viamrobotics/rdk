@@ -1098,7 +1098,7 @@ func visualize(
 ) error {
 	opts := viz.NewDefaultOptions()
 	opts.ShowShadows = showPoses
-	return viz.Visualize(ctx, req, plan, opts, logger)
+	return viz.Visualize(ctx, req.ToVizScene(ctx), plan, opts, logger)
 }
 
 func getFullTrajectoryByComponent(plan motionplan.Plan) map[string][][]referenceframe.Input {

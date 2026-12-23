@@ -1,4 +1,4 @@
-// Package viz renders plan requests and their plans in the motion-tools visualizer.
+// Package viz renders scenes and the plans through them in the motion-tools visualizer.
 package viz
 
 import (
@@ -11,7 +11,6 @@ import (
 
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/motionplan"
-	"go.viam.com/rdk/motionplan/armplanning"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/spatialmath"
 )
@@ -39,7 +38,7 @@ type Options struct {
 	// ObstacleColors). Leave it false for the visualizer's default colors.
 	ColorByMotion bool
 	// Constraints names the geometry the planner is allowed to collide with, which ColorByMotion
-	// draws see-through. Visualize defaults it to the request's constraints.
+	// draws see-through. Visualize defaults it to the scene's constraints.
 	Constraints *motionplan.Constraints
 	// GoalPosesID and GoalPosesName identify the goal pose arrows in the visualizer. Reusing the
 	// same ID across calls updates the arrows in place instead of adding a new set.
@@ -60,28 +59,41 @@ func NewDefaultOptions() Options {
 	}
 }
 
-// Visualize draws req's world state, its frame system at the start configuration and its goal
+// Scene is what a plan is drawn against.
+type Scene struct {
+	FrameSystem *referenceframe.FrameSystem
+	WorldState  *referenceframe.WorldState
+	// Start is the configuration the scene is first drawn at.
+	Start referenceframe.FrameSystemInputs
+	// Goals are the poses to draw as arrows, which may be expressed in any frame of FrameSystem.
+	Goals []referenceframe.FrameSystemPoses
+	// Constraints names the geometry the planner is allowed to collide with. Options.Constraints
+	// takes precedence.
+	Constraints *motionplan.Constraints
+}
+
+// Visualize draws scene's world state, its frame system at the start configuration and its goal
 // poses, then animates the frame system along plan's trajectory. A nil plan draws only the static
 // scene. If ctx is cancelled, drawing stops and ctx's error is returned.
 func Visualize(
-	ctx context.Context, req *armplanning.PlanRequest, plan motionplan.Plan, opts Options, logger logging.Logger,
+	ctx context.Context, scene Scene, plan motionplan.Plan, opts Options, logger logging.Logger,
 ) error {
 	if opts.FramePeriod == 0 {
 		opts.FramePeriod = defaultFramePeriod
 	}
 
-	startInputs := req.StartState.Configuration()
+	startInputs := scene.Start
 	if opts.Constraints == nil {
-		opts.Constraints = req.Constraints
+		opts.Constraints = scene.Constraints
 	}
-	frameColors, obstacleColors, err := sceneColors(req.FrameSystem, req.GetWorldState(), startInputs, opts)
+	frameColors, obstacleColors, err := sceneColors(scene.FrameSystem, scene.WorldState, startInputs, opts)
 	if err != nil {
 		return err
 	}
-	if err := drawScene(req.FrameSystem, req.GetWorldState(), startInputs, opts.ClearScene, frameColors, obstacleColors); err != nil {
+	if err := drawScene(scene.FrameSystem, scene.WorldState, startInputs, opts.ClearScene, frameColors, obstacleColors); err != nil {
 		return err
 	}
-	if err := drawGoalPoses(ctx, req, opts); err != nil {
+	if err := drawGoalPoses(scene, opts); err != nil {
 		return err
 	}
 
@@ -90,12 +102,12 @@ func Visualize(
 	}
 	trajectory := plan.Trajectory()
 	if opts.ShowShadows {
-		if err := drawShadows(ctx, req.FrameSystem, trajectory); err != nil {
+		if err := drawShadows(ctx, scene.FrameSystem, trajectory); err != nil {
 			return err
 		}
 	}
 
-	timed, err := timeTrajectory(req.FrameSystem, trajectory, opts, logger)
+	timed, err := timeTrajectory(scene.FrameSystem, trajectory, opts, logger)
 	if err != nil {
 		return err
 	}
@@ -109,7 +121,7 @@ func Visualize(
 	for _, state := range timed {
 		// Wait to an absolute deadline so draw latency doesn't stretch the playback.
 		deadline := playbackStart.Add(time.Duration(state.Time * float64(time.Second)))
-		if err := drawFrame(ctx, req.FrameSystem, state.Position, frameColors, deadline); err != nil {
+		if err := drawFrame(ctx, scene.FrameSystem, state.Position, frameColors, deadline); err != nil {
 			return err
 		}
 	}
@@ -210,17 +222,12 @@ func drawFrame(
 	return err
 }
 
-func drawGoalPoses(ctx context.Context, req *armplanning.PlanRequest, opts Options) error {
+func drawGoalPoses(scene Scene, opts Options) error {
 	var goalPoses []spatialmath.Pose
-	for _, goalPlanState := range req.Goals {
-		poses, err := goalPlanState.FilteredPoses(ctx, req.FrameSystem)
-		if err != nil {
-			return err
-		}
-
-		for _, poseValue := range poses {
+	for _, goal := range scene.Goals {
+		for _, poseValue := range goal {
 			poseInWorldFrame := poseValue.Transform(
-				referenceframe.NewPoseInFrame(req.FrameSystem.World().Name(), spatialmath.NewZeroPose()),
+				referenceframe.NewPoseInFrame(scene.FrameSystem.World().Name(), spatialmath.NewZeroPose()),
 			).(*referenceframe.PoseInFrame)
 			goalPoses = append(goalPoses, poseInWorldFrame.Pose())
 		}

@@ -84,6 +84,23 @@ func (lis *LinearInputsSchema) GetLinearInputs(fsi FrameSystemInputs) (*LinearIn
 	return &LinearInputs{schema: lis, inputs: inputs}, nil
 }
 
+// MustFloatsToInputs avoids returning an error. As the error case is an example of programmer
+// error, such as an index out of bounds or nil pointer.
+func (lis *LinearInputsSchema) MustFloatsToInputs(inps []float64) *LinearInputs {
+	totDoF := 0
+	for idx := range lis.metas {
+		totDoF += lis.metas[idx].dof
+	}
+	if totDoF != len(inps) {
+		panic(fmt.Sprintf("wrong number of inputs. Expected: %v Received: %v", totDoF, len(inps)))
+	}
+
+	return &LinearInputs{
+		schema: lis,
+		inputs: inps,
+	}
+}
+
 // FloatsToInputs applies the given schema to a new set of linearized floats. This returns an error
 // if the wrong number of floats are provided. The returned LinearInputs shares the schema pointer
 // with the original. Callers that need to mutate the schema (e.g. via Put for new frames) must call

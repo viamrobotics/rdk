@@ -14,11 +14,13 @@ import (
 	"time"
 
 	"github.com/golang/geo/r3"
+	"github.com/viam-labs/motion-tools/client/server"
 	"go.viam.com/test"
 	"go.viam.com/utils/artifact"
 
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/motionplan"
+	"go.viam.com/rdk/motionplan/armplanning/viz"
 	"go.viam.com/rdk/motionplan/ik"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/spatialmath"
@@ -789,4 +791,75 @@ func TestPlanMotionSequenceHeavyNeutralBias(t *testing.T) {
 	// Dan: Test failure has observed only one `RejectedSolutions`. Sigh.
 	//
 	// test.That(t, len(metas[0].RejectedSolutions), test.ShouldEqual, 2)
+}
+
+func TestExpandIKFamily(t *testing.T) {
+	// 5 DoF-
+	inputs := []float64{0.0, -2 * math.Pi, 2 * math.Pi, -1.0, 0.0, 1.0}
+	limits := []referenceframe.Limit{
+		// Not revolute
+		{Min: -10, Max: 10},
+		// Normal revolutes
+		{Min: -2 * math.Pi, Max: 2 * math.Pi},
+		{Min: -2 * math.Pi, Max: 2 * math.Pi},
+		// Having fun
+		{Min: -5 * math.Pi, Max: 5 * math.Pi},
+		// Revolute, but no room to move.
+		{Min: -math.Pi, Max: math.Pi},
+		// Not revolute
+		{Min: -2 * math.Pi, Max: 2 * math.Pi},
+	}
+	// First and last are not revolute.
+	revolutes := []bool{false, true, true, true, true, false}
+
+	// accumulator
+	var acc [][]float64
+	expandIKFamilyRec(inputs, limits, revolutes, &acc, 0)
+	// 2nd and 3rd joints have 3 options each. The fourth joint has 5 options. The rest don't move
+	// due to either not being revolute or 2pi movements don't stay in range. 3*3*5 = 45.
+	test.That(t, len(acc), test.ShouldEqual, 45)
+}
+
+func TestOptimizedSequencePlanning(t *testing.T) {
+	ctx := context.Background()
+	logger, _, reg := logging.NewObservedTestLoggerWithRegistry(t, t.Name())
+	reg.Update([]logging.LoggerPatternConfig{
+		{
+			Pattern: "*.ik",
+			Level:   "INFO",
+		},
+		{
+			Pattern: "*.ik-probe",
+			Level:   "INFO",
+		},
+	}, logger)
+
+	var reqs []*PlanRequest
+
+	for _, file := range []string{
+		"data/capp-seq-move/121-20261114_094350.149-adding_milk-move-success-chunk_collect_and_pour_espresso_1of6_move.json",
+		"data/capp-seq-move/122-20261114_094350.149-adding_milk-move-success-chunk_collect_and_pour_espresso_2of6_move.json",
+		"data/capp-seq-move/123-20261114_094350.149-adding_milk-move-success-chunk_collect_and_pour_espresso_3of6_move.json",
+		"data/capp-seq-move/124-20261114_094350.149-adding_milk-carry-success-chunk_collect_and_pour_espresso_4of6_carry.json",
+		"data/capp-seq-move/125-20261114_094350.149-adding_milk-pivot-success-chunk_collect_and_pour_espresso_5of6_pivot.json",
+		"data/capp-seq-move/126-20261114_094350.149-adding_milk-pivot-success-chunk_collect_and_pour_espresso_6of6_pivot.json",
+	} {
+		request, err := ReadRequestFromFile(file)
+		test.That(t, err, test.ShouldBeNil)
+
+		logger.SetLevel(logging.ERROR)
+		PrepSmartSeed(request.FrameSystem, logger)
+		logger.SetLevel(logging.INFO)
+		reqs = append(reqs, request)
+	}
+
+	startTime := time.Now()
+	plan, _, err := PlanMotionSBE(ctx, reqs, logger)
+	test.That(t, err, test.ShouldBeNil)
+	logger.Info("Planning time:", time.Since(startTime))
+
+	if false {
+		test.That(t, viz.Visualize(ctx, reqs[0].ToVizScene(ctx), plan, viz.NewDefaultOptions(), logger), test.ShouldBeNil)
+		server.Stop()
+	}
 }

@@ -372,38 +372,30 @@ func (pm *planManager) planSingleGoal(
 	return steps, nil
 }
 
-// generateWaypoints returns the waypoints, in world, from the poses at startCfg to goal. bool is if
-// cbirrt is allowed.
-func (pm *planManager) generateWaypoints(
-	ctx context.Context, startCfg *referenceframe.LinearInputs, goal referenceframe.FrameSystemPoses,
+// generateWaypoints returns the interpolated waypoints from the poses in start to the poses in goal.
+// Both must be in world. start must have a pose for every frame in goal. bool is if cbirrt is
+// allowed.
+func generateWaypoints(
+	ctx context.Context,
+	start, goal referenceframe.FrameSystemPoses,
+	linearConstraints []motionplan.LinearConstraint,
+	logger logging.Logger,
 ) ([]referenceframe.FrameSystemPoses, bool, error) {
 	_, span := trace.StartSpan(ctx, "generateWaypoints")
 	defer span.End()
-
-	goal, err := translateGoalsToWorldPosition(pm.request.FrameSystem, startCfg, goal)
-	if err != nil {
-		return nil, false, err
-	}
-	if len(pm.request.Constraints.LinearConstraint) == 0 {
+	if len(linearConstraints) == 0 {
 		return []referenceframe.FrameSystemPoses{goal}, true, nil
 	}
 
-	start, err := startCfg.ComputePoses(pm.request.FrameSystem)
-	if err != nil {
-		return nil, false, err
-	}
-
 	tighestConstraint := 10.0
-
-	for _, lc := range pm.request.Constraints.LinearConstraint {
+	for _, lc := range linearConstraints {
 		tighestConstraint = min(tighestConstraint, lc.LineToleranceMm)
 		tighestConstraint = min(tighestConstraint, lc.OrientationToleranceDegs)
 	}
-
 	tighestConstraint = max(tighestConstraint, 0)
 
 	stepSize := defaultStepSizeMM / max(1, ((10-tighestConstraint)/2))
-	pm.logger.Debugf("stepSize: %0.2f tighestConstraint: %0.2f", stepSize, tighestConstraint)
+	logger.Debugf("stepSize: %0.2f tighestConstraint: %0.2f", stepSize, tighestConstraint)
 
 	numSteps := 0
 	for frame, pif := range goal {
@@ -411,21 +403,24 @@ func (pm *planManager) generateWaypoints(
 		if !ok {
 			return nil, true, fmt.Errorf("frame system broken?? %v and %v aren't connected?", frame, pif.Parent())
 		}
+
 		steps := motionplan.CalculateStepCount(startPIF.Pose(), pif.Pose(), stepSize)
 		if steps > numSteps {
 			numSteps = steps
 		}
 	}
 
-	pm.logger.Debugf("numSteps: %d", numSteps)
+	logger.Debugf("numSteps: %d", numSteps)
 
 	waypoints := []referenceframe.FrameSystemPoses{}
-
 	for i := 1; i <= numSteps; i++ {
 		by := float64(i) / float64(numSteps)
 		to := referenceframe.FrameSystemPoses{}
 
 		for frameName, pif := range goal {
+			if start[frameName].Parent() != pif.Parent() {
+				return nil, false, fmt.Errorf("frame mismatch %v %v", start[frameName].Parent(), pif.Parent())
+			}
 			toPose := spatialmath.Interpolate(start[frameName].Pose(), pif.Pose(), by)
 
 			// Dan: We copy the PoseCloud over to each intermediate (and final goal) waypoint. We do
@@ -439,6 +434,27 @@ func (pm *planManager) generateWaypoints(
 	}
 
 	return waypoints, tighestConstraint >= 10, nil
+}
+
+// generateWaypoints returns the waypoints, in world, from the poses at startCfg to goal. bool is if
+// cbirrt is allowed.
+func (pm *planManager) generateWaypoints(
+	ctx context.Context, startCfg *referenceframe.LinearInputs, goal referenceframe.FrameSystemPoses,
+) ([]referenceframe.FrameSystemPoses, bool, error) {
+	goal, err := translateGoalsToWorldPosition(pm.request.FrameSystem, startCfg, goal)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(pm.request.Constraints.LinearConstraint) == 0 {
+		return []referenceframe.FrameSystemPoses{goal}, true, nil
+	}
+
+	start, err := startCfg.ComputePoses(pm.request.FrameSystem)
+	if err != nil {
+		return nil, false, err
+	}
+
+	return generateWaypoints(ctx, start, goal, pm.request.Constraints.LinearConstraint, pm.logger)
 }
 
 type rrtMap map[*node]*node
