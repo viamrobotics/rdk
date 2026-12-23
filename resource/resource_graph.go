@@ -152,21 +152,6 @@ func (ix simpleNameIndex) set(name Name, node *GraphNode) {
 	ix.primary.put(node.prefix+name.Name, name.API, name.Remote, node)
 }
 
-// indexComposite records a composite node under each of its non-configured API keys. No-op
-// for an ordinary (single-API) resource.
-func (ix simpleNameIndex) indexComposite(name Name, node *GraphNode) {
-	apis := compositeAPIsForNode(node)
-	if len(apis) < 2 {
-		return
-	}
-	for _, api := range apis {
-		if api == name.API {
-			continue
-		}
-		ix.composite.put(node.prefix+name.Name, api, name.Remote, node)
-	}
-}
-
 // dropComposite removes every composite reference to node, dropping an entry that ends up empty.
 func (ix simpleNameIndex) dropComposite(node *GraphNode) {
 	for name, byAPI := range ix.composite {
@@ -189,11 +174,21 @@ func (ix simpleNameIndex) dropComposite(node *GraphNode) {
 	}
 }
 
-// reindexComposite rewrites node's composite entries from its current model, dropping stale ones first.
-// The caller must hold the graph lock.
+// reindexComposite rewrites node's composite entries from its current model, so a composite is recorded
+// under each of its non-configured API keys and an ordinary resource under none. The caller must hold the
+// graph lock.
 func (ix simpleNameIndex) reindexComposite(name Name, node *GraphNode) {
 	ix.dropComposite(node)
-	ix.indexComposite(name, node)
+	apis := compositeAPIsForNode(node)
+	if len(apis) < 2 {
+		return
+	}
+	for _, api := range apis {
+		if api == name.API {
+			continue
+		}
+		ix.composite.put(node.prefix+name.Name, api, name.Remote, node)
+	}
 }
 
 // updatePrefix moves node's primary entry from its previous prefix to its current one.
@@ -593,14 +588,15 @@ func (g *Graph) NodeBySimpleNameAndAPI(name string, api API) (*GraphNode, error)
 	return node, nil
 }
 
-// ReindexComposite refreshes a node's composite index entries to match its model's current API set. Reads
+// ReindexCompositeAndAdoptDependents refreshes a node's composite index entries to match its model's
+// current API set, and moves onto it any dependent waiting on a placeholder for one of those APIs. Reads
 // the node's current model, so call it after an in-place model swap. No-op for a missing node or a
 // single-API resource.
-func (g *Graph) ReindexComposite(name Name) {
+func (g *Graph) ReindexCompositeAndAdoptDependents(name Name) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if node, ok := g.nodes.Get(name); ok {
-		g.nodes.reindexCompositeAPIs(name, node)
+		g.reindexCompositeAndAdoptDependents(name, node)
 	}
 }
 
@@ -927,7 +923,7 @@ func (g *Graph) addNode(name Name, node *GraphNode) error {
 		g.nodes.UpdateSimpleName(name, prevPrefix, val)
 		// Index now: replacing an uninitialized placeholder with its configured node is where the model,
 		// and thus the API set, first becomes known.
-		g.nodes.reindexCompositeAPIs(name, val)
+		g.reindexCompositeAndAdoptDependents(name, val)
 		// The model just became known, so the node may now be a composite. Its FTDC section was added
 		// under the placeholder's label, so re-key it if the label changed.
 		if g.ftdc != nil {
@@ -943,7 +939,6 @@ func (g *Graph) addNode(name Name, node *GraphNode) error {
 		g.ftdc.Add(LogName(name, compositeAPIsForNode(node)), node)
 	}
 	g.nodes.Set(name, node)
-	g.nodes.reindexCompositeAPIs(name, node)
 
 	if _, ok := g.transitiveClosureMatrix[name]; !ok {
 		g.transitiveClosureMatrix[name] = map[Name]int{}
@@ -956,7 +951,28 @@ func (g *Graph) addNode(name Name, node *GraphNode) error {
 		}
 	}
 	g.transitiveClosureMatrix[name][name] = 1
+	g.reindexCompositeAndAdoptDependents(name, node)
 	return nil
+}
+
+// reindexCompositeAndAdoptDependents records the APIs node serves. A dependent that named one of those
+// APIs before node was known is waiting on a placeholder, so it is repointed at node and the placeholder
+// is removed. Callers must hold g.mu.
+func (g *Graph) reindexCompositeAndAdoptDependents(name Name, node *GraphNode) {
+	g.nodes.reindexCompositeAPIs(name, node)
+	for _, api := range compositeAPIsForNode(node) {
+		served := name.AsAPI(api)
+		placeholder, ok := g.nodes.Get(served)
+		if served == name || !ok || !placeholder.isPlaceholder() {
+			continue
+		}
+		for _, dependent := range g.getAllChildrenOf(served) {
+			if err := g.addChild(dependent, name); err != nil {
+				g.logger.Errorw("error moving dependent onto composite", "name", dependent, "composite", name, "error", err)
+			}
+		}
+		g.remove(served)
+	}
 }
 
 // AddChild add a dependency to a parent, create the parent if it doesn't exists yet.
@@ -1248,12 +1264,15 @@ func (g *Graph) ResolveDependencies(logger logging.Logger) error {
 		remainingDeps := make([]string, 0, len(unresolvedDeps))
 		for _, dep := range unresolvedDeps {
 			tryResolve := func() (Name, bool) {
-				if dep == nodeName.String() {
-					allErrs = multierr.Combine(allErrs, errors.Errorf("node cannot depend on itself: %q", nodeName))
-					logger.Errorw("node cannot depend on itself", "name", nodeName)
-					return Name{}, false
-				}
 				if resName, err := NewFromString(dep); err == nil {
+					if composite, ok := g.compositeServing(resName); ok {
+						resName = composite
+					}
+					if resName == nodeName {
+						allErrs = multierr.Combine(allErrs, errors.Errorf("node cannot depend on itself: %q", nodeName))
+						logger.Errorw("node cannot depend on itself", "name", nodeName)
+						return Name{}, false
+					}
 					return resName, true
 				}
 
@@ -1318,6 +1337,21 @@ func (g *Graph) ResolveDependencies(logger logging.Logger) error {
 		}
 	}
 	return allErrs
+}
+
+// compositeServing returns the name of the composite node that serves name under another API. It reports
+// false when name has a node of its own or no composite serves it. Callers must hold g.mu.
+func (g *Graph) compositeServing(name Name) (Name, bool) {
+	if _, ok := g.nodes.Get(name); ok {
+		return Name{}, false
+	}
+	for candidate, node := range g.nodes.All() {
+		if candidate.Name == name.Name && candidate.Remote == name.Remote && !node.MarkedForRemoval() &&
+			slices.Contains(compositeAPIsForNode(node), name.API) {
+			return candidate, true
+		}
+	}
+	return Name{}, false
 }
 
 func (g *Graph) isNodeDependingOn(node, child Name) bool {

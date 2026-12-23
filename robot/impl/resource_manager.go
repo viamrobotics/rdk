@@ -462,7 +462,7 @@ func (manager *resourceManager) updateRemoteResourceNames(
 		if compositeChanged {
 			// An in-place swap keeps the same node and bypasses the graph's cache-write paths, so refresh
 			// the composite index to match the node's new API set. No-op for ordinary resources.
-			manager.resources.ReindexComposite(resName)
+			manager.resources.ReindexCompositeAndAdoptDependents(resName)
 		}
 
 		err = manager.resources.AddChild(resName, remoteName)
@@ -1061,7 +1061,7 @@ func (manager *resourceManager) completeConfig(
 							gNode.SwapResource(newRes, conf.Model, manager.opts.ftdc, true)
 							// An in-place swap keeps the same node and bypasses the graph's cache-write paths, so
 							// refresh the composite index to match the node's new API set. No-op for ordinary resources.
-							manager.resources.ReindexComposite(resName)
+							manager.resources.ReindexCompositeAndAdoptDependents(resName)
 							emitEnd("complete")
 						}
 
