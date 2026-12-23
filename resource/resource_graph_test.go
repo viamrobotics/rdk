@@ -1074,6 +1074,7 @@ func TestResourceGraphLastReconfigured(t *testing.T) {
 	node1.SwapResource(res1, DefaultModelFamily.WithModel("foo"), nil, true)
 	newLR := node1.LastReconfigured()
 	test.That(t, newLR, test.ShouldNotBeNil)
+	test.That(t, newLR, test.ShouldNotPointTo, lr)
 	test.That(t, *newLR, test.ShouldHappenOnOrAfter, *lr)
 	test.That(t, *newLR, test.ShouldHappenOnOrBetween,
 		time.Now().Add(-10*time.Second), time.Now())
