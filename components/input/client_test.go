@@ -122,14 +122,14 @@ func TestClient(t *testing.T) {
 		test.That(t, outState[input.ButtonStart].Event, test.ShouldEqual, input.ButtonPress)
 		test.That(t, outState[input.ButtonStart].Control, test.ShouldEqual, input.ButtonStart)
 		test.That(t, outState[input.ButtonStart].Value, test.ShouldEqual, 1)
-		test.That(t, outState[input.ButtonStart].Time.After(startTime), test.ShouldBeTrue)
-		test.That(t, outState[input.ButtonStart].Time.Before(time.Now()), test.ShouldBeTrue)
+		test.That(t, outState[input.ButtonStart].Time, test.ShouldHappenOnOrAfter, startTime)
+		test.That(t, outState[input.ButtonStart].Time, test.ShouldHappenOnOrBefore, time.Now())
 
 		test.That(t, outState[input.AbsoluteX].Event, test.ShouldEqual, input.PositionChangeAbs)
 		test.That(t, outState[input.AbsoluteX].Control, test.ShouldEqual, input.AbsoluteX)
 		test.That(t, outState[input.AbsoluteX].Value, test.ShouldEqual, 0.7)
-		test.That(t, outState[input.AbsoluteX].Time.After(startTime), test.ShouldBeTrue)
-		test.That(t, outState[input.AbsoluteX].Time.Before(time.Now()), test.ShouldBeTrue)
+		test.That(t, outState[input.AbsoluteX].Time, test.ShouldHappenOnOrAfter, startTime)
+		test.That(t, outState[input.AbsoluteX].Time, test.ShouldHappenOnOrBefore, time.Now())
 		test.That(t, extraOptions, test.ShouldResemble, extra)
 
 		extra = map[string]interface{}{"foo": "RegisterControlCallback"}
@@ -146,8 +146,8 @@ func TestClient(t *testing.T) {
 		test.That(t, ev.Event, test.ShouldEqual, input.ButtonRelease)
 		test.That(t, ev.Control, test.ShouldEqual, input.ButtonStart)
 		test.That(t, ev.Value, test.ShouldEqual, 0.0)
-		test.That(t, ev.Time.After(startTime), test.ShouldBeTrue)
-		test.That(t, ev.Time.Before(time.Now()), test.ShouldBeTrue)
+		test.That(t, ev.Time, test.ShouldHappenOnOrAfter, startTime)
+		test.That(t, ev.Time, test.ShouldHappenOnOrBefore, time.Now())
 		test.That(t, extraOptions, test.ShouldResemble, extra)
 
 		err = inputController1Client.RegisterControlCallback(
@@ -173,14 +173,14 @@ func TestClient(t *testing.T) {
 		test.That(t, btnEv.Event, test.ShouldEqual, input.ButtonRelease)
 		test.That(t, btnEv.Control, test.ShouldEqual, input.ButtonStart)
 		test.That(t, btnEv.Value, test.ShouldEqual, 0.0)
-		test.That(t, btnEv.Time.After(startTime), test.ShouldBeTrue)
-		test.That(t, btnEv.Time.Before(time.Now()), test.ShouldBeTrue)
+		test.That(t, btnEv.Time, test.ShouldHappenOnOrAfter, startTime)
+		test.That(t, btnEv.Time, test.ShouldHappenOnOrBefore, time.Now())
 
 		test.That(t, posEv.Event, test.ShouldEqual, input.PositionChangeAbs)
 		test.That(t, posEv.Control, test.ShouldEqual, input.AbsoluteX)
 		test.That(t, posEv.Value, test.ShouldEqual, 0.75)
-		test.That(t, posEv.Time.After(startTime), test.ShouldBeTrue)
-		test.That(t, posEv.Time.Before(time.Now()), test.ShouldBeTrue)
+		test.That(t, posEv.Time, test.ShouldHappenOnOrAfter, startTime)
+		test.That(t, posEv.Time, test.ShouldHappenOnOrBefore, time.Now())
 		test.That(t, extraOptions, test.ShouldResemble, map[string]interface{}{})
 
 		err = inputController1Client.RegisterControlCallback(
@@ -208,8 +208,8 @@ func TestClient(t *testing.T) {
 		test.That(t, btnEv.Event, test.ShouldEqual, input.ButtonRelease)
 		test.That(t, btnEv.Control, test.ShouldEqual, input.ButtonStart)
 		test.That(t, btnEv.Value, test.ShouldEqual, 0.0)
-		test.That(t, btnEv.Time.After(startTime), test.ShouldBeTrue)
-		test.That(t, btnEv.Time.Before(time.Now()), test.ShouldBeTrue)
+		test.That(t, btnEv.Time, test.ShouldHappenOnOrAfter, startTime)
+		test.That(t, btnEv.Time, test.ShouldHappenOnOrBefore, time.Now())
 
 		injectInputController.TriggerEventFunc = func(ctx context.Context, event input.Event, extra map[string]interface{}) error {
 			return errTriggerEvent

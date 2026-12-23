@@ -1066,20 +1066,17 @@ func TestResourceGraphLastReconfigured(t *testing.T) {
 	node1.SwapResource(res1, DefaultModelFamily.WithModel("foo"), nil, true)
 	lr := node1.LastReconfigured()
 	test.That(t, lr, test.ShouldNotBeNil)
-	// Assert that after SwapResource, node's lastReconfigured time is between
-	// 10s ago and now.
-	test.That(t, *lr, test.ShouldHappenBetween,
+	test.That(t, *lr, test.ShouldHappenOnOrBetween,
 		time.Now().Add(-10*time.Second), time.Now())
 
-	// Mock a mutation with another SwapResource. Assert that lastReconfigured
-	// value changed.
+	// Mock a mutation with another SwapResource. On-or-after because Windows'
+	// coarse clock can give both swaps the same timestamp.
 	node1.SwapResource(res1, DefaultModelFamily.WithModel("foo"), nil, true)
 	newLR := node1.LastReconfigured()
 	test.That(t, newLR, test.ShouldNotBeNil)
-	// Assert that after another SwapResource, node's lastReconfigured time is
-	// after old lr value and between 10s ago and now.
-	test.That(t, *newLR, test.ShouldHappenAfter, *lr)
-	test.That(t, *newLR, test.ShouldHappenBetween,
+	test.That(t, newLR, test.ShouldNotPointTo, lr)
+	test.That(t, *newLR, test.ShouldHappenOnOrAfter, *lr)
+	test.That(t, *newLR, test.ShouldHappenOnOrBetween,
 		time.Now().Add(-10*time.Second), time.Now())
 }
 

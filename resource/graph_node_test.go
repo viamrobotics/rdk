@@ -118,7 +118,8 @@ func lifecycleTest(t *testing.T, node *resource.GraphNode, initialDeps []string)
 
 		toState, toTransitionedAt := node.State(), node.TransitionedAt()
 		test.That(t, toState, test.ShouldEqual, expectedState)
-		test.That(t, toTransitionedAt.UnixNano(), test.ShouldBeGreaterThan, transitionedAt.UnixNano())
+		// Windows' coarse clock can stamp consecutive transitions identically.
+		test.That(t, toTransitionedAt.UnixNano(), test.ShouldBeGreaterThanOrEqualTo, transitionedAt.UnixNano())
 
 		state, transitionedAt = toState, toTransitionedAt
 	}

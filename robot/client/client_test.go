@@ -856,7 +856,6 @@ func TestClientRefresh(t *testing.T) {
 		}
 		mu.Unlock()
 
-		start := time.Now()
 		client, err := New(
 			context.Background(),
 			listener.Addr().String(),
@@ -866,6 +865,7 @@ func TestClientRefresh(t *testing.T) {
 			WithReconnectEvery(dur),
 		)
 		test.That(t, err, test.ShouldBeNil)
+		start := time.Now()
 		// block here until ResourceNames is called 6 times
 		<-calledEnough
 		test.That(t, time.Since(start), test.ShouldBeGreaterThanOrEqualTo, 5*dur)
@@ -899,7 +899,6 @@ func TestClientRefresh(t *testing.T) {
 		}
 		mu.Unlock()
 
-		start := time.Now()
 		client, err := New(
 			context.Background(),
 			listener.Addr().String(),
@@ -909,6 +908,7 @@ func TestClientRefresh(t *testing.T) {
 			WithReconnectEvery(dur),
 		)
 		test.That(t, err, test.ShouldBeNil)
+		start := time.Now()
 		// block here until ResourceNames is called 7 times
 		<-calledEnough
 		test.That(t, time.Since(start), test.ShouldBeGreaterThanOrEqualTo, 3*dur)
@@ -1043,10 +1043,6 @@ func TestClientDisconnect(t *testing.T) {
 
 	go gServer.Serve(listener)
 
-	start := time.Now()
-
-	test.That(t, err, test.ShouldBeNil)
-
 	dur := 100 * time.Millisecond
 	client, err := New(
 		context.Background(),
@@ -1065,11 +1061,11 @@ func TestClientDisconnect(t *testing.T) {
 	_, err = client.ResourceByName(arm.Named("arm1"))
 	test.That(t, err, test.ShouldBeNil)
 
+	stopped := time.Now()
 	gServer.Stop()
 	test.That(t, <-client.Changed(), test.ShouldBeTrue)
 	test.That(t, client.Connected(), test.ShouldBeFalse)
-	timeSinceStart := time.Since(start)
-	test.That(t, timeSinceStart, test.ShouldBeBetweenOrEqual, dur, 4*dur)
+	test.That(t, time.Since(stopped), test.ShouldBeLessThanOrEqualTo, 4*dur)
 	test.That(t, len(client.ResourceNames()), test.ShouldEqual, 0)
 	_, err = client.ResourceByName(arm.Named("arm1"))
 	test.That(t, err, test.ShouldBeError, client.checkConnected())

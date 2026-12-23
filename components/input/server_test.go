@@ -174,14 +174,14 @@ func TestServer(t *testing.T) {
 		test.That(t, absEv.Event, test.ShouldEqual, input.PositionChangeAbs)
 		test.That(t, absEv.Control, test.ShouldEqual, input.AbsoluteX)
 		test.That(t, absEv.Value, test.ShouldEqual, 0.7)
-		test.That(t, absEv.Time.AsTime().After(startTime), test.ShouldBeTrue)
-		test.That(t, absEv.Time.AsTime().Before(time.Now()), test.ShouldBeTrue)
+		test.That(t, absEv.Time.AsTime(), test.ShouldHappenOnOrAfter, startTime)
+		test.That(t, absEv.Time.AsTime(), test.ShouldHappenOnOrBefore, time.Now())
 
 		test.That(t, buttonEv.Event, test.ShouldEqual, input.ButtonPress)
 		test.That(t, buttonEv.Control, test.ShouldEqual, input.ButtonStart)
 		test.That(t, buttonEv.Value, test.ShouldEqual, 1)
-		test.That(t, buttonEv.Time.AsTime().After(startTime), test.ShouldBeTrue)
-		test.That(t, buttonEv.Time.AsTime().Before(time.Now()), test.ShouldBeTrue)
+		test.That(t, buttonEv.Time.AsTime(), test.ShouldHappenOnOrAfter, startTime)
+		test.That(t, buttonEv.Time.AsTime(), test.ShouldHappenOnOrBefore, time.Now())
 
 		test.That(t, extraOptions, test.ShouldResemble, extra)
 
@@ -263,8 +263,8 @@ func TestServer(t *testing.T) {
 		test.That(t, event.Control, test.ShouldEqual, string(input.ButtonStart))
 		test.That(t, event.Event, test.ShouldEqual, input.ButtonRelease)
 		test.That(t, event.Value, test.ShouldEqual, 0)
-		test.That(t, event.Time.AsTime().After(startTime), test.ShouldBeTrue)
-		test.That(t, event.Time.AsTime().Before(time.Now()), test.ShouldBeTrue)
+		test.That(t, event.Time.AsTime(), test.ShouldHappenOnOrAfter, startTime)
+		test.That(t, event.Time.AsTime(), test.ShouldHappenOnOrBefore, time.Now())
 
 		cancel()
 		<-done

@@ -42,6 +42,7 @@ go.viam.com/rdk/components/generic
 go.viam.com/rdk/components/generic/fake
 go.viam.com/rdk/components/gripper
 go.viam.com/rdk/components/gripper/fake
+go.viam.com/rdk/components/input
 go.viam.com/rdk/components/input/fake
 go.viam.com/rdk/components/input/gpio
 go.viam.com/rdk/components/motor
@@ -77,8 +78,10 @@ go.viam.com/rdk/motionplan/armplanning/mpserver
 go.viam.com/rdk/operation
 go.viam.com/rdk/protoutils
 go.viam.com/rdk/referenceframe
+go.viam.com/rdk/resource
 go.viam.com/rdk/rimage
 go.viam.com/rdk/robot
+go.viam.com/rdk/robot/client
 go.viam.com/rdk/robot/framesystem
 go.viam.com/rdk/robot/server
 go.viam.com/rdk/robot/web/stream
