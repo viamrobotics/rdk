@@ -49,7 +49,7 @@ func TestNewWatcherFile(t *testing.T) {
 
 	temp, err := os.CreateTemp(t.TempDir(), "*.json")
 	test.That(t, err, test.ShouldBeNil)
-	defer os.Remove(temp.Name())
+	test.That(t, temp.Close(), test.ShouldBeNil)
 
 	watcher, err := config.NewWatcher(context.Background(), &config.Config{ConfigFilePath: temp.Name()}, logger, nil, nil)
 	test.That(t, err, test.ShouldBeNil)

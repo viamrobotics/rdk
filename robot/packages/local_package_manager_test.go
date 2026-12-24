@@ -2,9 +2,11 @@ package packages
 
 import (
 	"archive/tar"
+	"bufio"
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -24,6 +26,20 @@ import (
 // testTarPath points to a tarball that tests can use.
 const testTarPath = "test_package.tar.gz"
 
+const (
+	pinCwdHelperEnv   = "RDK_TEST_PIN_CWD_HELPER"
+	pinCwdHelperReady = "pin-cwd-helper-ready"
+)
+
+// TestPinCwdHelper is the child process for TestReplaceDirErrorRealPin, not a test of its own.
+func TestPinCwdHelper(t *testing.T) {
+	if os.Getenv(pinCwdHelperEnv) == "" {
+		t.Skip("helper process for TestReplaceDirErrorRealPin")
+	}
+	fmt.Println(pinCwdHelperReady) //nolint:forbidigo
+	time.Sleep(time.Minute)
+}
+
 // TestReplaceDirErrorRealPin checks, on Windows, that a process holding a package directory as its
 // working directory makes os.RemoveAll fail with ERROR_SHARING_VIOLATION and describeReplaceDirError
 // returns the held-open error. Skipped elsewhere, since only Windows locks a directory that is a
@@ -38,24 +54,28 @@ func TestReplaceDirErrorRealPin(t *testing.T) {
 
 	// A child that idles for a while, holding dir as its working directory (the leaked-child shape).
 	ctx, cancel := context.WithCancel(context.Background())
-	child := exec.CommandContext(ctx, "ping.exe", "-n", "60", "127.0.0.1")
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestPinCwdHelper$")
 	child.Dir = dir
+	child.Env = append(os.Environ(), pinCwdHelperEnv+"=1")
+	stdout, err := child.StdoutPipe()
+	test.That(t, err, test.ShouldBeNil)
 	test.That(t, child.Start(), test.ShouldBeNil)
 	t.Cleanup(func() {
 		cancel() // kills the child
-		_, _ = child.Process.Wait()
+		// cmd.Wait, not Process.Wait, so exec's context-watcher goroutine exits.
+		_ = child.Wait()
 		time.Sleep(200 * time.Millisecond) // let Windows release the handle before TempDir cleanup
 	})
 
-	// Poll until the pin takes effect (removal fails); recreate if we won the race before the child did.
-	var err error
-	for i := 0; i < 50; i++ {
-		if err = os.RemoveAll(dir); err != nil {
-			break
-		}
-		_ = os.MkdirAll(dir, 0o755)
-		time.Sleep(100 * time.Millisecond)
+	// The child opens its working directory during its own startup, after Start returns, so wait
+	// for it to report in before removing.
+	ready := false
+	for scanner := bufio.NewScanner(stdout); !ready && scanner.Scan(); {
+		ready = scanner.Text() == pinCwdHelperReady
 	}
+	test.That(t, ready, test.ShouldBeTrue)
+
+	err = os.RemoveAll(dir)
 	test.That(t, err, test.ShouldNotBeNil)
 	t.Logf("os.RemoveAll error: %v", err)
 

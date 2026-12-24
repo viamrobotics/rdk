@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"path/filepath"
 	"testing"
 
 	"go.viam.com/test"
@@ -13,7 +14,7 @@ func TestTargetDir(t *testing.T) {
 	test.That(t, targetDir("/some/path", datamanager.DataCaptureConfig{
 		Name:   arm.Named("arm1"),
 		Method: "JointPositions",
-	}), test.ShouldResemble, "/some/path/rdk_component_arm/arm1/JointPositions")
+	}), test.ShouldResemble, filepath.FromSlash("/some/path/rdk_component_arm/arm1/JointPositions"))
 }
 
 func TestDefaultIfZeroVal(t *testing.T) {

@@ -73,7 +73,7 @@ func TestSyntheticModule(t *testing.T) {
 	}
 	modNotTar := Module{
 		Type:    ModuleTypeLocal,
-		ExePath: "/home/user/whatever.sh",
+		ExePath: filepath.Join(tmp, "exe", "whatever.sh"),
 	}
 	modNotLocal := Module{
 		Type: ModuleTypeRegistry,
@@ -146,11 +146,9 @@ func TestRegistryModuleFirstRun(t *testing.T) {
 	t.Run("MetaFileInvalid", func(t *testing.T) {
 		module, metaJSONFilepath, env, logger, observedLogs := testSetUpRegistryModule(t)
 
-		metaJSONFile, err := os.Create(metaJSONFilepath)
-		test.That(t, err, test.ShouldBeNil)
-		defer metaJSONFile.Close()
+		test.That(t, os.WriteFile(metaJSONFilepath, nil, 0o600), test.ShouldBeNil)
 
-		err = module.FirstRun(ctx, localPackagesDir, dataDir, env, logger)
+		err := module.FirstRun(ctx, localPackagesDir, dataDir, env, logger)
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, observedLogs.FilterMessage("failed to parse meta.json, skipping first run").Len(), test.ShouldEqual, 1)
 	})
@@ -267,9 +265,7 @@ func TestGetJSONManifest(t *testing.T) {
 		test.That(t, err.Error(), test.ShouldContainSubstring, topLevelMetaJSONFilepath)
 
 		// meta.json found in unpacked modular directory; parsing fails
-		unpackedModMetaJSONFile, err := os.Create(unpackedModMetaJSONFilepath)
-		test.That(t, err, test.ShouldBeNil)
-		defer unpackedModMetaJSONFile.Close()
+		test.That(t, os.WriteFile(unpackedModMetaJSONFilepath, nil, 0o600), test.ShouldBeNil)
 
 		meta, moduleWorkingDirectory, err = modRegistry.getJSONManifest(unpackedModDir, env)
 		test.That(t, meta, test.ShouldBeNil)
@@ -287,9 +283,7 @@ func TestGetJSONManifest(t *testing.T) {
 		test.That(t, err, test.ShouldBeNil)
 
 		// meta.json found in top level modular directory; parsing fails
-		topLevelMetaJSONFile, err := os.Create(topLevelMetaJSONFilepath)
-		test.That(t, err, test.ShouldBeNil)
-		defer topLevelMetaJSONFile.Close()
+		test.That(t, os.WriteFile(topLevelMetaJSONFilepath, nil, 0o600), test.ShouldBeNil)
 
 		meta, moduleWorkingDirectory, err = modRegistry.getJSONManifest(unpackedModDir, env)
 		test.That(t, meta, test.ShouldBeNil)
@@ -331,9 +325,7 @@ func TestGetJSONManifest(t *testing.T) {
 		test.That(t, err.Error(), test.ShouldContainSubstring, exeDir)
 
 		// meta.json found in unpacked modular directory; parsing fails
-		unpackedModMetaJSONFile, err := os.Create(unpackedModMetaJSONFilepath)
-		test.That(t, err, test.ShouldBeNil)
-		defer unpackedModMetaJSONFile.Close()
+		test.That(t, os.WriteFile(unpackedModMetaJSONFilepath, nil, 0o600), test.ShouldBeNil)
 
 		meta, moduleWorkingDirectory, err = modLocalTar.getJSONManifest(unpackedModDir, env)
 		test.That(t, meta, test.ShouldBeNil)
@@ -380,9 +372,7 @@ func TestFindMetaJSONFile(t *testing.T) {
 		test.That(t, os.IsNotExist(err), test.ShouldBeTrue)
 	})
 
-	file, err := os.Create(metaJSONFilePath)
-	test.That(t, err, test.ShouldBeNil)
-	defer file.Close()
+	test.That(t, os.WriteFile(metaJSONFilePath, nil, 0o600), test.ShouldBeNil)
 	t.Run("InvalidMetaFile", func(t *testing.T) {
 		meta, err := findMetaJSONFile(tmp)
 		test.That(t, meta, test.ShouldBeNil)
@@ -429,12 +419,9 @@ func testWriteJSON(t *testing.T, path string, value any) {
 	t.Helper()
 	err := os.MkdirAll(filepath.Dir(path), 0o700)
 	test.That(t, err, test.ShouldBeNil)
-	file, err := os.Create(path)
+	data, err := json.Marshal(value)
 	test.That(t, err, test.ShouldBeNil)
-	defer file.Close()
-	encoder := json.NewEncoder(file)
-	err = encoder.Encode(value)
-	test.That(t, err, test.ShouldBeNil)
+	test.That(t, os.WriteFile(path, data, 0o600), test.ShouldBeNil)
 }
 
 // testSetUpRegistryModule is a t.Helper that creates a registry module with a meta.json file and an executable file in its top level

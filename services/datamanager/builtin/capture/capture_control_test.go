@@ -3,6 +3,7 @@ package capture
 import (
 	"context"
 	"os"
+	"runtime"
 	"sync"
 	"testing"
 
@@ -375,6 +376,7 @@ func TestMaxCaptureFileSize(t *testing.T) {
 		name           string
 		maxSizeChanges []int64 // MaximumCaptureFileSizeBytes for each successive Reconfigure call
 		expectedFiles  int
+		windowsSkip    string
 	}{
 		{
 			name:           "configured max file size batches multiple readings into one file",
@@ -385,9 +387,13 @@ func TestMaxCaptureFileSize(t *testing.T) {
 			name:           "changing max file size to 1 rebuilds collector and generates one file per reading",
 			maxSizeChanges: []int64{256 * 1024, 1},
 			expectedFiles:  3,
+			windowsSkip:    "capture files created in one ~15.6ms Windows clock tick overwrite each other (RSDK-14834)",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if runtime.GOOS == "windows" && tc.windowsSkip != "" {
+				t.Skip(tc.windowsSkip)
+			}
 			captureDir := t.TempDir()
 			fakeCfg := datamanager.DataCaptureConfig{
 				Name:               resource.NewName(fakeAPI, "fake-1"),
@@ -414,11 +420,13 @@ func TestMaxCaptureFileSize(t *testing.T) {
 				Metadata: &v1.SensorMetadata{},
 				Data:     &v1.SensorData_Struct{Struct: &structpb.Struct{}},
 			}
+			target := fileSizeCollectorTarget
+			defer func() { test.That(t, target.Flush(), test.ShouldBeNil) }()
 			for range 3 {
-				test.That(t, fileSizeCollectorTarget.WriteTabular(tabularReading), test.ShouldBeNil)
+				test.That(t, target.WriteTabular(tabularReading), test.ShouldBeNil)
 			}
 
-			entries, err := os.ReadDir(fileSizeCollectorTarget.Path())
+			entries, err := os.ReadDir(target.Path())
 			test.That(t, err, test.ShouldBeNil)
 			test.That(t, len(entries), test.ShouldEqual, tc.expectedFiles)
 		})

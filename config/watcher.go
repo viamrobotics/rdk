@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/bep/debounce"
@@ -149,6 +150,11 @@ type fsConfigWatcher struct {
 	configCh      chan *Config
 	watcherDoneCh chan struct{}
 	cancel        func()
+
+	// callbackMu keeps debounced reloads from calling fsWatcher.Add during or after
+	// Close; on Windows that Add blocks forever.
+	callbackMu sync.Mutex
+	closed     bool
 }
 
 // newFSWatcher returns a new v that will fetch new configs
@@ -164,6 +170,12 @@ func newFSWatcher(ctx context.Context, configPath string, logger logging.Logger,
 	configCh := make(chan *Config)
 	watcherDoneCh := make(chan struct{})
 	cancelCtx, cancel := context.WithCancel(ctx)
+	w := &fsConfigWatcher{
+		fsWatcher:     fsWatcher,
+		configCh:      configCh,
+		watcherDoneCh: watcherDoneCh,
+		cancel:        cancel,
+	}
 	var lastRd []byte
 	utils.ManagedGo(func() {
 		debounced := debounce.New(time.Millisecond * 500)
@@ -180,6 +192,11 @@ func newFSWatcher(ctx context.Context, configPath string, logger logging.Logger,
 				// Editors that save atomically write to a temp file and swap. Events on original file are: RENAME->CHMOD->REMOVE
 				if event.Op&fsnotify.Write == fsnotify.Write || event.Op&fsnotify.Remove == fsnotify.Remove {
 					debounced(func() {
+						w.callbackMu.Lock()
+						defer w.callbackMu.Unlock()
+						if w.closed {
+							return
+						}
 						logger.Info("On-disk config file changed. Reloading the config file.")
 						//nolint:gosec
 						rd, err := os.ReadFile(configPath)
@@ -217,12 +234,7 @@ func newFSWatcher(ctx context.Context, configPath string, logger logging.Logger,
 	}, func() {
 		close(watcherDoneCh)
 	})
-	return &fsConfigWatcher{
-		fsWatcher:     fsWatcher,
-		configCh:      configCh,
-		watcherDoneCh: watcherDoneCh,
-		cancel:        cancel,
-	}, nil
+	return w, nil
 }
 
 func (w *fsConfigWatcher) Config() <-chan *Config {
@@ -232,6 +244,9 @@ func (w *fsConfigWatcher) Config() <-chan *Config {
 func (w *fsConfigWatcher) Close() error {
 	w.cancel()
 	<-w.watcherDoneCh
+	w.callbackMu.Lock()
+	w.closed = true
+	w.callbackMu.Unlock()
 	return w.fsWatcher.Close()
 }
 
