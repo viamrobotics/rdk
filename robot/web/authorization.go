@@ -304,7 +304,6 @@ func (svc *webService) recordProxyCall(
 func logUnauthorized(
 	logger logging.Logger, caller rdkgrpc.Caller, proxyCallersErr error, fullMethod string, resource ...string,
 ) {
-	id := caller.Identity
 	fields := []any{"method", fullMethod}
 	if len(resource) > 0 {
 		// A machine-scoped method (e.g. a RobotService method) addresses no named
@@ -315,16 +314,7 @@ func logUnauthorized(
 		}
 		fields = append(fields, "resource", name)
 	}
-	fields = append(fields, "auth_type", id.AuthType(), "auth_id", id.AuthID())
-	if id.Email != "" {
-		fields = append(fields, "email", id.Email)
-	}
-	if len(caller.ProxyCallers) > 0 {
-		fields = append(fields, "proxy_callers", caller.ProxyCallerLabels())
-	}
-	if caller.InvalidProxyCallers {
-		fields = append(fields, "invalid_proxy_callers", true)
-	}
+	fields = append(fields, caller.LogFields()...)
 	if proxyCallersErr != nil {
 		fields = append(fields, "proxy_callers_error", proxyCallersErr.Error())
 	}
