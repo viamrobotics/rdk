@@ -17,6 +17,7 @@ import (
 	v1 "go.viam.com/api/app/build/v1"
 	apppb "go.viam.com/api/app/v1"
 	"go.viam.com/test"
+	"go.viam.com/utils/rpc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -27,7 +28,10 @@ import (
 	"go.viam.com/rdk/logging"
 	modulestatus "go.viam.com/rdk/module/status"
 	"go.viam.com/rdk/robot"
+	"go.viam.com/rdk/robot/client"
+	robotimpl "go.viam.com/rdk/robot/impl"
 	"go.viam.com/rdk/testutils/inject"
+	"go.viam.com/rdk/testutils/robottestutils"
 )
 
 func TestConfigureModule(t *testing.T) {
@@ -1323,14 +1327,25 @@ func TestIsModuleReloadComplete(t *testing.T) {
 			Modules: []modulestatus.Status{{
 				Name: moduleName, State: modulestatus.ModuleStateReady, LastUpdated: moduleUpdated,
 			}},
-		}, moduleName, reloadTime)
+		}, moduleName, reloadTime, true)
 		test.That(t, complete, test.ShouldBeFalse)
+	})
+
+	t.Run("completeWithoutConfigWhenNotRequired", func(t *testing.T) {
+		complete, modStatus := isModuleReloadComplete(robot.MachineStatus{
+			Config: rdkConfig.Revision{LastUpdated: reloadTime.Add(-time.Second)},
+			Modules: []modulestatus.Status{{
+				Name: moduleName, State: modulestatus.ModuleStateReady, LastUpdated: moduleUpdated,
+			}},
+		}, moduleName, reloadTime, false)
+		test.That(t, complete, test.ShouldBeTrue)
+		test.That(t, modStatus.State, test.ShouldEqual, modulestatus.ModuleStateReady)
 	})
 
 	t.Run("incompleteWhenModuleMissing", func(t *testing.T) {
 		complete, _ := isModuleReloadComplete(robot.MachineStatus{
 			Config: rdkConfig.Revision{LastUpdated: configUpdated},
-		}, moduleName, reloadTime)
+		}, moduleName, reloadTime, true)
 		test.That(t, complete, test.ShouldBeFalse)
 	})
 
@@ -1340,7 +1355,7 @@ func TestIsModuleReloadComplete(t *testing.T) {
 			Modules: []modulestatus.Status{{
 				Name: moduleName, State: modulestatus.ModuleStatePending, LastUpdated: moduleUpdated,
 			}},
-		}, moduleName, reloadTime)
+		}, moduleName, reloadTime, true)
 		test.That(t, complete, test.ShouldBeFalse)
 	})
 
@@ -1350,7 +1365,7 @@ func TestIsModuleReloadComplete(t *testing.T) {
 			Modules: []modulestatus.Status{{
 				Name: moduleName, State: modulestatus.ModuleStateReady, LastUpdated: reloadTime.Add(-time.Second),
 			}},
-		}, moduleName, reloadTime)
+		}, moduleName, reloadTime, true)
 		test.That(t, complete, test.ShouldBeFalse)
 	})
 
@@ -1360,7 +1375,7 @@ func TestIsModuleReloadComplete(t *testing.T) {
 			Modules: []modulestatus.Status{{
 				Name: moduleName, State: modulestatus.ModuleStateReady, LastUpdated: moduleUpdated,
 			}},
-		}, moduleName, reloadTime)
+		}, moduleName, reloadTime, true)
 		test.That(t, complete, test.ShouldBeTrue)
 		test.That(t, modStatus.State, test.ShouldEqual, modulestatus.ModuleStateReady)
 	})
@@ -1371,7 +1386,7 @@ func TestIsModuleReloadComplete(t *testing.T) {
 			Modules: []modulestatus.Status{{
 				Name: moduleName, State: modulestatus.ModuleStateUnhealthy, LastUpdated: moduleUpdated,
 			}},
-		}, moduleName, reloadTime)
+		}, moduleName, reloadTime, true)
 		test.That(t, complete, test.ShouldBeTrue)
 		test.That(t, modStatus.State, test.ShouldEqual, modulestatus.ModuleStateUnhealthy)
 	})
@@ -1402,4 +1417,63 @@ func TestMachineStatusUnsupported(t *testing.T) {
 	test.That(t, machineStatusUnsupported(status.Error(codes.Unimplemented, "GetMachineStatus")), test.ShouldBeTrue)
 	test.That(t, machineStatusUnsupported(status.Error(codes.Unavailable, "transient")), test.ShouldBeFalse)
 	test.That(t, machineStatusUnsupported(errors.New("dial failed")), test.ShouldBeFalse)
+}
+
+// droppedMachineClient returns a client whose machine has gone away since it connected, as when the
+// connection drops after the reload's copy. Like the CLI's own client, it doesn't reconnect.
+func droppedMachineClient(t *testing.T) *client.RobotClient {
+	t.Helper()
+	ctx := context.Background()
+	logger := logging.NewTestLogger(t)
+	r, err := robotimpl.New(ctx, &rdkConfig.Config{}, nil, logger)
+	test.That(t, err, test.ShouldBeNil)
+	options, _, addr := robottestutils.CreateBaseOptionsAndListener(t)
+	test.That(t, r.StartWeb(ctx, options), test.ShouldBeNil)
+
+	machine, err := client.New(ctx, addr, logger,
+		client.WithDialOptions(rpc.WithForceDirectGRPC()),
+		client.WithCheckConnectedEvery(0),
+	)
+	test.That(t, err, test.ShouldBeNil)
+	t.Cleanup(func() { machine.Close(ctx) })
+	test.That(t, r.Close(ctx), test.ShouldBeNil)
+
+	_, err = machine.MachineStatus(ctx)
+	test.That(t, lostMachineConnection(err), test.ShouldBeTrue)
+	return machine
+}
+
+func TestRestartModuleRedialsWhenTheMachineConnectionDrops(t *testing.T) {
+	var keyRequests int
+	asc := &inject.AppServiceClient{
+		GetRobotAPIKeysFunc: func(
+			ctx context.Context, in *apppb.GetRobotAPIKeysRequest, opts ...grpc.CallOption,
+		) (*apppb.GetRobotAPIKeysResponse, error) {
+			keyRequests++
+			return &apppb.GetRobotAPIKeysResponse{}, nil
+		},
+	}
+	cmd, vc, _, _ := setup(asc, nil, nil, map[string]any{}, "token")
+
+	err := restartModule(context.Background(), cmd, vc, &apppb.RobotPart{Robot: "robot-id"},
+		&robot.RestartModuleRequest{ModuleID: "ns:mod"}, droppedMachineClient(t), logging.NewTestLogger(t))
+	// Reaching the API key lookup means the restart moved on to a new connection.
+	test.That(t, keyRequests, test.ShouldEqual, 1)
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldContainSubstring, "API keys list for this machine is empty")
+}
+
+func TestWaitForModuleReloadRedialsWhenTheMachineConnectionDrops(t *testing.T) {
+	cmd, vc, _, _ := setup(&inject.AppServiceClient{}, nil, nil, map[string]any{}, "token")
+	errRedialed := errors.New("redialed")
+	var dials int
+	vc.dialOverride = func(context.Context, string, []rpc.DialOption, logging.Logger) (*client.RobotClient, error) {
+		dials++
+		return nil, errRedialed
+	}
+
+	_, err := vc.waitForModuleReload(context.Background(), cmd, &apppb.RobotPart{Fqdn: "part.example"}, "mod",
+		time.Now(), true, droppedMachineClient(t), logging.NewTestLogger(t))
+	test.That(t, dials, test.ShouldEqual, 1)
+	test.That(t, errors.Is(err, errRedialed), test.ShouldBeTrue)
 }

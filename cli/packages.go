@@ -230,11 +230,22 @@ func (c *viamClient) uploadPackage(
 	orgID, name, version, packageType, tarballPath string,
 	metadataStruct *structpb.Struct,
 ) (*packagespb.CreatePackageResponse, error) {
+	return c.uploadPackageWithProgress(ctx, orgID, name, version, packageType, tarballPath, metadataStruct, c.c.Root().Writer)
+}
+
+// uploadPackageWithProgress is uploadPackage with upload progress written to progress.
+func (c *viamClient) uploadPackageWithProgress(
+	ctx context.Context,
+	orgID, name, version, packageType, tarballPath string,
+	metadataStruct *structpb.Struct,
+	progress io.Writer,
+) (*packagespb.CreatePackageResponse, error) {
 	//nolint:gosec
 	file, err := os.Open(tarballPath)
 	if err != nil {
 		return nil, err
 	}
+	defer utils.UncheckedErrorFunc(file.Close)
 
 	stream, err := c.packageClient.CreatePackage(ctx)
 	if err != nil {
@@ -267,7 +278,7 @@ func (c *viamClient) uploadPackage(
 	var errs error
 	// We do not add the EOF as an error because all server-side errors trigger an EOF on the stream
 	// This results in extra clutter to the error msg
-	if err := sendUploadRequests(ctx, stream, file, c.c.Root().Writer, getNextPackageUploadRequest); err != nil && !errors.Is(err, io.EOF) {
+	if err := sendUploadRequests(ctx, stream, file, progress, getNextPackageUploadRequest); err != nil && !errors.Is(err, io.EOF) {
 		errs = multierr.Combine(errs, errors.Wrapf(err, "could not upload %s", file.Name()))
 	}
 

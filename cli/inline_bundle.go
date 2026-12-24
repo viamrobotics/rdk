@@ -804,11 +804,10 @@ func buildPythonBundle(ctx context.Context, pythonVersion string) (languageBundl
 		}
 	}
 	generic.SDKVersion = pythonVersion
-	renderedShell, err := renderLanguageFiles(generic)
+	shell, err := pythonShell(generic)
 	if err != nil {
 		return languageBundle{}, err
 	}
-	delete(renderedShell, "src/models/resource.py")
 
 	genericFile, ok := bySubtype[generic.ResourceType+"/"+generic.ResourceSubtype]
 	if !ok {
@@ -819,10 +818,6 @@ func buildPythonBundle(ctx context.Context, pythonVersion string) (languageBundl
 		return languageBundle{}, err
 	}
 	pairs := placeholderPairs(generic)
-	shell := map[string]string{}
-	for filePath, content := range renderedShell {
-		shell[rewritePlaceholders(filePath, pairs)] = rewritePlaceholders(content, pairs)
-	}
 	shell["src/models/${inline_model_name_snake}.py"] = rewritePlaceholders(modelShell, pairs)
 
 	sections := map[string]stubSection{}
@@ -857,6 +852,33 @@ func buildPythonBundle(ctx context.Context, pythonVersion string) (languageBundl
 		Shell:        shell,
 		StubSections: sections,
 	}, nil
+}
+
+// pythonShell returns the files every Python inline module shares, except its model file, with
+// the generator's names rewritten to ${inline_...} placeholders.
+func pythonShell(generic modulegen.ModuleInputs) (map[string]string, error) {
+	rendered, err := renderLanguageFiles(generic)
+	if err != nil {
+		return nil, err
+	}
+	delete(rendered, "src/models/resource.py")
+
+	// An inline module can switch to any API, so it installs the SDK with the mlmodel extra.
+	pin := `"viam-sdk==` + generic.SDKVersion + `"`
+	pyproject := rendered["pyproject.toml"]
+	if !strings.Contains(pyproject, pin) {
+		return nil, errors.Errorf("the Python template's pyproject.toml does not pin %s", pin)
+	}
+	rendered["pyproject.toml"] = strings.Replace(pyproject, pin, `"viam-sdk[mlmodel]==`+generic.SDKVersion+`"`, 1)
+
+	pairs := placeholderPairs(generic)
+	shell := map[string]string{}
+	for filePath, content := range rendered {
+		shell[rewritePlaceholders(filePath, pairs)] = rewritePlaceholders(content, pairs)
+	}
+	// The run.sh that reload_from_source ships, so inline and registry modules run the same script.
+	shell[pythonReloadRunName] = string(pythonReloadRun)
+	return shell, nil
 }
 
 func splitPythonModel(file string) (string, stubSection, error) {

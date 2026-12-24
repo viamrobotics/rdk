@@ -1,0 +1,19 @@
+# Declares the module's Python dependencies. The registry versions the module through
+# meta.json, so the project name and version here are placeholders.
+[project]
+name = "viam-module"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+{{- if eq .ResourceSubtype "mlmodel" }}
+    "viam-sdk[mlmodel]=={{ .SDKVersion }}",
+{{- else }}
+    "viam-sdk=={{ .SDKVersion }}",
+{{- end }}
+    "typing-extensions",
+]
+
+# Pyflakes and pycodestyle errors plus import sorting: checks that catch real
+# mistakes, without the broader style rules in ruff's own defaults.
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
