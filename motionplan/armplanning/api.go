@@ -460,7 +460,7 @@ func PlanMotion(ctx context.Context, parentLogger logging.Logger, request *PlanR
 // whatever an abandoned attempt produced. A PlanMeta sums the numeric values over every attempt at
 // its request, and its BacktrackCounter says how many times the request was re-planned. An error
 // means no combination of solutions was found, or that ctx was done, in which case it wraps
-// ctx.Err().
+// ctx.Err(). Either way it wraps why the furthest request the search reached first failed.
 func PlanMotionSequence(
 	ctx context.Context,
 	parentLogger logging.Logger,
@@ -494,11 +494,18 @@ func PlanMotionSequence(
 	plans := make([]motionplan.Plan, len(requests))
 	metas := make([]*PlanMeta, len(requests))
 
+	var furthestErr error
+	furthestFailed := -1
+
 	// requestIdx is managed by the success/failure of individual plan solve attempts.
 	for requestIdx := 0; requestIdx < len(requests); {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			// Every attempt from here on would fail the same way, so backtracking cannot help.
-			return plans, metas, fmt.Errorf("stopped before planning request %v/%v: %w", requestIdx+1, len(requests), ctxErr)
+			err := fmt.Errorf("stopped before planning request %v/%v: %w", requestIdx+1, len(requests), ctxErr)
+			if furthestErr != nil && !errors.Is(furthestErr, ctxErr) {
+				err = fmt.Errorf("%w; request %v/%v had failed: %w", err, furthestFailed+1, len(requests), furthestErr)
+			}
+			return plans, metas, err
 		}
 
 		request := requests[requestIdx]
@@ -528,6 +535,9 @@ func PlanMotionSequence(
 			requestIdx++
 			continue
 		}
+		if requestIdx > furthestFailed {
+			furthestFailed, furthestErr = requestIdx, err
+		}
 
 		for {
 			// If we errored on some request using a solution from some prior request, let's re-solve
@@ -536,7 +546,6 @@ func PlanMotionSequence(
 			// If we've rejected a bunch of solutions from the prior request, let's backtrack a step
 			// further.
 			rejectedSolution := request.StartState.Configuration()
-			rejectedFromThisStart := len(request.rejectedSolutions[request.StartState])
 
 			// Playing tricks to make the map lookup work on PlanState pointers. As opposed to using
 			// a logical value that represents the "exact" slice of float64 inputs. Nil this out
@@ -546,8 +555,7 @@ func PlanMotionSequence(
 			// Side-effect for the outer loop.
 			requestIdx--
 			if requestIdx < 0 {
-				return plans, metas, fmt.Errorf("Failed to solve the first plan. Rejected solutions before giving up: %v",
-					rejectedFromThisStart)
+				return plans, metas, fmt.Errorf("could not plan request %v/%v: %w", furthestFailed+1, len(requests), furthestErr)
 			}
 
 			// Just reusing the variable for convenience. It's always reset on loop entry anyways.

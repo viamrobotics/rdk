@@ -115,6 +115,12 @@ func (pm *planManager) planMultiWaypoint(ctx context.Context) ([]*referenceframe
 				newTraj, err := pm.planSingleGoal(ctx, linearTraj[len(linearTraj)-1], to, sg, cbirrtAllowed)
 				if err != nil {
 					pm.logger.Infof("\t subgoal %d failed after %v with: %v", subGoalIdx, time.Since(singleGoalStart), err)
+					if len(subGoals) > 1 {
+						err = fmt.Errorf("step %d of %d along the straight line to the goal: %w", subGoalIdx+1, len(subGoals), err)
+					}
+					if len(pm.request.Goals) > 1 {
+						err = fmt.Errorf("goal %d of %d: %w", i+1, len(pm.request.Goals), err)
+					}
 					return linearTraj, i, err
 				}
 				pm.logger.Debugf("\t subgoal %d took %v", subGoalIdx, time.Since(singleGoalStart))
@@ -244,8 +250,12 @@ func (pm *planManager) planSingleGoal(
 		return planSeed.steps, nil
 	}
 
+	// The lowest cost goal configuration always has one: had its path been clear, it would be planSeed.steps.
+	directPathErr := planSeed.maps.optNode.checkPathError
+
 	if !cbirrtAllowed {
-		return nil, fmt.Errorf("linear with cbirrt not allowed and no direct solutions found")
+		return nil, fmt.Errorf("a valid configuration was found, but the direct path to it, the only one the linear "+
+			"constraint allows, fails: %w", directPathErr)
 	}
 
 	pm.logger.Debugf("initRRTSolutions goalMap size: %d", len(planSeed.maps.goalMap))
@@ -292,11 +302,12 @@ func (pm *planManager) planSingleGoal(
 		))
 		const reconfigWallRad = 1.5
 		if eeDelta >= 0 && eeDelta < 50 && lc <= 50 && reconfigL2 > reconfigWallRad {
-			pm.logger.Warnf("goal is %0.1fmm of end-effector motion but the nearest valid goal configuration is "+
+			err := fmt.Errorf("goal is %0.1fmm of end-effector motion but the nearest valid goal configuration is "+
 				"%0.2f rad (joint-space L2) away; a linear constraint of %0.0fmm likely cannot accommodate that "+
-				"reconfiguration. Giving up.",
-				eeDelta, reconfigL2, lc)
-			return nil, fmt.Errorf("linear with cbirrt not allowed and no direct solutions found")
+				"reconfiguration, and the direct path to it fails: %w",
+				eeDelta, reconfigL2, lc, directPathErr)
+			pm.logger.Warnf("Giving up: %v", err)
+			return nil, err
 		}
 	}
 
@@ -344,7 +355,7 @@ func (pm *planManager) planSingleGoal(
 
 	rawSteps, viaRoadmap, err := pm.raceCBiRRT(ctx, psc, planSeed.maps, goalRoots, allowRelaunch)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("no path found: %w; the direct path to the goal fails: %w", err, directPathErr)
 	}
 
 	if viaRoadmap {
@@ -358,7 +369,7 @@ func (pm *planManager) planSingleGoal(
 		pm.logger.Debug("roadmap path failed to smooth, re-racing searches only")
 		rawSteps, _, err = pm.raceCBiRRT(ctx, psc, planSeed.maps, nil, allowRelaunch)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("no path found: %w; the direct path to the goal fails: %w", err, directPathErr)
 		}
 	}
 
