@@ -12,7 +12,6 @@ func ListRunnableSystemUsers(logger logging.Logger) []string {
 	if os.Geteuid() != 0 {
 		return nil
 	}
-	//nolint:gosec
 	f, err := os.Open("/etc/passwd")
 	if err != nil {
 		logger.Debugw("unable to read system users", "error", err)
