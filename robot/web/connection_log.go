@@ -27,19 +27,17 @@ type connectionKey struct {
 	authID     string
 }
 
-// connectionLogger logs the caller of the first authenticated RPC on each connection, as a record
-// of who connected to the machine.
+// connectionLogger logs the caller of the first authenticated RPC on each connection.
 //
-// A WebRTC connection is logged exactly once. A direct gRPC connection has no close signal, so its
-// record expires after directConnectionLogInterval and a connection still in use is logged again
-// at most that often.
+// A WebRTC connection is logged exactly once. A direct gRPC connection has no unique
+// identifier and does not notify us when it closes, so we key on its remote address
+// and expire it after [directConnectionLogInterval]. A connection that outlives the
+// interval is logged again at most once per interval.
 type connectionLogger struct {
 	logger logging.Logger
 	now    func() time.Time
-
-	mu sync.RWMutex
-	// seen maps each connection to when it was logged.
-	seen map[connectionKey]time.Time
+	mu     sync.RWMutex
+	seen   map[connectionKey]time.Time
 }
 
 func newConnectionLogger(logger logging.Logger) *connectionLogger {
@@ -77,7 +75,8 @@ func (cl *connectionLogger) observe(ctx context.Context, fullMethod string) {
 		cl.mu.Unlock()
 		return
 	}
-	// Connections end without notice, so each new one pays to forget those that have gone.
+	// Connections end without notice, so we pay the cost of cleaning up expired
+	// entries while we already hold the lock here.
 	for other, otherLoggedAt := range cl.seen {
 		if other.expired(otherLoggedAt, now) {
 			delete(cl.seen, other)
