@@ -88,7 +88,7 @@ require (
 	github.com/viam-labs/motion-tools v1.45.2-0.20260825171254-94549756064c
 	github.com/viam-modules/trajex/go v0.102.1
 	github.com/viamrobotics/evdev v0.1.3
-	github.com/viamrobotics/webrtc/v3 v3.99.17
+	github.com/viamrobotics/webrtc/v3 v3.99.18
 	github.com/xfmoulet/qoi v0.2.0
 	github.com/zhuyie/golzf v0.0.0-20161112031142-8387b0307ade
 	go-hep.org/x/hep v0.32.1
@@ -258,7 +258,6 @@ require (
 	github.com/petermattis/goid v0.0.0-20260330135022-df67b199bc81 // indirect
 	github.com/pierrec/lz4 v2.0.5+incompatible // indirect
 	github.com/pion/datachannel v1.6.3 // indirect
-	github.com/pion/dtls/v2 v2.2.12 // indirect
 	github.com/pion/dtls/v3 v3.1.14 // indirect
 	github.com/pion/ice/v4 v4.4.7 // indirect
 	github.com/pion/mdns v0.0.12 // indirect
@@ -290,7 +289,8 @@ require (
 	github.com/u2takey/go-utils v0.3.1 // indirect
 	github.com/uber/jaeger-client-go v2.25.0+incompatible // indirect
 	github.com/ulikunitz/xz v0.5.15 // indirect
-	github.com/viamrobotics/ice/v2 v2.3.40 // indirect
+	github.com/viamrobotics/dtls/v2 v2.2.13 // indirect
+	github.com/viamrobotics/ice/v2 v2.3.42 // indirect
 	github.com/viamrobotics/zeroconf v1.1.0 // indirect
 	github.com/wlynxg/anet v0.0.5 // indirect
 	github.com/xdg-go/pbkdf2 v1.0.0 // indirect
@@ -332,4 +332,4 @@ require (
 )
 
 // See VAN-230.
-replace github.com/pion/stun => github.com/viamrobotics/stun v0.6.2-viam.1
+replace github.com/pion/stun => github.com/viamrobotics/stun v0.6.2-viam.2
