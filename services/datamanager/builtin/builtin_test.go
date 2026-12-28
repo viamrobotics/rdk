@@ -1037,7 +1037,7 @@ func TestRenameOrphanedProgFilesToCapture(t *testing.T) {
 	quarantined := createTestFileModifiedAt(t, filepath.Join(dir, datasync.FailedDir, "old.prog"), orphanTime)
 	dataset := createTestFileModifiedAt(t, filepath.Join(dir, datasync.DatasetDir, "old.prog"), orphanTime)
 
-	renameOrphanedProgFilesToCapture(dir, logger)
+	renameOrphanedProgFilesToCapture(context.Background(), dir, logger)
 
 	// The orphans were renamed .prog -> .capture.
 	testThatProgFileRenamed(t, topOrphan)
@@ -1054,8 +1054,51 @@ func TestRenameOrphanedProgFilesToCapture(t *testing.T) {
 	testThatProgFileUntouched(t, dataset)
 
 	t.Run("a nonexistent capture dir is a warn-and-continue no-op", func(t *testing.T) {
-		renameOrphanedProgFilesToCapture(filepath.Join(t.TempDir(), "does-not-exist"), logger)
+		renameOrphanedProgFilesToCapture(context.Background(), filepath.Join(t.TempDir(), "does-not-exist"), logger)
 	})
+
+	t.Run("a canceled context stops the walk", func(t *testing.T) {
+		canceledDir := t.TempDir()
+		orphan := createTestFileModifiedAt(t, filepath.Join(canceledDir, "top.prog"), orphanTime)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		renameOrphanedProgFilesToCapture(ctx, canceledDir, logger)
+
+		testThatProgFileUntouched(t, orphan)
+	})
+}
+
+// TestCloseStopsOrphanedProgFileRenameWorker asserts that the orphaned .prog file
+// cleanup cannot outlive the service. Without this the goroutine keeps logging
+// through the test logger after the test that created the service has finished.
+func TestCloseStopsOrphanedProgFileRenameWorker(t *testing.T) {
+	logger := logging.NewTestLogger(t)
+	captureDir := t.TempDir()
+	createTestFileModifiedAt(t, filepath.Join(captureDir, "top.prog"), processStartTime.Add(-time.Hour))
+
+	r := setupRobot(nil, map[resource.Name]resource.Resource{
+		arm.Named("arm1"): &inject.Arm{
+			EndPositionFunc: func(ctx context.Context, extra map[string]interface{}) (spatialmath.Pose, error) {
+				return spatialmath.NewZeroPose(), nil
+			},
+		},
+	})
+	config, deps := setupConfig(t, r, disabledTabularCollectorConfigPath)
+	c := config.ConvertedAttributes.(*Config)
+	c.CaptureDir = captureDir
+	c.ScheduledSyncDisabled = true
+
+	bSvc, err := New(context.Background(), deps, config, datasync.NoOpCloudClientConstructor, logger)
+	test.That(t, err, test.ShouldBeNil)
+	b := bSvc.(*builtIn)
+	worker := b.renameOrphanProgFilesWorker
+	test.That(t, worker, test.ShouldNotBeNil)
+
+	test.That(t, b.Close(context.Background()), test.ShouldBeNil)
+
+	// Stop cancels the worker context and waits for the goroutine to return.
+	test.That(t, worker.Context().Err(), test.ShouldBeError, context.Canceled)
 }
 
 // createTestFileModifiedAt creates a file (and any missing parent directories) with
