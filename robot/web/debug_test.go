@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -106,4 +107,25 @@ func TestDebugEndpointsGatedByWebProfile(t *testing.T) {
 		test.That(t, code, test.ShouldEqual, http.StatusOK)
 		test.That(t, body, test.ShouldContainSubstring, dot)
 	})
+}
+
+func TestLoopbackOnly(t *testing.T) {
+	h := loopbackOnly(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	for addr, want := range map[string]int{
+		"127.0.0.1:1234":         http.StatusOK,
+		"127.0.0.2:1234":         http.StatusOK,
+		"[::1]:1234":             http.StatusOK,
+		"192.168.1.5:1234":       http.StatusForbidden,
+		"[fe80::1]:1234":         http.StatusForbidden,
+		"0.0.0.0:1234":           http.StatusForbidden,
+		"[::ffff:10.0.0.1]:1234": http.StatusForbidden,
+		"":                       http.StatusForbidden,
+		"garbage":                http.StatusForbidden,
+	} {
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/debug/pprof/", nil)
+		req.RemoteAddr = addr
+		rec := httptest.NewRecorder()
+		h(rec, req)
+		test.That(t, rec.Code, test.ShouldEqual, want)
+	}
 }

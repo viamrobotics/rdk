@@ -920,27 +920,27 @@ func (svc *webService) initMux(options weboptions.Options) *goji.Mux {
 		}
 	})
 
-	// The /debug endpoints can leak internal details about the robot, so they are only
-	// registered when the web profile option is enabled (via the `enable_web_profile`
-	// config field or the `--webprofile` command line flag).
+	// The /debug endpoints are unauthenticated and leak internal details, so they are only
+	// registered with web profile enabled (`enable_web_profile` or `--webprofile`) and only
+	// served to loopback clients.
 	if options.Pprof {
-		svc.logger.Infof("Web profile enabled")
-		mux.HandleFunc(pat.New("/debug/pprof"), func(w http.ResponseWriter, r *http.Request) {
+		svc.logger.Infof("Web profile enabled; /debug endpoints are served to loopback clients only")
+		mux.HandleFunc(pat.New("/debug/pprof"), loopbackOnly(func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/debug/pprof/", http.StatusMovedPermanently)
-		})
-		mux.HandleFunc(pat.New("/debug/pprof/cmdline"), pprof.Cmdline)
-		mux.HandleFunc(pat.New("/debug/pprof/profile"), pprof.Profile)
-		mux.HandleFunc(pat.New("/debug/pprof/symbol"), pprof.Symbol)
-		mux.HandleFunc(pat.New("/debug/pprof/trace"), pprof.Trace)
+		}))
+		mux.HandleFunc(pat.New("/debug/pprof/cmdline"), loopbackOnly(pprof.Cmdline))
+		mux.HandleFunc(pat.New("/debug/pprof/profile"), loopbackOnly(pprof.Profile))
+		mux.HandleFunc(pat.New("/debug/pprof/symbol"), loopbackOnly(pprof.Symbol))
+		mux.HandleFunc(pat.New("/debug/pprof/trace"), loopbackOnly(pprof.Trace))
 		// pprof.Index serves both the profile listing and the named profiles (goroutine,
 		// heap, ...) that it parses out of the request path, so it must be registered with
 		// a wildcard. Routes are matched in registration order, so it goes after the
 		// handlers above, which pprof.Index does not know how to serve.
-		mux.HandleFunc(pat.New("/debug/pprof/*"), pprof.Index)
+		mux.HandleFunc(pat.New("/debug/pprof/*"), loopbackOnly(pprof.Index))
 
 		// serve resource graph visualization
 		// TODO: accept params to display different formats
-		mux.HandleFunc(pat.New("/debug/graph"), svc.handleVisualizeResourceGraph)
+		mux.HandleFunc(pat.New("/debug/graph"), loopbackOnly(svc.handleVisualizeResourceGraph))
 	} else {
 		svc.logger.Debugf("Web profile disabled")
 	}
@@ -973,6 +973,21 @@ func (svc *webService) initMux(options weboptions.Options) *goji.Mux {
 	mux.Handle(pat.New("/*"), corsHandler.Handler(svc.rpcServer.GRPCHandler()))
 
 	return mux
+}
+
+// loopbackOnly rejects requests that do not come from a loopback address.
+func loopbackOnly(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			host = r.RemoteAddr
+		}
+		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+			http.Error(w, "debug endpoints are only served to loopback clients", http.StatusForbidden)
+			return
+		}
+		h(w, r)
+	}
 }
 
 // foreignServiceHandler is a bidi-streaming RPC service handler to support custom APIs.
