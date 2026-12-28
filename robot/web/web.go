@@ -582,7 +582,13 @@ func (svc *webService) runWeb(ctx context.Context, options weboptions.Options) (
 		}
 	}
 
-	rpcOpts, err := svc.initRPCOptions(listenerTCPAddr, options)
+	// With no credentials to check, restrict which hosts and browser origins may reach the server.
+	var guard *browserGuard
+	if len(options.Auth.Handlers) == 0 {
+		guard = newBrowserGuard(options, listenerTCPAddr, svc.logger)
+	}
+
+	rpcOpts, err := svc.initRPCOptions(listenerTCPAddr, options, guard)
 	if err != nil {
 		return err
 	}
@@ -631,7 +637,7 @@ func (svc *webService) runWeb(ctx context.Context, options weboptions.Options) (
 		}
 	}
 
-	httpServer, err := svc.initHTTPServer(listenerTCPAddr, options)
+	httpServer, err := svc.initHTTPServer(listenerTCPAddr, options, guard)
 	if err != nil {
 		return err
 	}
@@ -714,7 +720,9 @@ func (svc *webService) ModPeerConnTracker() *grpc.ModPeerConnTracker {
 }
 
 // Initialize RPC Server options.
-func (svc *webService) initRPCOptions(listenerTCPAddr *net.TCPAddr, options weboptions.Options) ([]rpc.ServerOption, error) {
+func (svc *webService) initRPCOptions(
+	listenerTCPAddr *net.TCPAddr, options weboptions.Options, guard *browserGuard,
+) ([]rpc.ServerOption, error) {
 	hosts := options.GetHosts(listenerTCPAddr)
 
 	webrtcOptions := rpc.WebRTCServerOptions{
@@ -777,7 +785,7 @@ func (svc *webService) initRPCOptions(listenerTCPAddr *net.TCPAddr, options webo
 		rpcOpts = append(rpcOpts, rpc.WithInternalTLSConfig(options.Network.TLSConfig))
 	}
 
-	authOpts, err := svc.initAuthHandlers(listenerTCPAddr, options)
+	authOpts, err := svc.initAuthHandlers(listenerTCPAddr, options, guard)
 	if err != nil {
 		return nil, err
 	}
@@ -820,12 +828,15 @@ func (svc *webService) initRPCOptions(listenerTCPAddr *net.TCPAddr, options webo
 	return rpcOpts, nil
 }
 
-// Initialize authentication handler options.
-func (svc *webService) initAuthHandlers(listenerTCPAddr *net.TCPAddr, options weboptions.Options) ([]rpc.ServerOption, error) {
+// Initialize authentication handler options. guard is non-nil exactly when there are no
+// auth handlers.
+func (svc *webService) initAuthHandlers(
+	listenerTCPAddr *net.TCPAddr, options weboptions.Options, guard *browserGuard,
+) ([]rpc.ServerOption, error) {
 	rpcOpts := []rpc.ServerOption{}
 
 	if len(options.Auth.Handlers) == 0 {
-		rpcOpts = append(rpcOpts, rpc.WithUnauthenticated())
+		rpcOpts = append(rpcOpts, rpc.WithUnauthenticated(), rpc.WithGRPCWebOriginFunc(guard.originAllowed))
 	} else {
 		listenerAddr := listenerTCPAddr.String()
 		hosts := options.GetHosts(listenerTCPAddr)
@@ -893,10 +904,15 @@ func (svc *webService) initAPIResourceCollections(ctx context.Context, server rp
 }
 
 // Initialize HTTP server.
-func (svc *webService) initHTTPServer(listenerTCPAddr *net.TCPAddr, options weboptions.Options) (*http.Server, error) {
-	mux := svc.initMux(options)
+func (svc *webService) initHTTPServer(
+	listenerTCPAddr *net.TCPAddr, options weboptions.Options, guard *browserGuard,
+) (*http.Server, error) {
+	var handler http.Handler = svc.initMux(options, guard)
+	if guard != nil {
+		handler = guard.middleware(handler)
+	}
 
-	httpServer, err := utils.NewPossiblySecureHTTPServer(mux, utils.HTTPServerOptions{
+	httpServer, err := utils.NewPossiblySecureHTTPServer(handler, utils.HTTPServerOptions{
 		Secure:         options.Secure,
 		MaxHeaderBytes: rpc.MaxMessageSize,
 		Addr:           listenerTCPAddr.String(),
@@ -910,7 +926,7 @@ func (svc *webService) initHTTPServer(listenerTCPAddr *net.TCPAddr, options webo
 }
 
 // Initialize multiplexer between http handlers.
-func (svc *webService) initMux(options weboptions.Options) *goji.Mux {
+func (svc *webService) initMux(options weboptions.Options, guard *browserGuard) *goji.Mux {
 	mux := goji.NewMux()
 	// Note: used by viam-agent for health checks
 	mux.HandleFunc(pat.New("/"), func(w http.ResponseWriter, _ *http.Request) {
@@ -969,6 +985,9 @@ func (svc *webService) initMux(options weboptions.Options) *goji.Mux {
 
 	// for urls with /api, add /viam to the path so that it matches with the paths defined in protobuf.
 	corsHandler := cors.AllowAll()
+	if guard != nil {
+		corsHandler = guard.cors()
+	}
 	mux.Handle(pat.New("/api/*"), corsHandler.Handler(addPrefix(svc.rpcServer.GatewayHandler())))
 	mux.Handle(pat.New("/*"), corsHandler.Handler(svc.rpcServer.GRPCHandler()))
 
