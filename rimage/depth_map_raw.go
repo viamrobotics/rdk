@@ -112,7 +112,7 @@ func readDepthMapViam(ff io.Reader) (*DepthMap, error) {
 		return nil, errors.Errorf("vnd.viam.dep dimensions overflowed int: %dx%d", dm.width, dm.height)
 	}
 
-	expected, err := checkedBytesPerPixel(dm.width, dm.height, 2)
+	expected, err := checkedImagePayloadBytes(dm.width, dm.height, 2)
 	if err != nil {
 		return nil, errors.Wrap(err, "vnd.viam.dep dimensions")
 	}
@@ -132,7 +132,7 @@ func readDepthMapViam(ff io.Reader) (*DepthMap, error) {
 	return dm, nil
 }
 
-func checkedBytesPerPixel(width, height, bytesPerPixel int) (int, error) {
+func checkedImagePayloadBytes(width, height, bytesPerPixel int) (int, error) {
 	hi, lo := bits.Mul64(uint64(width), uint64(height))
 	if hi != 0 {
 		return 0, errors.Errorf("dimensions %dx%d overflow uint64", width, height)
@@ -200,7 +200,7 @@ func readDepthMapVersionX(rr io.Reader) (*DepthMap, error) {
 	if dm.width <= 0 || dm.width >= 100000 || dm.height <= 0 || dm.height >= 100000 {
 		return nil, errors.Errorf("bad width or height for depth map %v %v", dm.width, dm.height)
 	}
-	expected, err := checkedBytesPerPixel(dm.width, dm.height, 2)
+	expected, err := checkedImagePayloadBytes(dm.width, dm.height, 2)
 	if err != nil {
 		return nil, errors.Wrap(err, "versionX depth map dimensions")
 	}
@@ -227,7 +227,7 @@ func setRawDepthMapValues(f *bufio.Reader, dm *DepthMap) (*DepthMap, error) {
 	if dm.width <= 0 || dm.width >= 100000 || dm.height <= 0 || dm.height >= 100000 {
 		return nil, errors.Errorf("bad width or height for depth map %v %v", dm.width, dm.height)
 	}
-	expected, err := checkedBytesPerPixel(dm.width, dm.height, 8)
+	expected, err := checkedImagePayloadBytes(dm.width, dm.height, 8)
 	if err != nil {
 		return nil, errors.Wrap(err, "raw depth map dimensions")
 	}

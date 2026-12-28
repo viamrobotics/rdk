@@ -66,9 +66,7 @@ func init() {
 			if width < 0 || height < 0 {
 				return nil, errors.Errorf("raw RGBA dimensions overflowed int: %dx%d", width, height)
 			}
-			// This function is named weirdly--it's more like calculateTotalImageBytes and
-			// expectedImgBytes or something?
-			expected, err := checkedBytesPerPixel(width, height, 4)
+			expected, err := checkedImagePayloadBytes(width, height, 4)
 			if err != nil {
 				return nil, errors.Wrap(err, "raw RGBA dimensions")
 			}
