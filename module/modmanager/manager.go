@@ -319,38 +319,46 @@ func (mgr *Manager) add(ctx context.Context, conf config.Module, moduleLogger lo
 	// wait to track the module status until we know it doesn't already exist
 	mgr.SetModuleStatusPending(conf.Name)
 
+	mod := &module{
+		cfg:           conf,
+		resources:     map[resource.Name]*addedResource{},
+		logger:        moduleLogger,
+		ftdc:          mgr.ftdc,
+		meterProvider: mgr.meterProvider,
+	}
+	if err := mgr.setModuleDirs(mod); err != nil {
+		return err
+	}
+
+	if err := mgr.startModule(ctx, mod); err != nil {
+		return err
+	}
+	return nil
+}
+
+// setModuleDirs sets where the module keeps its data and, for a module that runs as another user, its own
+// copy of the package. Both depend on the module's config, so they are set again when it changes.
+func (mgr *Manager) setModuleDirs(mod *module) error {
 	var moduleDataDir string
 	// only set the module data directory if the parent dir is present (which it might not be during tests)
 	if mgr.moduleDataParentDir != "" {
 		var err error
 		// TODO: why isn't conf.Name being sanitized like PackageConfig.SanitizedName?
-		moduleDataDir, err = rutils.SafeJoinDir(mgr.moduleDataParentDir, conf.Name)
+		moduleDataDir, err = rutils.SafeJoinDir(mgr.moduleDataParentDir, mod.cfg.Name)
 		if err != nil {
 			return err
 		}
 	}
 
-	runAs, err := mgr.runAsLayout(conf)
+	runAs, err := mgr.runAsLayout(mod.cfg)
 	if err != nil {
 		return err
 	}
 	if runAs != nil {
 		moduleDataDir = runAs.dataDir()
 	}
-
-	mod := &module{
-		cfg:           conf,
-		dataDir:       moduleDataDir,
-		runAs:         runAs,
-		resources:     map[resource.Name]*addedResource{},
-		logger:        moduleLogger,
-		ftdc:          mgr.ftdc,
-		meterProvider: mgr.meterProvider,
-	}
-
-	if err := mgr.startModule(ctx, mod); err != nil {
-		return err
-	}
+	mod.dataDir = moduleDataDir
+	mod.runAs = runAs
 	return nil
 }
 
@@ -363,7 +371,6 @@ func (mgr *Manager) parentAddr(mod *module) string {
 }
 
 func (mgr *Manager) startModuleProcess(mod *module, oue pexec.UnexpectedExitHandler) error {
-	mgr.setModuleStatusStarting(mod.cfg.Name)
 	if mod.runAs != nil {
 		runAs, err := mgr.prepareRunAs(mod.cfg)
 		if err != nil {
@@ -371,6 +378,7 @@ func (mgr *Manager) startModuleProcess(mod *module, oue pexec.UnexpectedExitHand
 		}
 		mod.runAs = runAs
 	}
+	mgr.setModuleStatusStarting(mod.cfg.Name)
 	err := mod.startProcess(
 		mgr.restartCtx,
 		mgr.parentAddr(mod),
@@ -468,6 +476,10 @@ func (mgr *Manager) Reconfigure(ctx context.Context, conf config.Module) ([]reso
 
 	mod.cfg = conf
 	mod.resources = map[resource.Name]*addedResource{}
+	if err := mgr.setModuleDirs(mod); err != nil {
+		mgr.SetModuleStatusUnhealthy(mod.cfg.Name, err)
+		return handledResourceNames, err
+	}
 
 	mod.logger.CInfow(ctx, "Existing module process stopped. Starting new module process", "module", conf.Name)
 

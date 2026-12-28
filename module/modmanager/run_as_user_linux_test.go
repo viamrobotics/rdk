@@ -1,5 +1,3 @@
-//go:build !windows
-
 package modmanager
 
 import (
@@ -41,6 +39,13 @@ func ownerUID(t *testing.T, path string) uint32 {
 	info, err := os.Lstat(path)
 	test.That(t, err, test.ShouldBeNil)
 	return info.Sys().(*syscall.Stat_t).Uid
+}
+
+func moduleProcessUID(t *testing.T, mod *module) uint32 {
+	t.Helper()
+	pid, err := mod.process.UnixPid()
+	test.That(t, err, test.ShouldBeNil)
+	return ownerUID(t, fmt.Sprintf("/proc/%d", pid))
 }
 
 func worldTraversableTempDir(t *testing.T) string {
@@ -348,6 +353,19 @@ func TestModManagerRunsModuleAsUser(t *testing.T) {
 	}
 	test.That(t, mod.dataDir, test.ShouldEqual, mod.runAs.dataDir())
 	test.That(t, ownerUID(t, mod.dataDir), test.ShouldEqual, env.user.uid)
+
+	asServerUser := conf
+	asServerUser.RunAsUser = ""
+	_, err = mgr.Reconfigure(ctx, asServerUser)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, mod.runAs, test.ShouldBeNil)
+	test.That(t, moduleProcessUID(t, mod), test.ShouldEqual, uint32(os.Geteuid()))
+
+	_, err = mgr.Reconfigure(ctx, conf)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, mod.runAs, test.ShouldNotBeNil)
+	test.That(t, mod.dataDir, test.ShouldEqual, mod.runAs.dataDir())
+	test.That(t, moduleProcessUID(t, mod), test.ShouldEqual, env.user.uid)
 
 	moduleDir := mod.runAs.dir
 	_, err = mgr.Remove(conf.Name)

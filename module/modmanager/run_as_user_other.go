@@ -1,3 +1,5 @@
+//go:build !linux
+
 package modmanager
 
 import (
@@ -9,7 +11,7 @@ import (
 )
 
 func lookupModuleUser(username string) (*moduleUser, error) {
-	return nil, errors.Errorf("cannot run module as user %q: running modules as another user is not supported on Windows", username)
+	return nil, errors.Errorf("cannot run module as user %q: running modules as another user is only supported on Linux", username)
 }
 
 func (u *moduleUser) sysProcAttr() *syscall.SysProcAttr {
@@ -17,5 +19,5 @@ func (u *moduleUser) sysProcAttr() *syscall.SysProcAttr {
 }
 
 func (r *runAsModule) prepare(logging.Logger) error {
-	return errors.New("running modules as another user is not supported on Windows")
+	return errors.New("running modules as another user is only supported on Linux")
 }
