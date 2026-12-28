@@ -315,10 +315,10 @@ type fakeCaptureClock struct {
 	stopped chan struct{}
 }
 
-func (c *fakeCaptureClock) NewTicker(time.Duration) CaptureTicker { return c }
-func (c *fakeCaptureClock) C() <-chan time.Time                   { return c.ticks }
-func (c *fakeCaptureClock) Done()                                 { c.done <- struct{}{} }
-func (c *fakeCaptureClock) Stop()                                 { close(c.stopped) }
+func (c *fakeCaptureClock) NewTicker() CaptureTicker { return c }
+func (c *fakeCaptureClock) C() <-chan time.Time      { return c.ticks }
+func (c *fakeCaptureClock) Done()                    { c.done <- struct{}{} }
+func (c *fakeCaptureClock) Stop()                    { close(c.stopped) }
 
 func TestCaptureClock(t *testing.T) {
 	captureClock := &fakeCaptureClock{

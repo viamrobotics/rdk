@@ -11,6 +11,7 @@ import (
 	"go.viam.com/test"
 	"google.golang.org/grpc"
 
+	"go.viam.com/rdk/data"
 	"go.viam.com/rdk/logging"
 )
 
@@ -105,6 +106,21 @@ func TestUploadDataFromPath(t *testing.T) {
 		test.That(t, res.BytesUploaded, test.ShouldEqual, total)
 		test.That(t, res.BytesTotal, test.ShouldEqual, total)
 		test.That(t, res.IDs, test.ShouldResemble, []string{"bin-1", "bin-2", "bin-3"})
+	})
+
+	t.Run("directory with a capture clock's state file", func(t *testing.T) {
+		dir := t.TempDir()
+		s := newTestSync(t, NoOpCloudClientConstructor(nil), true)
+		contents := []byte("hello world")
+		writeTestFile(t, dir, "f.txt", contents)
+		writeTestFile(t, dir, data.CaptureClockStateFile, []byte("2026-01-02T03:04:05Z"))
+		writeTestFile(t, dir, data.CaptureClockStateFile+".tmp", []byte("2026-01-02T03:04:05Z"))
+
+		res, err := s.UploadDataFromPath(ctx, dir, nil, nil)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, res.FilesUploaded, test.ShouldEqual, uint64(1))
+		test.That(t, res.FilesFailed, test.ShouldEqual, uint64(0))
+		test.That(t, res.BytesTotal, test.ShouldEqual, uint64(len(contents)))
 	})
 
 	t.Run("directory with a partial failure", func(t *testing.T) {

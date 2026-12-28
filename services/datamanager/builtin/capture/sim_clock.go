@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -41,8 +42,9 @@ const (
 
 const (
 	// simTimeTolerance is how far from the time asked for a clock source may pause and still
-	// have its readings stamped with exactly that time. It absorbs the floating point error of
-	// a clock that sums physics steps, and is far below any physics step.
+	// have its readings stamped with exactly that time, and how far apart reading times may be
+	// and still be of one instant. It absorbs the floating point error of a clock that sums
+	// physics steps, and is far below any physics step.
 	simTimeTolerance = time.Microsecond
 	// simClockRetryInterval is the wait before asking again a clock source that failed or did
 	// not pause, so one that answers without waiting is not asked in a tight loop.
@@ -52,18 +54,21 @@ const (
 	simClockReleaseTimeout = 5 * time.Second
 	// simClockMarkReserve is how far past its latest timestamp a clock sets its mark, so that
 	// it saves the mark once per this much of its timeline and not once per reading. A clock
-	// started later skips the part of it that was not used.
+	// that stops gives back the part it did not use. One that does not get to, as when
+	// viam-server is killed, has the clock started after it skip that part.
 	simClockMarkReserve = time.Minute
 	// unscheduled is the next reading time of a ticker that has none yet.
 	unscheduled = time.Duration(-1)
 )
 
-// simClock is a data.CaptureClock that runs on the simulated time of a clock source.
+// simClock runs collectors on the simulated time of a clock source. atRate gives each collector
+// its data.CaptureClock.
 //
-// A reading is due at every whole multiple of its interval in simulated time. For each such
-// time the clock has the source run to it and pause, delivers the time to every ticker due
-// then, and waits for their readings before sending the source on to the next one. A reading
-// is therefore of the instant it is stamped with, and readings due together are of one instant.
+// A collector's readings are due at every whole number of periods of its rate in simulated
+// time. For each such time the clock has the source run to it and pause, delivers the time to
+// every ticker due then, and waits for their readings before sending the source on to the next
+// one. A reading is therefore of the instant it is stamped with, and readings due together are
+// of one instant.
 //
 // Timestamps are simulated time laid on a timeline that starts at the wall clock's time when
 // the source first reports its own. The timeline does not go backwards, even when the
@@ -111,18 +116,38 @@ func newSimClock(clk clock.Clock, logger logging.Logger) *simClock {
 // simTicker is one collector's schedule on a simClock. next and inFlight are guarded by
 // clock.mu.
 type simTicker struct {
-	clock    *simClock
-	interval time.Duration
-	c        chan time.Time
+	clock *simClock
+	// hz is the readings per simulated second.
+	hz float64
+	c  chan time.Time
 	// next is the simulated time of the next reading, or unscheduled.
 	next time.Duration
 	// inFlight is whether the reading for the last time delivered is not done.
 	inFlight bool
 }
 
+// simClockRate is the data.CaptureClock of a collector that captures hz times per simulated
+// second.
+type simClockRate struct {
+	clock *simClock
+	hz    float64
+}
+
 // NewTicker implements data.CaptureClock.
-func (s *simClock) NewTicker(interval time.Duration) data.CaptureTicker {
-	t := &simTicker{clock: s, interval: interval, c: make(chan time.Time, 1), next: unscheduled}
+func (r simClockRate) NewTicker() data.CaptureTicker { return r.clock.newTicker(r.hz) }
+
+// atRate returns the data.CaptureClock of a collector configured to capture hz times per
+// simulated second.
+func (s *simClock) atRate(hz float32) data.CaptureClock {
+	// The rate as it was configured: 0.1, and not the float32 nearest it, whose readings
+	// would drift off those of the rates they are due together with. What FormatFloat
+	// writes always parses.
+	configured, _ := strconv.ParseFloat(strconv.FormatFloat(float64(hz), 'g', -1, 32), 64) //nolint:errcheck
+	return simClockRate{s, configured}
+}
+
+func (s *simClock) newTicker(hz float64) data.CaptureTicker {
+	t := &simTicker{clock: s, hz: hz, c: make(chan time.Time, 1), next: unscheduled}
 	s.mu.Lock()
 	s.tickers[t] = struct{}{}
 	interruptStep := s.interruptStep
@@ -139,6 +164,25 @@ func (t *simTicker) C() <-chan time.Time { return t.c }
 func (t *simTicker) Done() { t.clock.settle(t, false) }
 
 func (t *simTicker) Stop() { t.clock.settle(t, true) }
+
+// readingTime returns the simulated time of the ticker's k-th reading. It is counted from the
+// rate and not added up from an interval: 30 Hz has no interval in whole nanoseconds, and its
+// readings would drift off those of 10 Hz that they are due together with.
+func (t *simTicker) readingTime(k int64) time.Duration {
+	return time.Duration(math.Round(float64(k) * float64(time.Second) / t.hz))
+}
+
+// firstAfter returns the time of the ticker's first reading after simTime.
+func (t *simTicker) firstAfter(simTime time.Duration) time.Duration {
+	k := int64(simTime.Seconds() * t.hz)
+	for t.readingTime(k) > simTime {
+		k--
+	}
+	for t.readingTime(k) <= simTime {
+		k++
+	}
+	return t.readingTime(k)
+}
 
 func (s *simClock) settle(t *simTicker, stop bool) {
 	s.mu.Lock()
@@ -173,6 +217,7 @@ func (s *simClock) follow(source resource.Resource, markPath string) {
 	if s.follower != nil {
 		s.follower.Stop()
 		s.follower = nil
+		s.tightenMark()
 	}
 	s.source, s.markPath = source, markPath
 	if source == nil {
@@ -189,6 +234,26 @@ func (s *simClock) follow(source resource.Resource, markPath string) {
 	}
 	s.mu.Unlock()
 	s.follower = goutils.NewBackgroundStoppableWorkers(func(ctx context.Context) { s.run(ctx, source) })
+}
+
+// tightenMark saves a mark just past the clock's latest timestamp, in place of one that
+// reserves timeline the clock has not used. A clock started later then carries on from there.
+func (s *simClock) tightenMark() {
+	s.mu.Lock()
+	mark := s.epoch.Add(s.simTime).Add(time.Nanosecond)
+	tighter := !s.epoch.IsZero() && mark.Before(s.mark)
+	s.mu.Unlock()
+	if !tighter {
+		return
+	}
+	// A mark that does not save leaves the one saved before, which holds as well.
+	if err := writeFileAtomic(s.markPath, []byte(mark.UTC().Format(time.RFC3339Nano))); err != nil {
+		return
+	}
+	s.mu.Lock()
+	s.mark = mark
+	s.mu.Unlock()
+	s.markSaved = true
 }
 
 // readMark returns the mark saved at markPath, or the zero time if there is none.
@@ -237,9 +302,9 @@ func (s *simClock) run(ctx context.Context, source resource.Resource) {
 	// synced is whether the clock knows where source is: paused where it last answered from,
 	// or running to the time last asked for.
 	synced := false
-	// failing is whether source is not taking the command to pause, and unsaved whether the
-	// mark is not saving. Each is warned of once.
-	failing, unsaved := false, false
+	// pauseFailing and resumeFailing are whether source is not taking that command, and unsaved
+	// whether the mark is not saving. Each is warned of once.
+	pauseFailing, resumeFailing, unsaved := false, false, false
 	defer func() {
 		if held {
 			s.release(source)
@@ -254,15 +319,27 @@ func (s *simClock) run(ctx context.Context, source resource.Resource) {
 		s.mu.Lock()
 		if len(s.tickers) == 0 {
 			s.mu.Unlock()
+			var retry <-chan time.Time
 			if held {
-				// A resume that did not get through is sent again when the clock stops.
-				held = !s.resume(ctx, source)
-				synced = false
+				err := resume(ctx, source)
+				held, synced = err != nil, false
+				if held {
+					// The source stays paused with nothing capturing until it takes the command.
+					retry = time.After(simClockRetryInterval)
+					if !resumeFailing && ctx.Err() == nil {
+						s.logger.Warnw("clock source did not take the command to resume; its simulation stays paused until it does",
+							"clock_source", source.Name(), "error", err)
+					}
+					resumeFailing = true
+				} else {
+					pauseFailing, resumeFailing = false, false
+				}
 			}
 			select {
 			case <-ctx.Done():
 				return
 			case <-s.changed:
+			case <-retry:
 			}
 			continue
 		}
@@ -292,17 +369,17 @@ func (s *simClock) run(ctx context.Context, source resource.Resource) {
 			if interrupted {
 				continue
 			}
-			if !failing {
+			if !pauseFailing {
 				s.logger.Warnw("clock source did not take the command to pause; capture waits until it does",
 					"clock_source", source.Name(), "error", err)
 			}
-			failing = true
+			pauseFailing = true
 			if !goutils.SelectContextOrWait(ctx, simClockRetryInterval) {
 				return
 			}
 			continue
 		}
-		failing = false
+		pauseFailing, resumeFailing = false, false
 
 		// A source that reports itself paused short of the time asked for was paused by
 		// something else. Its readings wait until it gets there.
@@ -424,12 +501,14 @@ func (s *simClock) allScheduledLocked() bool {
 }
 
 // scheduleLocked gives every ticker with no reading time at or after simTime, where the
-// source is paused, the first multiple of its interval after it. A reading due at simTime
-// itself stays due, as the source is still there to be read.
+// source is paused, its first reading time after it. A reading due at simTime itself stays
+// due, as the source is still there to be read. A new ticker's first reading is more than
+// simTimeTolerance after it: a source that reports itself just short of the time it was asked
+// for would otherwise have that instant read twice.
 func (s *simClock) scheduleLocked(simTime time.Duration) {
 	for t := range s.tickers {
 		if t.next == unscheduled || t.next < simTime-simTimeTolerance {
-			t.next = nextMultiple(t.interval, simTime)
+			t.next = t.firstAfter(simTime + simTimeTolerance)
 		}
 	}
 }
@@ -445,14 +524,15 @@ func (s *simClock) nextDueLocked() time.Duration {
 }
 
 // deliverLocked gives every ticker due by pausedAt, the simulated time source is paused at,
-// the timestamp of that time.
+// the timestamp of that time. A reading due within simTimeTolerance after pausedAt is due too:
+// the source would not move for it, and the instant would be read twice.
 func (s *simClock) deliverLocked(pausedAt time.Duration) {
 	at := s.epoch.Add(pausedAt)
 	for t := range s.tickers {
-		if t.next == unscheduled || t.next > pausedAt {
+		if t.next == unscheduled || t.next > pausedAt+simTimeTolerance {
 			continue
 		}
-		t.next = nextMultiple(t.interval, pausedAt)
+		t.next = t.firstAfter(pausedAt + simTimeTolerance)
 		t.inFlight = true
 		s.inFlight++
 		// Never blocks: a time is only delivered once the reading for the one before is done.
@@ -460,15 +540,10 @@ func (s *simClock) deliverLocked(pausedAt time.Duration) {
 	}
 }
 
-// resume lets source run on. It returns whether source took the command.
-func (s *simClock) resume(ctx context.Context, source resource.Resource) bool {
+// resume lets source run on.
+func resume(ctx context.Context, source resource.Resource) error {
 	_, err := source.DoCommand(ctx, map[string]interface{}{SimCommandKey: ResumeSimTimeCommand})
-	// A command canceled by the clock stopping is sent again by release.
-	if err != nil && !errors.Is(ctx.Err(), context.Canceled) {
-		s.logger.Warnw("clock source did not take the command to resume; its simulation may stay paused",
-			"clock_source", source.Name(), "error", err)
-	}
-	return err == nil
+	return err
 }
 
 // release lets source run on once the readings in flight are done, as they are of the instant
@@ -481,7 +556,10 @@ func (s *simClock) release(source resource.Resource) {
 
 	ctx, cancel = context.WithTimeout(context.Background(), simClockReleaseTimeout)
 	defer cancel()
-	s.resume(ctx, source)
+	if err := resume(ctx, source); err != nil {
+		s.logger.Warnw("clock source did not take the command to resume; its simulation may stay paused",
+			"clock_source", source.Name(), "error", err)
+	}
 }
 
 // pauseAt sends source the PauseAtSimTimeCommand for target and returns the simulated time it
@@ -501,9 +579,4 @@ func pauseAt(ctx context.Context, source resource.Resource, target time.Duration
 	}
 	paused, _ := resp[PausedKey].(bool)
 	return time.Duration(math.Round(seconds * float64(time.Second))), paused, nil
-}
-
-// nextMultiple returns the first whole multiple of interval after simTime.
-func nextMultiple(interval, simTime time.Duration) time.Duration {
-	return simTime - simTime%interval + interval
 }

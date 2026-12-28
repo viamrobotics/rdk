@@ -202,6 +202,14 @@ func TestDiskSummaryArbitraryFiles(t *testing.T) {
 		test.That(t, s.DataTimeRange, test.ShouldNotBeNil)
 		test.That(t, s.SyncableFileTimeRange, test.ShouldBeNil)
 	})
+
+	t.Run("the capture clock's state file is not data waiting to sync", func(t *testing.T) {
+		dir := t.TempDir()
+		err := os.WriteFile(filepath.Join(dir, data.CaptureClockStateFile), []byte("2026-01-02T03:04:05Z"), 0o600)
+		test.That(t, err, test.ShouldBeNil)
+
+		test.That(t, DiskSummary(ctx, dir), test.ShouldBeEmpty)
+	})
 }
 
 func TestCalculateAndSetSummaryStaleWarningOnlyCaptureFiles(t *testing.T) {

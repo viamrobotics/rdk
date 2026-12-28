@@ -83,6 +83,9 @@ func summarizeDir(ctx context.Context, rootPath string, excludedFromSync bool) [
 		}
 
 		name := child.Name()
+		if datasync.IsCaptureClockState(name) {
+			continue
+		}
 		fileCount++
 		info, err := child.Info()
 		if errors.Is(err, fs.ErrNotExist) {

@@ -149,7 +149,7 @@ func (c *collector) capture(started chan struct{}) {
 }
 
 func (c *collector) captureClockBasedCapture(started chan struct{}) {
-	ticker := c.captureClock.NewTicker(c.interval)
+	ticker := c.captureClock.NewTicker()
 	defer ticker.Stop()
 
 	close(started)

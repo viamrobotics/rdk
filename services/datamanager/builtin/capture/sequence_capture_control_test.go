@@ -259,7 +259,7 @@ func TestSetActiveSequences_OnSimClock(t *testing.T) {
 	c, wallClock := newCaptureForTest(t)
 	c.setClockSource(newFakeSim(0), c.captureDir)
 	t.Cleanup(func() { c.setClockSource(nil, "") })
-	ticker := c.simClock.NewTicker(50 * time.Millisecond)
+	ticker := c.simClock.newTicker(20)
 	t.Cleanup(ticker.Stop)
 
 	first := receive(t, ticker.C())

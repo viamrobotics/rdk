@@ -837,9 +837,9 @@ func isOpenSequenceFile(path string) bool {
 	return inSequencesDir(path) && filepath.Ext(path) == data.InProgressSequenceFileExt
 }
 
-// isCaptureClockState returns true for a capture clock's state file, and for the .tmp file a
+// IsCaptureClockState returns true for a capture clock's state file, and for the .tmp file a
 // new state is written to before it replaces the old one. Capture owns both; neither is data.
-func isCaptureClockState(path string) bool {
+func IsCaptureClockState(path string) bool {
 	name := filepath.Base(path)
 	return name == data.CaptureClockStateFile || name == data.CaptureClockStateFile+".tmp"
 }
@@ -856,7 +856,7 @@ func isNonCaptureFileThatIsNotBeingWrittenTo(timeSinceMod time.Duration, path st
 	if inSequencesDir(path) {
 		return false
 	}
-	if isCaptureClockState(path) {
+	if IsCaptureClockState(path) {
 		return false
 	}
 	ext := filepath.Ext(path)

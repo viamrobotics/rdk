@@ -45,8 +45,8 @@ func (s *Sync) UploadDataFromPath(ctx context.Context, path string, uploadMetada
 	datasetIDs := uploadMetadata.GetDatasetIds()
 
 	uploadOne := func(filePath string) {
-		// sequence files and data capture files are managed by data capture, so skip and log
-		if isSequenceFile(filePath) || isOpenSequenceFile(filePath) ||
+		// sequence files, data capture files and the capture clock's state are managed by data capture, so skip and log
+		if isSequenceFile(filePath) || isOpenSequenceFile(filePath) || IsCaptureClockState(filePath) ||
 			isCompletedCaptureFile(filePath) || filepath.Ext(filePath) == data.InProgressCaptureFileExt {
 			s.logger.Warnw("skipping file managed by data capture:", "path", filePath)
 			return

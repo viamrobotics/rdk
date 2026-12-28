@@ -19,10 +19,10 @@ import (
 type CollectorConstructor func(resource interface{}, params CollectorParams) (Collector, error)
 
 // CaptureClock schedules a collector's readings on a clock other than the wall clock, such as
-// a simulator's.
+// a simulator's. It knows the rate its collector captures at.
 type CaptureClock interface {
-	// NewTicker returns a ticker for readings taken once per interval of the clock's time.
-	NewTicker(interval time.Duration) CaptureTicker
+	// NewTicker returns a ticker for the collector's readings.
+	NewTicker() CaptureTicker
 }
 
 // CaptureTicker tells one collector when its readings are due on a CaptureClock.
@@ -41,7 +41,7 @@ type CaptureTicker interface {
 type CollectorParams struct {
 	BufferSize int
 	// CaptureClock, when set, decides when each reading is taken and what time it is stamped
-	// with, in place of Clock and the capture function's own timestamps.
+	// with, in place of Clock, Interval and the capture function's own timestamps.
 	CaptureClock    CaptureClock
 	Clock           clock.Clock
 	ComponentName   string

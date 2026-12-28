@@ -3,6 +3,7 @@ package capture
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -37,9 +38,12 @@ type fakeSim struct {
 	// sim: it fails once its context ends.
 	resuming chan struct{}
 	// failNext fails the next pause command, and abortNext has the next one answer that it
-	// did not pause.
-	failNext  error
-	abortNext bool
+	// did not pause. failResume fails the next resume command. failAll fails every command
+	// while it is set.
+	failNext   error
+	abortNext  bool
+	failResume error
+	failAll    error
 
 	// waiting, when set, makes a pause command for a time not yet reached send that time here
 	// and then wait to be told on arrive that the sim got there.
@@ -58,6 +62,9 @@ func (s *fakeSim) DoCommand(ctx context.Context, cmd map[string]interface{}) (ma
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.failAll != nil {
+		return nil, s.failAll
+	}
 	if cmd[SimCommandKey] == ResumeSimTimeCommand {
 		if s.resuming != nil {
 			resuming := s.resuming
@@ -67,6 +74,11 @@ func (s *fakeSim) DoCommand(ctx context.Context, cmd map[string]interface{}) (ma
 			<-ctx.Done()
 			s.mu.Lock()
 			return nil, ctx.Err()
+		}
+		if s.failResume != nil {
+			err := s.failResume
+			s.failResume = nil
+			return nil, err
 		}
 		s.paused = false
 		s.resumes++
@@ -149,7 +161,15 @@ func newTestSimClockIn(t *testing.T, sim *fakeSim, captureDir string) *simClock 
 // newTestTicker returns a ticker that is stopped before its clock is, as a collector's is.
 func newTestTicker(t *testing.T, clk *simClock, interval time.Duration) data.CaptureTicker {
 	t.Helper()
-	ticker := clk.NewTicker(interval)
+	ticker := clk.newTicker(float64(time.Second) / float64(interval))
+	t.Cleanup(ticker.Stop)
+	return ticker
+}
+
+// newTestTickerAtHz returns the ticker of a collector configured to capture at hz.
+func newTestTickerAtHz(t *testing.T, clk *simClock, hz float32) data.CaptureTicker {
+	t.Helper()
+	ticker := clk.atRate(hz).NewTicker()
 	t.Cleanup(ticker.Stop)
 	return ticker
 }
@@ -199,6 +219,31 @@ func TestSimClock(t *testing.T) {
 			ticker.Done()
 		}
 	})
+
+	for _, tc := range []struct {
+		fastHz, slowHz float32
+		together       time.Duration
+	}{
+		{fastHz: 30, slowHz: 10, together: 100 * time.Millisecond},
+		{fastHz: 0.5, slowHz: 0.1, together: 10 * time.Second},
+	} {
+		t.Run(fmt.Sprintf("readings at %v Hz and %v Hz that are due together are of one instant", tc.fastHz, tc.slowHz), func(t *testing.T) {
+			// Far enough in that readings a whole number of nanoseconds apart, or at the
+			// float32 nearest their rate, would have drifted off each other.
+			clk := newTestSimClock(t, newFakeSim(1000*time.Second))
+			fast := newTestTickerAtHz(t, clk, tc.fastHz)
+			slow := newTestTickerAtHz(t, clk, tc.slowHz)
+
+			together := simClockTestStart.Add(tc.together)
+			at := receive(t, fast.C())
+			for at.Before(together) {
+				fast.Done()
+				at = receive(t, fast.C())
+			}
+			test.That(t, at, test.ShouldEqual, together)
+			test.That(t, receive(t, slow.C()), test.ShouldEqual, together)
+		})
+	}
 
 	for _, skew := range []time.Duration{300 * time.Nanosecond, -300 * time.Nanosecond} {
 		t.Run("floating point error in the sim's time does not reach timestamps: "+skew.String(), func(t *testing.T) {
@@ -256,6 +301,20 @@ func TestSimClock(t *testing.T) {
 		test.That(t, receive(t, fast.C()), test.ShouldEqual, simClockTestStart.Add(3250*time.Millisecond))
 	})
 
+	t.Run("a ticker added where the sim is paused for a reading does not read that instant again", func(t *testing.T) {
+		sim := newFakeSim(time.Second)
+		sim.reportSkew = -300 * time.Nanosecond
+		clk := newTestSimClock(t, sim)
+		replaced := newTestTicker(t, clk, 50*time.Millisecond)
+		last := receive(t, replaced.C())
+
+		// As when capture control rebuilds a collector: the new one starts before the old one
+		// stops.
+		ticker := newTestTicker(t, clk, 50*time.Millisecond)
+		replaced.Stop()
+		test.That(t, receive(t, ticker.C()).Sub(last), test.ShouldEqual, 50*time.Millisecond)
+	})
+
 	t.Run("the sim is told to run on once nothing is capturing", func(t *testing.T) {
 		sim := newFakeSim(0)
 		clk := newTestSimClock(t, sim)
@@ -295,6 +354,73 @@ func TestSimClock(t *testing.T) {
 		clk.follow(nil, "")
 		_, paused := sim.state()
 		test.That(t, paused, test.ShouldBeFalse)
+	})
+
+	t.Run("a resume command that fails is sent again", func(t *testing.T) {
+		sim := newFakeSim(0)
+		ticker := newTestTicker(t, newTestSimClock(t, sim), 50*time.Millisecond)
+		receive(t, ticker.C())
+		sim.mu.Lock()
+		sim.failResume = errors.New("sim is busy")
+		sim.mu.Unlock()
+		ticker.Stop()
+		testutils.WaitForAssertion(t, func(tb testing.TB) {
+			tb.Helper()
+			_, paused := sim.state()
+			test.That(tb, paused, test.ShouldBeFalse)
+		})
+	})
+
+	t.Run("failing to pause and failing to resume are each warned of, whichever is first", func(t *testing.T) {
+		sim := newFakeSim(0)
+		logger, logs := logging.NewObservedTestLogger(t)
+		clk := newSimClock(clock.NewMock(), logger)
+		clk.follow(sim, filepath.Join(t.TempDir(), data.CaptureClockStateFile))
+		t.Cleanup(func() { clk.follow(nil, "") })
+		setFailAll := func(err error) {
+			sim.mu.Lock()
+			defer sim.mu.Unlock()
+			sim.failAll = err
+		}
+		waitForWarnings := func(command string, count int) {
+			t.Helper()
+			testutils.WaitForAssertion(t, func(tb testing.TB) {
+				tb.Helper()
+				test.That(tb, logs.FilterMessageSnippet("did not take the command to "+command).Len(), test.ShouldEqual, count)
+			})
+		}
+
+		ticker := newTestTicker(t, clk, 50*time.Millisecond)
+		receive(t, ticker.C())
+		setFailAll(errors.New("sim is down"))
+		ticker.Done()
+		waitForWarnings("pause", 1)
+		ticker.Stop()
+		waitForWarnings("resume", 1)
+
+		setFailAll(nil)
+		ticker = newTestTicker(t, clk, 50*time.Millisecond)
+		receive(t, ticker.C())
+		setFailAll(errors.New("sim is down again"))
+		ticker.Stop()
+		waitForWarnings("resume", 2)
+		newTestTicker(t, clk, 50*time.Millisecond)
+		waitForWarnings("pause", 2)
+	})
+
+	t.Run("a clock started after another stopped carries on from its last timestamp", func(t *testing.T) {
+		captureDir := t.TempDir()
+		clk := newTestSimClockIn(t, newFakeSim(0), captureDir)
+		ticker := newTestTicker(t, clk, time.Hour)
+		last := receive(t, ticker.C())
+		ticker.Stop()
+		clk.follow(nil, "")
+
+		ticker = newTestTicker(t, newTestSimClockIn(t, newFakeSim(0), captureDir), time.Hour)
+		next := receive(t, ticker.C())
+		test.That(t, next, test.ShouldHappenAfter, last)
+		// Only a clock that did not get to stop leaves a stretch of its timeline unused.
+		test.That(t, next.Sub(last), test.ShouldBeLessThan, time.Hour+time.Second)
 	})
 
 	t.Run("a clock started later carries on after the timestamps of the one before it", func(t *testing.T) {

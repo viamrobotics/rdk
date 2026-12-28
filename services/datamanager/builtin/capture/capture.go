@@ -414,10 +414,9 @@ func (c *Capture) buildCollector(
 	// Parameters to initialize collector.
 	queueSize := defaultIfZeroVal(collectorConfig.CaptureQueueSize, defaultCaptureQueueSize)
 	bufferSize := defaultIfZeroVal(collectorConfig.CaptureBufferSize, defaultCaptureBufferSize)
-	// Left nil rather than set to a nil *simClock, which a collector would take for a clock.
 	var captureClock data.CaptureClock
 	if c.simClock != nil {
-		captureClock = c.simClock
+		captureClock = c.simClock.atRate(collectorConfig.CaptureFrequencyHz)
 	}
 	collector, err := collectorConstructor(res, data.CollectorParams{
 		CaptureClock:    captureClock,
