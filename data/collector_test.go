@@ -309,19 +309,18 @@ func TestLogErrorsOnlyOnce(t *testing.T) {
 	c.Close()
 }
 
-type fakeCaptureClock struct {
+type fakeCaptureTicker struct {
 	ticks   chan time.Time
 	done    chan struct{}
 	stopped chan struct{}
 }
 
-func (c *fakeCaptureClock) NewTicker() CaptureTicker { return c }
-func (c *fakeCaptureClock) C() <-chan time.Time      { return c.ticks }
-func (c *fakeCaptureClock) Done()                    { c.done <- struct{}{} }
-func (c *fakeCaptureClock) Stop()                    { close(c.stopped) }
+func (c *fakeCaptureTicker) C() <-chan time.Time { return c.ticks }
+func (c *fakeCaptureTicker) Done()               { c.done <- struct{}{} }
+func (c *fakeCaptureTicker) Stop()               { close(c.stopped) }
 
-func TestCaptureClock(t *testing.T) {
-	captureClock := &fakeCaptureClock{
+func TestCaptureTicker(t *testing.T) {
+	ticker := &fakeCaptureTicker{
 		ticks:   make(chan time.Time),
 		done:    make(chan struct{}),
 		stopped: make(chan struct{}),
@@ -344,14 +343,14 @@ func TestCaptureClock(t *testing.T) {
 	tmpDir := t.TempDir()
 	target := newSignalingBuffer(ctx, tmpDir)
 	c, err := NewCollector(capturer, CollectorParams{
-		DataType:      CaptureTypeTabular,
-		ComponentName: "testComponent",
-		Interval:      time.Second,
-		Target:        target,
-		QueueSize:     queueSize,
-		BufferSize:    bufferSize,
-		Logger:        logging.NewTestLogger(t),
-		CaptureClock:  captureClock,
+		DataType:         CaptureTypeTabular,
+		ComponentName:    "testComponent",
+		Interval:         time.Second,
+		Target:           target,
+		QueueSize:        queueSize,
+		BufferSize:       bufferSize,
+		Logger:           logging.NewTestLogger(t),
+		NewCaptureTicker: func() CaptureTicker { return ticker },
 	})
 	test.That(t, err, test.ShouldBeNil)
 	c.Collect()
@@ -362,9 +361,9 @@ func TestCaptureClock(t *testing.T) {
 		captureTimes = append(captureTimes, dummyTime.Add(time.Duration(i+1)*time.Hour))
 	}
 	for _, captureTime := range captureTimes {
-		captureClock.ticks <- captureTime
+		ticker.ticks <- captureTime
 		select {
-		case <-captureClock.done:
+		case <-ticker.done:
 		case <-ctx.Done():
 			t.Fatal("timed out waiting for the reading to be reported done")
 		}
@@ -378,9 +377,9 @@ func TestCaptureClock(t *testing.T) {
 		}
 	}
 	c.Close()
-	<-captureClock.stopped
+	<-ticker.stopped
 
-	// The stored readings carry the capture clock's times, not the capture function's.
+	// The stored readings carry the ticker's times, not the capture function's.
 	var stored []time.Time
 	for _, file := range getAllFiles(tmpDir) {
 		readings, err := SensorDataFromCaptureFilePath(filepath.Join(tmpDir, file.Name()))

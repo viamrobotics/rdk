@@ -169,7 +169,7 @@ func newTestTicker(t *testing.T, clk *simClock, interval time.Duration) data.Cap
 // newTestTickerAtHz returns the ticker of a collector configured to capture at hz.
 func newTestTickerAtHz(t *testing.T, clk *simClock, hz float32) data.CaptureTicker {
 	t.Helper()
-	ticker := clk.atRate(hz).NewTicker()
+	ticker := clk.atRate(hz)()
 	t.Cleanup(ticker.Stop)
 	return ticker
 }

@@ -18,14 +18,8 @@ import (
 // CollectorConstructor contains a function for constructing an instance of a Collector.
 type CollectorConstructor func(resource interface{}, params CollectorParams) (Collector, error)
 
-// CaptureClock schedules a collector's readings on a clock other than the wall clock, such as
-// a simulator's. It knows the rate its collector captures at.
-type CaptureClock interface {
-	// NewTicker returns a ticker for the collector's readings.
-	NewTicker() CaptureTicker
-}
-
-// CaptureTicker tells one collector when its readings are due on a CaptureClock.
+// CaptureTicker tells one collector when its readings are due on a clock other than the wall
+// clock, such as a simulator's.
 type CaptureTicker interface {
 	// C delivers the clock's time each time a reading is due. That time is the reading's
 	// timestamp.
@@ -39,10 +33,7 @@ type CaptureTicker interface {
 
 // CollectorParams contain the parameters needed to construct a Collector.
 type CollectorParams struct {
-	BufferSize int
-	// CaptureClock, when set, decides when each reading is taken and what time it is stamped
-	// with, in place of Clock, Interval and the capture function's own timestamps.
-	CaptureClock    CaptureClock
+	BufferSize      int
 	Clock           clock.Clock
 	ComponentName   string
 	ComponentType   string
@@ -53,8 +44,12 @@ type CollectorParams struct {
 	MethodName      string
 	MethodParams    map[string]*anypb.Any
 	MongoCollection *mongo.Collection
-	QueueSize       int
-	Target          CaptureBufferedWriter
+	// NewCaptureTicker, when set, makes the ticker that decides when each reading is taken and
+	// what time it is stamped with, in place of Clock, Interval and the capture function's own
+	// timestamps.
+	NewCaptureTicker func() CaptureTicker
+	QueueSize        int
+	Target           CaptureBufferedWriter
 }
 
 // Validate validates that p contains all required parameters.

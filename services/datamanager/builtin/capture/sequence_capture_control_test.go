@@ -258,7 +258,7 @@ func TestOpenSequenceKey(t *testing.T) {
 func TestSetActiveSequences_OnSimClock(t *testing.T) {
 	c, wallClock := newCaptureForTest(t)
 	c.setClockSource(newFakeSim(0), c.captureDir)
-	t.Cleanup(func() { c.setClockSource(nil, "") })
+	t.Cleanup(func() { c.simClock.follow(nil, "") })
 	ticker := c.simClock.newTicker(20)
 	t.Cleanup(ticker.Stop)
 

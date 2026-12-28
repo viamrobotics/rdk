@@ -23,11 +23,14 @@ const (
 	// SimCommandKey is the key of a command's name.
 	SimCommandKey = "command"
 	// PauseAtSimTimeCommand has the clock source run until its simulated time reaches the
-	// SimTimeKey of the command, pause there, and then answer. A time it has already reached
-	// pauses it where it is. It stays paused until the next command. A new command replaces
-	// one it has not finished. If its simulated time went backwards since the last command, or
-	// does on the way, it answers at once. Were it to run on to the time asked for, the start
-	// of a restarted simulation would go uncaptured.
+	// SimTimeKey of the command, pause there, and then answer. It stays paused until the next
+	// command.
+	//
+	//   - A time it has already reached pauses it where it is.
+	//   - A new command replaces one it has not finished.
+	//   - If its simulated time went backwards since the last command, or does on the way, it
+	//     answers at once. Were it to run on to the time asked for, the start of a restarted
+	//     simulation would go uncaptured.
 	PauseAtSimTimeCommand = "pause_at_sim_time"
 	// ResumeSimTimeCommand has the clock source run on, with no time to pause at.
 	ResumeSimTimeCommand = "resume_sim_time"
@@ -62,7 +65,7 @@ const (
 )
 
 // simClock runs collectors on the simulated time of a clock source. atRate gives each collector
-// its data.CaptureClock.
+// its data.CaptureTicker.
 //
 // A collector's readings are due at every whole number of periods of its rate in simulated
 // time. For each such time the clock has the source run to it and pause, delivers the time to
@@ -126,24 +129,14 @@ type simTicker struct {
 	inFlight bool
 }
 
-// simClockRate is the data.CaptureClock of a collector that captures hz times per simulated
-// second.
-type simClockRate struct {
-	clock *simClock
-	hz    float64
-}
-
-// NewTicker implements data.CaptureClock.
-func (r simClockRate) NewTicker() data.CaptureTicker { return r.clock.newTicker(r.hz) }
-
-// atRate returns the data.CaptureClock of a collector configured to capture hz times per
+// atRate returns what makes the ticker of a collector configured to capture hz times per
 // simulated second.
-func (s *simClock) atRate(hz float32) data.CaptureClock {
+func (s *simClock) atRate(hz float32) func() data.CaptureTicker {
 	// The rate as it was configured: 0.1, and not the float32 nearest it, whose readings
 	// would drift off those of the rates they are due together with. What FormatFloat
 	// writes always parses.
 	configured, _ := strconv.ParseFloat(strconv.FormatFloat(float64(hz), 'g', -1, 32), 64) //nolint:errcheck
-	return simClockRate{s, configured}
+	return func() data.CaptureTicker { return s.newTicker(configured) }
 }
 
 func (s *simClock) newTicker(hz float64) data.CaptureTicker {

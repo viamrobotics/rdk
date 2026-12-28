@@ -62,8 +62,9 @@ type Collector interface {
 
 type collector struct {
 	clock clock.Clock
-	// captureClock, when set, schedules and timestamps readings in place of clock.
-	captureClock CaptureClock
+	// newCaptureTicker, when set, makes the ticker that schedules and timestamps readings in
+	// place of clock.
+	newCaptureTicker func() CaptureTicker
 
 	captureResults  chan CaptureResult
 	mongoCollection *mongo.Collection
@@ -139,7 +140,7 @@ func (c *collector) Collect() {
 // [0]: https://www.mail-archive.com/golang-nuts@googlegroups.com/msg46002.html
 func (c *collector) capture(started chan struct{}) {
 	switch {
-	case c.captureClock != nil:
+	case c.newCaptureTicker != nil:
 		c.captureClockBasedCapture(started)
 	case c.interval < timerCaptureCutoff:
 		c.timerBasedCapture(started)
@@ -149,7 +150,7 @@ func (c *collector) capture(started chan struct{}) {
 }
 
 func (c *collector) captureClockBasedCapture(started chan struct{}) {
-	ticker := c.captureClock.NewTicker()
+	ticker := c.newCaptureTicker()
 	defer ticker.Stop()
 
 	close(started)
@@ -295,7 +296,7 @@ func NewCollector(captureFunc CaptureFunc, params CollectorParams) (Collector, e
 		captureFunc:      captureFunc,
 		target:           params.Target,
 		clock:            c,
-		captureClock:     params.CaptureClock,
+		newCaptureTicker: params.NewCaptureTicker,
 		lastLoggedErrors: make(map[string]int64, 0),
 	}, nil
 }

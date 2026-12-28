@@ -108,8 +108,6 @@ type collectorAndConfig struct {
 	Resource  resource.Resource
 	Collector data.Collector
 	Config    datamanager.DataCaptureConfig
-	// SimClock is the clock the collector was built on: nil for the wall clock.
-	SimClock *simClock
 }
 
 // Identifier for a particular collector: component name, component model, component type,
@@ -281,15 +279,12 @@ func (c *Capture) Reconfigure(
 	c.maxCaptureFileSize = config.MaximumCaptureFileSizeBytes
 }
 
-// setClockSource moves capture onto source's simulated time, with the clock's state kept in
-// captureDir, or back onto the wall clock when source is nil. Collectors built on the other
-// clock are rebuilt by initializeOrUpdateCollector.
+// setClockSource runs capture on source's simulated time, with the clock's state kept in
+// captureDir. A nil source leaves capture on the wall clock. Capture never moves between the
+// two: a changed config builds a new data manager, and a source that goes missing disables
+// capture.
 func (c *Capture) setClockSource(source resource.Resource, captureDir string) {
 	if source == nil {
-		if c.simClock != nil {
-			c.simClock.follow(nil, "")
-			c.simClock = nil
-		}
 		return
 	}
 	if c.simClock == nil {
@@ -341,7 +336,6 @@ func (c *Capture) initializeOrUpdateCollector(
 	if storedCollectorAndConfig, ok := c.collectors[md]; ok {
 		if storedCollectorAndConfig.Config.Equals(&collectorConfig) &&
 			res == storedCollectorAndConfig.Resource &&
-			storedCollectorAndConfig.SimClock == c.simClock &&
 			!maxFileSizeChanged {
 			// If the attributes have not changed, do nothing and leave the existing collector.
 			return c.collectors[md], nil
@@ -414,12 +408,11 @@ func (c *Capture) buildCollector(
 	// Parameters to initialize collector.
 	queueSize := defaultIfZeroVal(collectorConfig.CaptureQueueSize, defaultCaptureQueueSize)
 	bufferSize := defaultIfZeroVal(collectorConfig.CaptureBufferSize, defaultCaptureBufferSize)
-	var captureClock data.CaptureClock
+	var newCaptureTicker func() data.CaptureTicker
 	if c.simClock != nil {
-		captureClock = c.simClock.atRate(collectorConfig.CaptureFrequencyHz)
+		newCaptureTicker = c.simClock.atRate(collectorConfig.CaptureFrequencyHz)
 	}
 	collector, err := collectorConstructor(res, data.CollectorParams{
-		CaptureClock:    captureClock,
 		MongoCollection: collection,
 		DataType:        dataType,
 		ComponentName:   collectorConfig.Name.ShortName(),
@@ -430,10 +423,11 @@ func (c *Capture) buildCollector(
 		MethodParams:    methodParams,
 		Target:          data.NewCaptureBuffer(targetDir, captureMetadata, maxCaptureFileSize),
 		// Set queue size to defaultCaptureQueueSize if it was not set in the config.
-		QueueSize:  queueSize,
-		BufferSize: bufferSize,
-		Logger:     c.logger,
-		Clock:      c.clk,
+		QueueSize:        queueSize,
+		BufferSize:       bufferSize,
+		Logger:           c.logger,
+		Clock:            c.clk,
+		NewCaptureTicker: newCaptureTicker,
 	})
 	if err != nil {
 		return nil, errors.Wrapf(err, "constructor for collector %s failed with config: %s",
@@ -444,7 +438,7 @@ func (c *Capture) buildCollector(
 		md, collectorConfigDescription(collectorConfig, targetDir, maxCaptureFileSize, queueSize, bufferSize))
 	collector.Collect()
 
-	return &collectorAndConfig{res, collector, collectorConfig, c.simClock}, nil
+	return &collectorAndConfig{res, collector, collectorConfig}, nil
 }
 
 func collectorConfigDescription(
