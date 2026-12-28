@@ -81,12 +81,20 @@ func TestPCDCompressedBodyLengthMismatch(t *testing.T) {
 	test.That(t, err.Error(), test.ShouldContainSubstring, "body length mismatch")
 }
 
-func TestPCDBinaryOverflowRejected(t *testing.T) {
-	hdr := "VERSION .7\nFIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 2147483648 2147483648 2147483648\n" +
-		"WIDTH 2048\nHEIGHT 1048576\nVIEWPOINT 0 0 0 1 0 0 0\nPOINTS 2147483648\nDATA binary\n"
+func TestPCDCountZeroRejected(t *testing.T) {
+	hdr := "VERSION .7\nFIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 0 0 0\n" +
+		"WIDTH 1\nHEIGHT 1048576\nVIEWPOINT 0 0 0 1 0 0 0\nPOINTS 1048576\nDATA binary\n"
 	_, err := readPCD(strings.NewReader(hdr), basicConfig)
 	test.That(t, err, test.ShouldNotBeNil)
-	test.That(t, err.Error(), test.ShouldContainSubstring, "overflow")
+	test.That(t, err.Error(), test.ShouldContainSubstring, "only COUNT 1 is supported")
+}
+
+func TestPCDCountGreaterThanOneRejected(t *testing.T) {
+	hdr := "VERSION .7\nFIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 3\n" +
+		"WIDTH 1\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\nPOINTS 1\nDATA binary\n"
+	_, err := readPCD(strings.NewReader(hdr), basicConfig)
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldContainSubstring, "only COUNT 1 is supported")
 }
 
 func TestPCDBinaryEOFNotSwallowed(t *testing.T) {

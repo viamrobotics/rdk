@@ -288,6 +288,9 @@ func parsePCDHeaderLine(line string, index int, pcdHeader *pcdHeader) error {
 			if err != nil {
 				return fmt.Errorf("invalid COUNT field %s: %w", token, err)
 			}
+			if pcdHeader.count[i] != 1 {
+				return fmt.Errorf("invalid COUNT field %d at index %d: only COUNT 1 is supported", pcdHeader.count[i], i)
+			}
 		}
 	case "WIDTH":
 		pcdHeader.width, err = strconv.ParseUint(value, 10, 64)
