@@ -3,6 +3,8 @@ package web
 import (
 	"net"
 	"net/http"
+	"path"
+	"regexp"
 	"strings"
 
 	"github.com/rs/cors"
@@ -11,6 +13,11 @@ import (
 	"go.viam.com/rdk/logging"
 	weboptions "go.viam.com/rdk/robot/web/options"
 )
+
+// nonBrowserHeader is a request header that marks a request as not triggered by a web page.
+// Pages cannot attach custom headers to navigations or resource loads, and can only attach
+// them to a cross-origin fetch after a CORS preflight, which the guard answers by origin.
+const nonBrowserHeader = "X-Viam-Client"
 
 // browserGuard protects a web server that has no authentication from being driven by web
 // pages. Without credentials to check, any page a user opens could otherwise send requests
@@ -116,8 +123,51 @@ func (g *browserGuard) middleware(next http.Handler) http.Handler {
 			return
 		}
 
+		// A plain-HTTP server on a non-loopback address receives neither Origin nor
+		// Sec-Fetch-Site on such a GET, so nothing above identifies it as coming from a
+		// page. The response stays unreadable to the page, which only matters for GETs
+		// that act.
+		if origin == "" && r.Method == http.MethodGet && isStateChangingGet(r.URL.Path) && !provablyNotCrossSitePage(r) {
+			g.logger.Debugw("rejecting state-changing GET to unauthenticated server that may come from a web page",
+				"path", r.URL.Path)
+			http.Error(w, "this GET changes machine state and could have been triggered by a web page; "+
+				"send the "+nonBrowserHeader+" header (any value) to confirm it was not", http.StatusForbidden)
+			return
+		}
+
 		next.ServeHTTP(w, r)
 	})
+}
+
+// stateChangingGetRoutes match the REST gateway routes that change machine state despite
+// being served over GET. Each is matched against the whole cleaned request path.
+//
+// TODO: remove once the API maps StopAll and EncoderService.ResetPosition to POST.
+var stateChangingGetRoutes = []*regexp.Regexp{
+	regexp.MustCompile(`^/api/v1/stop_all$`),
+	regexp.MustCompile(`^/api/v1/component/encoder/.+/reset_position$`),
+}
+
+// isStateChangingGet reports whether urlPath is one of stateChangingGetRoutes.
+func isStateChangingGet(urlPath string) bool {
+	urlPath = path.Clean(urlPath)
+	for _, route := range stateChangingGetRoutes {
+		if route.MatchString(urlPath) {
+			return true
+		}
+	}
+	return false
+}
+
+// provablyNotCrossSitePage reports whether a request without an Origin header carries
+// evidence, which a page on another site cannot forge, that such a page did not trigger it.
+func provablyNotCrossSitePage(r *http.Request) bool {
+	if r.Header.Get(nonBrowserHeader) != "" {
+		return true
+	}
+	// "none" is a navigation the user started themselves, such as typing the URL.
+	site := r.Header.Get("Sec-Fetch-Site")
+	return site == "same-origin" || site == "none"
 }
 
 // cors returns a CORS handler granting access to the origins this guard allows.

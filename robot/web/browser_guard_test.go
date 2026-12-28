@@ -5,7 +5,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"go.viam.com/test"
@@ -15,7 +17,9 @@ import (
 	"go.viam.com/rdk/config"
 	rgrpc "go.viam.com/rdk/grpc"
 	"go.viam.com/rdk/logging"
+	"go.viam.com/rdk/resource"
 	weboptions "go.viam.com/rdk/robot/web/options"
+	"go.viam.com/rdk/testutils/inject"
 	"go.viam.com/rdk/testutils/robottestutils"
 	rutils "go.viam.com/rdk/utils"
 )
@@ -82,6 +86,63 @@ func TestBrowserGuardAllowlists(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestBrowserGuardStateChangingGet(t *testing.T) {
+	guard := newBrowserGuard(weboptions.New(), &net.TCPAddr{IP: net.IPv4zero, Port: 8080}, logging.NewTestLogger(t))
+	handler := guard.middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	const (
+		stopAll       = "/api/v1/stop_all"
+		resetPosition = "/api/v1/component/encoder/enc1/reset_position"
+	)
+	for _, tc := range []struct {
+		name    string
+		method  string
+		path    string
+		headers map[string]string
+		allowed bool
+	}{
+		// What a page on another site produces against a plain-HTTP, non-loopback server.
+		{name: "stop_all without headers", path: stopAll},
+		{name: "reset_position without headers", path: resetPosition},
+		{name: "reset_position with slash in name", path: "/api/v1/component/encoder/a/b/reset_position"},
+		{name: "stop_all with unclean path", path: "/api/v1//stop_all/"},
+		{name: "stop_all same-site", path: stopAll, headers: map[string]string{"Sec-Fetch-Site": "same-site"}},
+		{name: "stop_all cross-site", path: stopAll, headers: map[string]string{"Sec-Fetch-Site": "cross-site"}},
+		{name: "stop_all foreign origin", path: stopAll, headers: map[string]string{"Origin": guardForeignOrigin}},
+
+		{name: "stop_all non-browser header", path: stopAll, headers: map[string]string{nonBrowserHeader: "curl"}, allowed: true},
+		{name: "reset_position non-browser header", path: resetPosition, headers: map[string]string{nonBrowserHeader: "1"}, allowed: true},
+		{name: "stop_all allowed origin", path: stopAll, headers: map[string]string{"Origin": guardLoopbackOrigin}, allowed: true},
+		{name: "stop_all same-origin", path: stopAll, headers: map[string]string{"Sec-Fetch-Site": "same-origin"}, allowed: true},
+		{name: "stop_all typed URL", path: stopAll, headers: map[string]string{"Sec-Fetch-Site": "none"}, allowed: true},
+		{name: "read-only GET without headers", path: "/api/v1/resources/list", allowed: true},
+		{name: "other encoder GET without headers", path: "/api/v1/component/encoder/enc1/position", allowed: true},
+		{name: "index without headers", path: "/", allowed: true},
+		{name: "POST without headers", method: http.MethodPost, path: stopAll, allowed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			method := tc.method
+			if method == "" {
+				method = http.MethodGet
+			}
+			req := httptest.NewRequestWithContext(context.Background(), method, "http://192.168.1.10:8080"+tc.path, nil)
+			for k, v := range tc.headers {
+				req.Header.Set(k, v)
+			}
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, req)
+
+			expected := http.StatusForbidden
+			if tc.allowed {
+				expected = http.StatusOK
+			}
+			test.That(t, recorder.Code, test.ShouldEqual, expected)
+		})
+	}
 }
 
 const (
@@ -192,6 +253,23 @@ func TestBrowserGuardUnauthenticated(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("state-changing GET", func(t *testing.T) {
+		var stops atomic.Int32
+		injectRobot.(*inject.Robot).StopAllFunc = func(context.Context, map[resource.Name]map[string]interface{}) error {
+			stops.Add(1)
+			return nil
+		}
+		stopAll := guardRequest{method: http.MethodGet, path: "/api/v1/stop_all"}
+
+		status, _ := doGuardRequest(t, addr, stopAll, "", "", nil)
+		test.That(t, status, test.ShouldEqual, http.StatusForbidden)
+		test.That(t, stops.Load(), test.ShouldEqual, 0)
+
+		status, _ = doGuardRequest(t, addr, stopAll, "", "", map[string]string{nonBrowserHeader: "test"})
+		test.That(t, status, test.ShouldEqual, http.StatusOK)
+		test.That(t, stops.Load(), test.ShouldEqual, 1)
+	})
 
 	t.Run("preflight", func(t *testing.T) {
 		preflight := guardRequest{method: http.MethodOptions, path: "/viam.robot.v1.RobotService/ResourceNames"}
