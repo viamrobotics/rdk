@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -329,6 +330,21 @@ func TestModManagerRunsModuleAsUser(t *testing.T) {
 		exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, exe, test.ShouldEqual, filepath.Join(mod.runAs.packageDir(), "simplemodule"))
+
+		// Device access for a module usually comes from the user's supplementary groups.
+		var processGroups []string
+		for _, line := range strings.Split(string(status), "\n") {
+			if rest, ok := strings.CutPrefix(line, "Groups:"); ok {
+				processGroups = strings.Fields(rest)
+			}
+		}
+		wantGroups := make([]string, 0, len(env.user.groups))
+		for _, gid := range env.user.groups {
+			wantGroups = append(wantGroups, fmt.Sprint(gid))
+		}
+		slices.Sort(processGroups)
+		slices.Sort(wantGroups)
+		test.That(t, processGroups, test.ShouldResemble, wantGroups)
 	}
 	test.That(t, mod.dataDir, test.ShouldEqual, mod.runAs.dataDir())
 	test.That(t, ownerUID(t, mod.dataDir), test.ShouldEqual, env.user.uid)
