@@ -17,6 +17,7 @@ import (
 	"go.viam.com/rdk/components/arm"
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/motionplan"
+	"go.viam.com/rdk/motionplan/armplanning/viz"
 	"go.viam.com/rdk/pointcloud"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/spatialmath"
@@ -62,6 +63,28 @@ func (req *PlanRequest) GetWorldState() *referenceframe.WorldState {
 		obstacles = append(obstacles, req.ObstaclesInWorldFrame)
 	}
 	return mustNewWorldState(obstacles, nil)
+}
+
+// ToVizScene gathers what the visualizer needs to draw the request: its frame system and world at
+// the start state, and the poses of its goals. It panics if a goal's poses can't be computed, which a
+// validated request won't do.
+func (req *PlanRequest) ToVizScene(ctx context.Context) viz.Scene {
+	goals := make([]referenceframe.FrameSystemPoses, len(req.Goals))
+	for idx, goal := range req.Goals {
+		poses, err := goal.FilteredPoses(ctx, req.FrameSystem)
+		if err != nil {
+			panic(err)
+		}
+		goals[idx] = poses
+	}
+
+	return viz.Scene{
+		FrameSystem: req.FrameSystem,
+		WorldState:  req.GetWorldState(),
+		Start:       req.StartState.Configuration(),
+		Goals:       goals,
+		Constraints: req.Constraints,
+	}
 }
 
 // validatePlanRequest ensures PlanRequests are not malformed.

@@ -349,6 +349,7 @@ func BenchmarkLinearizeFSMetric(b *testing.B) {
 		&PlanRequest{
 			FrameSystem:    fs,
 			PlannerOptions: &PlannerOptions{},
+			StartState:     NewPlanState(nil, nil),
 		},
 		&PlanMeta{},
 	)
