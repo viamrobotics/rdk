@@ -821,7 +821,7 @@ func TestServer(t *testing.T) {
 	})
 
 	t.Run("UploadDataFromPath", func(t *testing.T) {
-		logger, _ := logging.NewObservedTestLogger(t)
+		logger, logs := logging.NewObservedTestLogger(t)
 		activityLogs := logging.NewObservedActivityLogger(t, logger)
 		injectRobot := &inject.Robot{LoggerFunc: func() logging.Logger { return logger }}
 		server := server.New(injectRobot)
@@ -858,15 +858,15 @@ func TestServer(t *testing.T) {
 		test.That(t, resp.GetBytesTotal(), test.ShouldEqual, uint64(512))
 		test.That(t, resp.GetIds(), test.ShouldResemble, []string{"a", "b"})
 
-		// the request is audited as an event attributed to the caller.
-		events := activityLogs.TakeAll()
-		test.That(t, events, test.ShouldHaveLength, 1)
-		started := events[0].ContextMap()
-		test.That(t, started["activity"], test.ShouldEqual, "data_upload")
-		test.That(t, started["event"], test.ShouldEqual, "start")
-		test.That(t, started["path"], test.ShouldEqual, "/data/foo")
-		test.That(t, started["auth_type"], test.ShouldEqual, "api-key-id")
-		test.That(t, started["auth_id"], test.ShouldEqual, "key-1")
+		// the request is logged with its caller, on the diagnostic audit logger and not as activity.
+		audits := logs.FilterMessage("data upload from path requested").All()
+		test.That(t, audits, test.ShouldHaveLength, 1)
+		test.That(t, audits[0].LoggerName, test.ShouldEndWith, ".networking.audit")
+		fields := audits[0].ContextMap()
+		test.That(t, fields["path"], test.ShouldEqual, "/data/foo")
+		test.That(t, fields["auth_type"], test.ShouldEqual, "api-key-id")
+		test.That(t, fields["auth_id"], test.ShouldEqual, "key-1")
+		test.That(t, activityLogs.All(), test.ShouldBeEmpty)
 
 		// error is surfaced to the caller.
 		injectRobot.UploadDataFromPathFunc = func(

@@ -79,7 +79,9 @@ func (s *Server) SendTraces(ctx context.Context, req *pb.SendTracesRequest) (*pb
 func (s *Server) UploadDataFromPath(ctx context.Context, req *pb.UploadDataFromPathRequest) (
 	*pb.UploadDataFromPathResponse, error,
 ) {
-	s.robot.Logger().Activity("data_upload", "start",
+	// Callers may upload as part of normal operation, so this is a deduplicated diagnostic log
+	// rather than an activity event.
+	s.robot.Logger().Sublogger("networking").Sublogger("audit").Infow("data upload from path requested",
 		append([]any{"path", req.GetPath()}, rdkgrpc.AuditLogFields(ctx)...)...)
 	res, err := s.robot.UploadDataFromPath(ctx, req.GetPath(), req.GetUploadMetadata(), req.Extra.AsMap())
 	if err != nil {
