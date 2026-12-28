@@ -49,23 +49,29 @@ func writeClosedSequence(captureDir string, closed ClosedSequence) error {
 	return nil
 }
 
-// writeSequenceFile marshals sf to JSON and writes it to finalPath atomically (via .tmp +
-// rename) so the sync walker never sees a partial file. Creates the parent dir if needed.
+// writeSequenceFile marshals sf to JSON and writes it to finalPath atomically, so the sync
+// walker never sees a partial file.
 func writeSequenceFile(finalPath string, sf data.SequenceFile) error {
 	bytes, err := json.MarshalIndent(sf, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to marshal sequence: %w", err)
 	}
+	return writeFileAtomic(finalPath, bytes)
+}
+
+// writeFileAtomic writes contents to finalPath atomically (via .tmp + rename), so the file is
+// never partial. Creates the parent dir if needed.
+func writeFileAtomic(finalPath string, contents []byte) error {
 	if err := os.MkdirAll(filepath.Dir(finalPath), 0o700); err != nil {
-		return fmt.Errorf("failed to create sequences dir: %w", err)
+		return fmt.Errorf("failed to create dir: %w", err)
 	}
 	tmpPath := finalPath + ".tmp"
-	if err := os.WriteFile(tmpPath, bytes, 0o600); err != nil {
-		return fmt.Errorf("failed to write sequence tmp file: %w", err)
+	if err := os.WriteFile(tmpPath, contents, 0o600); err != nil {
+		return fmt.Errorf("failed to write tmp file: %w", err)
 	}
 	if err := os.Rename(tmpPath, finalPath); err != nil {
 		_ = os.Remove(tmpPath) //nolint:errcheck
-		return fmt.Errorf("failed to rename sequence tmp file: %w", err)
+		return fmt.Errorf("failed to rename tmp file: %w", err)
 	}
 	return nil
 }

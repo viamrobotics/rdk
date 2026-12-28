@@ -362,7 +362,7 @@ func TestClockSource(t *testing.T) {
 
 		simTimesByCollector := map[string][]time.Duration{}
 		for _, fp := range getAllFilePaths(captureDir) {
-			if filepath.Ext(fp) == data.InProgressCaptureFileExt {
+			if filepath.Ext(fp) != data.CompletedCaptureFileExt {
 				continue
 			}
 			readings, err := data.SensorDataFromCaptureFilePath(fp)

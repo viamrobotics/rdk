@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"math"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -128,11 +130,19 @@ var simClockTestStart = time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
 // when the sim first reports its time.
 func newTestSimClock(t *testing.T, sim *fakeSim) *simClock {
 	t.Helper()
+	return newTestSimClockIn(t, sim, t.TempDir())
+}
+
+// newTestSimClockIn returns a clock following sim that keeps its state in captureDir, as a
+// clock started by a viam-server with that capture directory does. Its wall clock stands still
+// at simClockTestStart.
+func newTestSimClockIn(t *testing.T, sim *fakeSim, captureDir string) *simClock {
+	t.Helper()
 	wallClock := clock.NewMock()
 	wallClock.Set(simClockTestStart)
 	clk := newSimClock(wallClock, logging.NewTestLogger(t))
-	clk.follow(sim)
-	t.Cleanup(func() { clk.follow(nil) })
+	clk.follow(sim, filepath.Join(captureDir, data.CaptureClockStateFile))
+	t.Cleanup(func() { clk.follow(nil, "") })
 	return clk
 }
 
@@ -266,7 +276,7 @@ func TestSimClock(t *testing.T) {
 		newTestTicker(t, clk, 50*time.Millisecond)
 		receive(t, sim.waiting)
 
-		clk.follow(nil)
+		clk.follow(nil, "")
 		sim.mu.Lock()
 		defer sim.mu.Unlock()
 		test.That(t, sim.resumes, test.ShouldEqual, 1)
@@ -282,8 +292,40 @@ func TestSimClock(t *testing.T) {
 		ticker.Stop()
 		receive(t, resuming)
 
-		clk.follow(nil)
+		clk.follow(nil, "")
 		_, paused := sim.state()
 		test.That(t, paused, test.ShouldBeFalse)
+	})
+
+	t.Run("a clock started later carries on after the timestamps of the one before it", func(t *testing.T) {
+		captureDir := t.TempDir()
+		// The wall clock stands still, so the sim's time carries these timestamps ahead of it.
+		// The last reading is never done, as when a viam-server is killed.
+		ticker := newTestTicker(t, newTestSimClockIn(t, newFakeSim(0), captureDir), time.Hour)
+		last := receive(t, ticker.C())
+		for range 2 {
+			ticker.Done()
+			last = receive(t, ticker.C())
+		}
+		test.That(t, last, test.ShouldEqual, simClockTestStart.Add(3*time.Hour))
+
+		ticker = newTestTicker(t, newTestSimClockIn(t, newFakeSim(0), captureDir), time.Hour)
+		test.That(t, receive(t, ticker.C()), test.ShouldHappenAfter, last)
+	})
+
+	t.Run("no timestamp is given out until the clock can save how far its timestamps reach", func(t *testing.T) {
+		// A file where the capture directory should be keeps the clock from saving anything.
+		captureDir := filepath.Join(t.TempDir(), "capture")
+		test.That(t, os.WriteFile(captureDir, nil, 0o600), test.ShouldBeNil)
+		ticker := newTestTicker(t, newTestSimClockIn(t, newFakeSim(0), captureDir), 50*time.Millisecond)
+
+		select {
+		case at := <-ticker.C():
+			t.Fatalf("got timestamp %s that a clock started later could repeat", at)
+		case <-time.After(3 * simClockRetryInterval):
+		}
+
+		test.That(t, os.Remove(captureDir), test.ShouldBeNil)
+		test.That(t, receive(t, ticker.C()), test.ShouldEqual, simClockTestStart.Add(50*time.Millisecond))
 	})
 }

@@ -262,7 +262,7 @@ func (c *Capture) Reconfigure(
 	}
 
 	collection := c.mongoReconfigure(ctx, config.MongoConfig)
-	c.setClockSource(config.ClockSource)
+	c.setClockSource(config.ClockSource, config.CaptureDir)
 	newCollectors := c.newCollectors(collectorConfigsByResource, config, collection)
 	// If a component/method has been removed from the config, close the collector.
 	c.collectorsMu.Lock()
@@ -281,12 +281,13 @@ func (c *Capture) Reconfigure(
 	c.maxCaptureFileSize = config.MaximumCaptureFileSizeBytes
 }
 
-// setClockSource moves capture onto source's simulated time, or back onto the wall clock when
-// source is nil. Collectors built on the other clock are rebuilt by initializeOrUpdateCollector.
-func (c *Capture) setClockSource(source resource.Resource) {
+// setClockSource moves capture onto source's simulated time, with the clock's state kept in
+// captureDir, or back onto the wall clock when source is nil. Collectors built on the other
+// clock are rebuilt by initializeOrUpdateCollector.
+func (c *Capture) setClockSource(source resource.Resource, captureDir string) {
 	if source == nil {
 		if c.simClock != nil {
-			c.simClock.follow(nil)
+			c.simClock.follow(nil, "")
 			c.simClock = nil
 		}
 		return
@@ -294,7 +295,7 @@ func (c *Capture) setClockSource(source resource.Resource) {
 	if c.simClock == nil {
 		c.simClock = newSimClock(c.clk, c.logger)
 	}
-	c.simClock.follow(source)
+	c.simClock.follow(source, filepath.Join(captureDir, data.CaptureClockStateFile))
 }
 
 // Close closes the capture manager.
@@ -304,7 +305,7 @@ func (c *Capture) Close(ctx context.Context) {
 	c.closeCollectors()
 	// The clock is kept so its timeline carries on if capture is enabled again.
 	if c.simClock != nil {
-		c.simClock.follow(nil)
+		c.simClock.follow(nil, "")
 	}
 	c.mongoMU.Lock()
 	defer c.mongoMU.Unlock()

@@ -3,6 +3,7 @@ package capture
 import (
 	"context"
 	"math"
+	"os"
 	"sync"
 	"time"
 
@@ -49,6 +50,10 @@ const (
 	// simClockReleaseTimeout bounds how long a clock that stops following its source waits for
 	// readings in flight, and then for the source to take the resume command.
 	simClockReleaseTimeout = 5 * time.Second
+	// simClockMarkReserve is how far past its latest timestamp a clock sets its mark, so that
+	// it saves the mark once per this much of its timeline and not once per reading. A clock
+	// started later skips the part of it that was not used.
+	simClockMarkReserve = time.Minute
 	// unscheduled is the next reading time of a ticker that has none yet.
 	unscheduled = time.Duration(-1)
 )
@@ -61,24 +66,29 @@ const (
 // is therefore of the instant it is stamped with, and readings due together are of one instant.
 //
 // Timestamps are simulated time laid on a timeline that starts at the wall clock's time when
-// the source first reports its own. For as long as the clock lives the timeline does not go
-// backwards, even when the simulation restarts. Another clock starts another timeline.
+// the source first reports its own. The timeline does not go backwards, even when the
+// simulation restarts. Nor does a clock started later go back over it, however this one
+// stopped: a clock keeps its timestamps before a mark it has saved to a file, and starts its
+// timeline no earlier than the mark it finds there.
 type simClock struct {
 	clk    clock.Clock
 	logger logging.Logger
 
-	// follower paces source. Both are nil while the clock follows nothing. They are only
-	// touched by follow, which is not safe for concurrent use.
-	follower *goutils.StoppableWorkers
-	source   resource.Resource
+	// follower paces source. Both are nil while the clock follows nothing. markPath is the
+	// file the mark is saved to, and markSaved whether it holds mark. They are only touched by
+	// follow, which is not safe for concurrent use, and by the follower.
+	follower  *goutils.StoppableWorkers
+	source    resource.Resource
+	markPath  string
+	markSaved bool
 
+	mu sync.Mutex
 	// simTime is the latest simulated time the source reported, and epoch the timestamp of
-	// simulated time zero, which is the zero time until the source first reports. They are
-	// only touched by the follower.
+	// simulated time zero, which is the zero time until the source first reports.
 	simTime time.Duration
 	epoch   time.Time
-
-	mu      sync.Mutex
+	// mark is later than every timestamp of this clock, and of the clocks whose mark it read.
+	mark    time.Time
 	tickers map[*simTicker]struct{}
 	// inFlight is the number of delivered times whose readings are not done.
 	inFlight int
@@ -154,19 +164,70 @@ func (s *simClock) signalChanged() {
 }
 
 // follow has the clock pace source in place of any source it followed before, and lets that
-// one run on. A nil source stops the clock. Tickers and the timeline carry over.
-func (s *simClock) follow(source resource.Resource) {
-	if source == s.source {
+// one run on. It saves its mark to markPath. A nil source stops the clock. Tickers and the
+// timeline carry over.
+func (s *simClock) follow(source resource.Resource, markPath string) {
+	if source == s.source && markPath == s.markPath {
 		return
 	}
 	if s.follower != nil {
 		s.follower.Stop()
 		s.follower = nil
 	}
-	s.source = source
-	if source != nil {
-		s.follower = goutils.NewBackgroundStoppableWorkers(func(ctx context.Context) { s.run(ctx, source) })
+	s.source, s.markPath = source, markPath
+	if source == nil {
+		return
 	}
+
+	saved := s.readMark()
+	s.mu.Lock()
+	// A later mark the clock already has, from another file, is saved to this one before the
+	// clock gives out another timestamp.
+	s.markSaved = !saved.Before(s.mark)
+	if s.markSaved {
+		s.mark = saved
+	}
+	s.mu.Unlock()
+	s.follower = goutils.NewBackgroundStoppableWorkers(func(ctx context.Context) { s.run(ctx, source) })
+}
+
+// readMark returns the mark saved at markPath, or the zero time if there is none.
+func (s *simClock) readMark() time.Time {
+	saved, err := os.ReadFile(s.markPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return time.Time{}
+	}
+	var mark time.Time
+	if err == nil {
+		mark, err = time.Parse(time.RFC3339Nano, string(saved))
+	}
+	if err != nil {
+		s.logger.Warnw("could not read how far earlier capture timestamps reached; new ones may repeat them",
+			"path", s.markPath, "error", err)
+	}
+	return mark
+}
+
+// now returns the latest time on the timeline: the timestamp of the simulated time the source
+// last reported, which is that of the latest readings. It does not move while nothing is
+// capturing, as the source then runs on unobserved. Until the source first reports, it is the
+// earliest time the timeline can start at.
+func (s *simClock) now() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.epoch.IsZero() {
+		return s.startLocked()
+	}
+	return s.epoch.Add(s.simTime)
+}
+
+// startLocked returns where a timeline that started now would start: at the wall clock's time,
+// or at the mark if earlier timestamps ran ahead of the wall clock.
+func (s *simClock) startLocked() time.Time {
+	if now := s.clk.Now(); now.After(s.mark) {
+		return now
+	}
+	return s.mark
 }
 
 func (s *simClock) run(ctx context.Context, source resource.Resource) {
@@ -176,7 +237,9 @@ func (s *simClock) run(ctx context.Context, source resource.Resource) {
 	// synced is whether the clock knows where source is: paused where it last answered from,
 	// or running to the time last asked for.
 	synced := false
-	failing := false
+	// failing is whether source is not taking the command to pause, and unsaved whether the
+	// mark is not saving. Each is warned of once.
+	failing, unsaved := false, false
 	defer func() {
 		if held {
 			s.release(source)
@@ -241,10 +304,29 @@ func (s *simClock) run(ctx context.Context, source resource.Resource) {
 		}
 		failing = false
 
-		restarted := s.observe(simTime)
 		// A source that reports itself paused short of the time asked for was paused by
 		// something else. Its readings wait until it gets there.
 		arrived := paused && simTime >= target-simTimeTolerance
+		if step && arrived && simTime <= target+simTimeTolerance {
+			// Readings are stamped with exactly the time asked for. A source whose physics
+			// steps do not land on it pauses further past it, and its readings are stamped
+			// with where it really is.
+			simTime = target
+		}
+		restarted, err := s.observe(simTime)
+		if err != nil {
+			if !unsaved {
+				s.logger.Warnw("could not save how far capture timestamps reach; capture waits until it can",
+					"path", s.markPath, "error", err)
+			}
+			unsaved = true
+			if !goutils.SelectContextOrWait(ctx, simClockRetryInterval) {
+				return
+			}
+			continue
+		}
+		unsaved = false
+
 		s.mu.Lock()
 		if restarted {
 			// Every reading time is of the run that ended.
@@ -255,7 +337,7 @@ func (s *simClock) run(ctx context.Context, source resource.Resource) {
 		switch {
 		case !arrived:
 		case step && !restarted:
-			s.deliverLocked(target, simTime)
+			s.deliverLocked(simTime)
 		default:
 			s.scheduleLocked(simTime)
 			synced = true
@@ -290,24 +372,46 @@ func (s *simClock) awaitReadings(ctx context.Context) bool {
 
 // observe moves the timeline to the simulated time source reported. It returns true if that
 // time went backwards, which is a simulation that restarted: the timeline then carries on
-// from where it was, so no timestamp repeats.
-func (s *simClock) observe(simTime time.Duration) bool {
-	if s.epoch.IsZero() {
-		s.epoch = s.clk.Now().Add(-simTime)
-		s.simTime = simTime
+// from where it was, so no timestamp repeats. The timeline only moves once a mark past where
+// it moves to is saved, and observe fails if that could not be.
+func (s *simClock) observe(simTime time.Duration) (bool, error) {
+	s.mu.Lock()
+	epoch, mark, last := s.epoch, s.mark, s.simTime
+	first, restarted := epoch.IsZero(), false
+	switch {
+	case first:
+		epoch = s.startLocked().Add(-simTime)
+	case simTime < last-simTimeTolerance:
+		epoch = epoch.Add(last - simTime)
+		restarted = true
+	default:
+		simTime = max(last, simTime)
+	}
+	s.mu.Unlock()
+
+	saved := s.markSaved
+	if at := epoch.Add(simTime); !at.Before(mark) {
+		mark, saved = at.Add(simClockMarkReserve), false
+	}
+	if !saved {
+		if err := writeFileAtomic(s.markPath, []byte(mark.UTC().Format(time.RFC3339Nano))); err != nil {
+			return false, err
+		}
+		s.markSaved = true
+	}
+
+	s.mu.Lock()
+	s.epoch, s.simTime, s.mark = epoch, simTime, mark
+	s.mu.Unlock()
+	switch {
+	case first:
 		s.logger.Infow("capture is running on the clock source's simulated time",
-			"sim_time_s", simTime.Seconds(), "timestamp", s.epoch.Add(simTime))
-		return false
-	}
-	if simTime < s.simTime-simTimeTolerance {
+			"sim_time_s", simTime.Seconds(), "timestamp", epoch.Add(simTime))
+	case restarted:
 		s.logger.Infow("clock source's simulated time went backwards; capture timestamps carry on from where they were",
-			"from_sim_time_s", s.simTime.Seconds(), "to_sim_time_s", simTime.Seconds())
-		s.epoch = s.epoch.Add(s.simTime - simTime)
-		s.simTime = simTime
-		return true
+			"from_sim_time_s", last.Seconds(), "to_sim_time_s", simTime.Seconds())
 	}
-	s.simTime = max(s.simTime, simTime)
-	return false
+	return restarted, nil
 }
 
 func (s *simClock) allScheduledLocked() bool {
@@ -340,13 +444,9 @@ func (s *simClock) nextDueLocked() time.Duration {
 	return due
 }
 
-// deliverLocked gives every ticker due by target the timestamp of pausedAt, the simulated
-// time source paused at for it. A source whose physics steps do not land on target pauses
-// past it, and the readings are stamped with where it really is.
-func (s *simClock) deliverLocked(target, pausedAt time.Duration) {
-	if pausedAt <= target+simTimeTolerance {
-		pausedAt = target
-	}
+// deliverLocked gives every ticker due by pausedAt, the simulated time source is paused at,
+// the timestamp of that time.
+func (s *simClock) deliverLocked(pausedAt time.Duration) {
 	at := s.epoch.Add(pausedAt)
 	for t := range s.tickers {
 		if t.next == unscheduled || t.next > pausedAt {

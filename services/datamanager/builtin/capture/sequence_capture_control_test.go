@@ -252,3 +252,30 @@ func TestOpenSequenceKey(t *testing.T) {
 		})
 	}
 }
+
+// With a clock source, a sequence starts and ends in the time its readings are stamped with, so
+// it holds the readings taken while it was open however the wall clock moved meanwhile.
+func TestSetActiveSequences_OnSimClock(t *testing.T) {
+	c, wallClock := newCaptureForTest(t)
+	c.setClockSource(newFakeSim(0), c.captureDir)
+	t.Cleanup(func() { c.setClockSource(nil, "") })
+	ticker := c.simClock.NewTicker(50 * time.Millisecond)
+	t.Cleanup(ticker.Stop)
+
+	first := receive(t, ticker.C())
+	c.SetActiveSequences([]datamanager.SequenceReading{
+		sequence([]string{"walking"}, resources("camera-1", "GetImages")),
+	})
+	last := first
+	for range 3 {
+		ticker.Done()
+		last = receive(t, ticker.C())
+	}
+	wallClock.Add(time.Hour)
+	c.SetActiveSequences(nil)
+
+	files := readSeqFiles(t, c)
+	test.That(t, len(files), test.ShouldEqual, 1)
+	test.That(t, files[0].StartTime, test.ShouldEqual, first)
+	test.That(t, files[0].EndTime, test.ShouldEqual, last)
+}
