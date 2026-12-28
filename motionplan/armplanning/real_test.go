@@ -662,7 +662,8 @@ func TestEarlyExitWhenLinearConstraintOutcomeLooksBleak(t *testing.T) {
 
 	_, _, err = PlanMotion(context.Background(), logger, req)
 	test.That(t, err, test.ShouldNotBeNil)
-	test.That(t, err.Error(), test.ShouldEqual, "linear with cbirrt not allowed and no direct solutions found")
+	test.That(t, err.Error(), test.ShouldContainSubstring, "a linear constraint of")
+	test.That(t, err.Error(), test.ShouldContainSubstring, "the direct path to it fails: ")
 }
 
 // registerSingleNodeRoadmap puts a roadmap with exactly one configuration into the process's

@@ -101,3 +101,38 @@ func TestPlanMotionSequenceStopsOnDoneContext(t *testing.T) {
 		}
 	}
 }
+
+// TestPlanMotionSequenceReportsFurthestFailure checks that a sequence names the request it could not
+// get past and why, rather than the request it backtracked to before giving up.
+func TestPlanMotionSequenceReportsFurthestFailure(t *testing.T) {
+	requests := unplannableThirdRequest(t)
+	_, _, reason := PlanMotion(context.Background(), logging.NewTestLogger(t), &PlanRequest{
+		FrameSystem: requests[2].FrameSystem, StartState: requests[0].StartState, PlannerOptions: requests[2].PlannerOptions,
+	})
+	test.That(t, reason, test.ShouldNotBeNil)
+
+	_, _, err := PlanMotionSequence(context.Background(), logging.NewTestLogger(t), requests, nil)
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldEqual, "could not plan request 3/3: "+reason.Error())
+}
+
+// TestPlanMotionSequenceKeepsConstraintFailure checks that callers can still get at the colliding
+// geometries when a request in the middle of a sequence has a goal inside an obstacle.
+func TestPlanMotionSequenceKeepsConstraintFailure(t *testing.T) {
+	requests := unplannableThirdRequest(t)
+	fs := requests[0].FrameSystem
+	end := referenceframe.FrameSystemInputs{"arm": {0.6, 0.3, -0.8, 0, 0.5, 0}}
+	poses, err := end.ComputePoses(fs)
+	test.That(t, err, test.ShouldBeNil)
+	goal := poses["arm"]
+	box, err := spatialmath.NewBox(goal.Pose(), r3.Vector{X: 60, Y: 60, Z: 60}, "shelf")
+	test.That(t, err, test.ShouldBeNil)
+	requests[2].Goals = []*PlanState{NewPlanState(referenceframe.FrameSystemPoses{"arm": goal}, nil)}
+	requests[2].ObstaclesInWorldFrame = referenceframe.NewGeometriesInFrame(referenceframe.World, []spatialmath.Geometry{box})
+
+	_, _, err = PlanMotionSequence(context.Background(), logging.NewTestLogger(t), requests, nil)
+	var constraintErr *IkConstraintError
+	test.That(t, errors.As(err, &constraintErr), test.ShouldBeTrue)
+	test.That(t, err.Error(), test.ShouldContainSubstring, "could not plan request 3/3: ")
+	test.That(t, err.Error(), test.ShouldContainSubstring, "shelf")
+}
