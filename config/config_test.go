@@ -1405,3 +1405,42 @@ func TestRemoteForwardCaller(t *testing.T) {
 		test.That(t, diff.Modified.Remotes[0].ForwardCaller, test.ShouldBeTrue)
 	})
 }
+
+func TestNetworkConfigAllowlistValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		hosts       []string
+		origins     []string
+		errContains string
+	}{
+		{name: "unset"},
+		{
+			name:    "valid",
+			hosts:   []string{"robot.example", "robot"},
+			origins: []string{"https://dashboard.example", "http://dashboard.example:8443", "https://dashboard.example/"},
+		},
+		{name: "empty host", hosts: []string{""}, errContains: "allowed_hosts"},
+		{name: "host with port", hosts: []string{"robot.example:8080"}, errContains: "allowed_hosts"},
+		{name: "host with scheme", hosts: []string{"http://robot.example"}, errContains: "allowed_hosts"},
+		{name: "host with path", hosts: []string{"robot.example/api"}, errContains: "allowed_hosts"},
+		{name: "origin without scheme", origins: []string{"dashboard.example"}, errContains: "allowed_origins"},
+		{name: "origin with path", origins: []string{"https://dashboard.example/app"}, errContains: "allowed_origins"},
+		{name: "origin with query", origins: []string{"https://dashboard.example?x=1"}, errContains: "allowed_origins"},
+		{name: "origin with user", origins: []string{"https://user@dashboard.example"}, errContains: "allowed_origins"},
+		{name: "wildcard origin", origins: []string{"*"}, errContains: "allowed_origins"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			network := config.NetworkConfig{NetworkConfigData: config.NetworkConfigData{
+				AllowedHosts:   tc.hosts,
+				AllowedOrigins: tc.origins,
+			}}
+			err := network.Validate("network")
+			if tc.errContains == "" {
+				test.That(t, err, test.ShouldBeNil)
+				return
+			}
+			test.That(t, err, test.ShouldNotBeNil)
+			test.That(t, err.Error(), test.ShouldContainSubstring, tc.errContains)
+		})
+	}
+}

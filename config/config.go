@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -786,6 +787,19 @@ type NetworkConfigData struct {
 
 	// TrafficTunnelEndpoints are the allowed ports and options for tunneling.
 	TrafficTunnelEndpoints []TrafficTunnelEndpoint `json:"traffic_tunnel_endpoints"`
+
+	// AllowedHosts are additional hostnames, without port, that clients may use to address
+	// the web server when no auth handlers are configured. Such a server only accepts
+	// requests addressed to an IP address, localhost, a .local name or its own FQDN, so
+	// that a web page cannot reach it through DNS rebinding; a server reached by any other
+	// DNS name needs that name listed here. Ignored when auth handlers are configured.
+	AllowedHosts []string `json:"allowed_hosts,omitempty"`
+
+	// AllowedOrigins are additional web origins (e.g. "https://example.com:8443") whose
+	// pages may call the web server when no auth handlers are configured. Such a server
+	// otherwise only accepts browser requests from pages served from the same machine
+	// (localhost or a loopback IP). Ignored when auth handlers are configured.
+	AllowedOrigins []string `json:"allowed_origins,omitempty"`
 }
 
 // MarshalJSON marshals out this config.
@@ -815,6 +829,20 @@ func (nc *NetworkConfig) Validate(path string) error {
 	}
 	if (nc.TLSCertFile == "") != (nc.TLSKeyFile == "") {
 		return resource.NewConfigValidationError(path, errors.New("must provide both tls_cert_file and tls_key_file"))
+	}
+	for _, host := range nc.AllowedHosts {
+		if host == "" || strings.ContainsAny(host, "/: \t") {
+			return resource.NewConfigValidationError(path,
+				errors.Errorf("allowed_hosts entry %q must be a hostname without scheme, port or path", host))
+		}
+	}
+	for _, origin := range nc.AllowedOrigins {
+		parsed, err := url.Parse(origin)
+		if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil ||
+			strings.Trim(parsed.Path, "/") != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+			return resource.NewConfigValidationError(path,
+				errors.Errorf("allowed_origins entry %q must be an origin of the form scheme://host[:port]", origin))
+		}
 	}
 
 	return nc.Sessions.Validate(path + ".sessions")
