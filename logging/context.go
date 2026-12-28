@@ -3,6 +3,9 @@ package logging
 import (
 	"context"
 
+	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	"go.viam.com/utils"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
@@ -46,6 +49,24 @@ func GetName(ctx context.Context) string {
 	}
 
 	return emptyTraceKey
+}
+
+const (
+	traceIDFieldKey = "trace_id"
+	spanIDFieldKey  = "span_id"
+)
+
+func contextFields(ctx context.Context) []zapcore.Field {
+	var fields []zapcore.Field
+	if dbgName := GetName(ctx); dbgName != emptyTraceKey {
+		fields = append(fields, zap.String("traceKey", dbgName))
+	}
+	if spanCtx := trace.SpanContextFromContext(ctx); spanCtx.IsValid() {
+		fields = append(fields,
+			zap.String(traceIDFieldKey, spanCtx.TraceID().String()),
+			zap.String(spanIDFieldKey, spanCtx.SpanID().String()))
+	}
+	return fields
 }
 
 const dtNameMetadataKey = "dtName"
