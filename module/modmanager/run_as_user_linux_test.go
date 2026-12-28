@@ -332,8 +332,10 @@ func TestModManagerRunsModuleAsUser(t *testing.T) {
 	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
 	if err == nil {
 		test.That(t, string(status), test.ShouldContainSubstring, fmt.Sprintf("\nUid:\t%d\t", env.user.uid))
-		exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+		// cmdline rather than the exe link: reading that link needs ptrace access, which root lacks in some containers.
+		cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
 		test.That(t, err, test.ShouldBeNil)
+		exe, _, _ := strings.Cut(string(cmdline), "\x00")
 		test.That(t, exe, test.ShouldEqual, filepath.Join(mod.runAs.packageDir(), "simplemodule"))
 
 		// Device access for a module usually comes from the user's supplementary groups.
