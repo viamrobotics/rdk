@@ -76,6 +76,9 @@ type Config struct {
 	// CaptureControlSensor when set specifies a sensor to poll for dynamic
 	// capture configurations.
 	CaptureControlSensor *CaptureControlSensorConfig `json:"capture_control_sensor,omitempty"`
+	// ClockSource when set names a component whose simulated time capture follows instead
+	// of the wall clock: collectors tick and timestamp by it. Sync stays on the wall clock.
+	ClockSource string `json:"clock_source,omitempty"`
 }
 
 // Validate returns components which will be depended upon weakly due to the above matcher.
