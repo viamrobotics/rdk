@@ -331,35 +331,16 @@ func (svc *webService) ModuleAddresses() config.ParentSockAddrs {
 	return svc.modAddrs
 }
 
-// returns (listener, addr, error).
+const moduleSocketDirMode = os.ModeSticky | 0o733
+
 func (svc *webService) startProtocolModuleParentServer(ctx context.Context, tcpMode bool) error {
 	if tcpMode && svc.tcpModServer != nil || !tcpMode && svc.unixModServer != nil {
 		return errors.New("module service already started")
 	}
 
-	// Create a viam-module-[randomString] temporary directory to store UDS sock files for
-	// modules. The parent sock file, the sock file used by modules to communicate back to
-	// viam-server, will go in here. Modules' sock files, the sock files used by viam-server
-	// to send gRPC requests, will also go here.
-	//
-	// The permissions on this directory are important. Modules sometimes run as different
-	// users than viam-server (usually through a `sudo` in their entrypoint script).
-	// Communication over sock files means that both the viam-server and module users need
-	// to have read and write access to both sides' files. Use file mode 777 (unrestricted)
-	// for this directory and 776 (mostly unrestricted) for the parent socket file created
-	// below (automatically by listening).
-	dir, err := rutils.PlatformMkdirTemp("", "viam-module-*")
-	if err != nil {
-		return errors.WithMessage(err, "could not create module socket directory")
-	}
-	//nolint:gosec
-	err = os.Chmod(dir, 0o777)
-	if err != nil {
-		return errors.WithMessage(err, "could not update permissions on module socket directory")
-	}
-
 	var lis net.Listener
 	var addr string
+	var err error
 	if tcpMode {
 		addr = "127.0.0.1:" + strconv.Itoa(TCPParentPort)
 		//nolint: noctx
@@ -368,6 +349,13 @@ func (svc *webService) startProtocolModuleParentServer(ctx context.Context, tcpM
 			return errors.WithMessage(err, "failed to listen over TCP")
 		}
 	} else {
+		// MkdirTemp creates the directory 0700, so no other user can claim parent.sock
+		// before it is bound.
+		var dir string
+		dir, err = rutils.PlatformMkdirTemp("", "viam-module-*")
+		if err != nil {
+			return errors.WithMessage(err, "could not create module socket directory")
+		}
 		addr, err = module.CreateSocketAddress(dir, "parent")
 		if err != nil {
 			return errors.WithMessage(err, "could not create filepath for parent socket")
@@ -377,10 +365,18 @@ func (svc *webService) startProtocolModuleParentServer(ctx context.Context, tcpM
 		if err != nil {
 			return errors.WithMessage(err, "failed to listen over UDS")
 		}
-		//nolint:gosec
+		// Modules can run as a different user than viam-server (usually through a `sudo` in
+		// their entrypoint script), so the parent socket must be connectable by other users.
+		//nolint:gosec // modules running as other users must connect
 		err = os.Chmod(addr, 0o776)
 		if err != nil {
 			return errors.WithMessage(err, "could not update permissions on parent socket")
+		}
+		// Modules running as other users create their sock files here. The sticky bit stops
+		// them from deleting or replacing sock files they do not own.
+		err = os.Chmod(dir, moduleSocketDirMode)
+		if err != nil {
+			return errors.WithMessage(err, "could not update permissions on module socket directory")
 		}
 	}
 
