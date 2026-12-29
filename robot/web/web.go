@@ -874,8 +874,6 @@ func (svc *webService) initAuthHandlers(listenerTCPAddr *net.TCPAddr, options we
 		rpcOpts = append(rpcOpts, rpc.WithExternalAuthJWKSetTokenVerifier(
 			options.Auth.ExternalAuthConfig.ValidatedKeySet,
 		))
-	} else if options.Managed && len(options.Auth.Handlers) == 0 {
-		svc.logger.Warn("cloud config has no auth handlers and no external auth config; rejecting all requests that need credentials")
 	}
 
 	return rpcOpts, nil
