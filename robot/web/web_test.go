@@ -111,6 +111,10 @@ func TestModule(t *testing.T) {
 		socketDir, err := os.Stat(filepath.Dir(svc.ModuleAddresses().UnixAddr))
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, socketDir.Mode(), test.ShouldEqual, os.ModeDir|os.ModeSticky|0o733)
+
+		parentSock, err := os.Stat(svc.ModuleAddresses().UnixAddr)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, parentSock.Mode(), test.ShouldEqual, os.ModeSocket|0o776)
 	}
 
 	conn1, err := rgrpc.Dial(context.Background(), "unix:"+svc.ModuleAddresses().UnixAddr, logger)

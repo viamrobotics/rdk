@@ -349,8 +349,21 @@ func (svc *webService) startProtocolModuleParentServer(ctx context.Context, tcpM
 			return errors.WithMessage(err, "failed to listen over TCP")
 		}
 	} else {
-		// MkdirTemp creates the directory 0700, so no other user can claim parent.sock
-		// before it is bound.
+		// Create a viam-module-[randomString] temporary directory to store UDS sock files for
+		// modules. The parent sock file, the sock file used by modules to communicate back to
+		// viam-server, will go in here. Modules' sock files, the sock files used by viam-server
+		// to send gRPC requests, will also go here.
+		//
+		// The permissions on this directory are important. Modules sometimes run as different
+		// users than viam-server (usually through a `sudo` in their entrypoint script).
+		// Communication over sock files means that both the viam-server and module users need
+		// to have read and write access to both sides' files, but module users must not be
+		// able to replace sock files they do not own.
+		//
+		// MkdirTemp creates the directory with file mode 700, which stops other users from
+		// claiming the parent sock file before it is bound. Once it is bound, use 776 (mostly
+		// unrestricted) for the parent sock file and sticky 733 for the directory. The sticky
+		// bit limits deleting and renaming a sock file to its owner and viam-server.
 		var dir string
 		dir, err = rutils.PlatformMkdirTemp("", "viam-module-*")
 		if err != nil {
@@ -365,15 +378,11 @@ func (svc *webService) startProtocolModuleParentServer(ctx context.Context, tcpM
 		if err != nil {
 			return errors.WithMessage(err, "failed to listen over UDS")
 		}
-		// Modules can run as a different user than viam-server (usually through a `sudo` in
-		// their entrypoint script), so the parent socket must be connectable by other users.
-		//nolint:gosec // modules running as other users must connect
+		//nolint:gosec
 		err = os.Chmod(addr, 0o776)
 		if err != nil {
 			return errors.WithMessage(err, "could not update permissions on parent socket")
 		}
-		// Modules running as other users create their sock files here. The sticky bit stops
-		// them from deleting or replacing sock files they do not own.
 		err = os.Chmod(dir, moduleSocketDirMode)
 		if err != nil {
 			return errors.WithMessage(err, "could not update permissions on module socket directory")
