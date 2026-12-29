@@ -383,6 +383,48 @@ func TestWebWithAuth(t *testing.T) {
 	}
 }
 
+func TestWebWithoutAuthHandlers(t *testing.T) {
+	logger := logging.NewTestLogger(t)
+	ctx, injectRobot := setupRobotCtx(t)
+
+	for _, tc := range []struct {
+		Case            string
+		Managed         bool
+		ExternalAuth    bool
+		Unauthenticated bool
+	}{
+		{Case: "unmanaged", Unauthenticated: true},
+		{Case: "managed", Managed: true},
+		{Case: "managed with external auth", Managed: true, ExternalAuth: true},
+	} {
+		t.Run(tc.Case, func(t *testing.T) {
+			svc := New(injectRobot, logger)
+
+			options, _, addr := robottestutils.CreateBaseOptionsAndListener(t)
+			options.Managed = tc.Managed
+			options.LocalFQDN = primitive.NewObjectID().Hex()
+			if tc.ExternalAuth {
+				options.Auth.ExternalAuthConfig = &config.ExternalAuthConfig{ValidatedKeySet: jwk.NewSet()}
+			}
+			test.That(t, options.Unauthenticated(), test.ShouldEqual, tc.Unauthenticated)
+
+			test.That(t, svc.Start(ctx, options), test.ShouldBeNil)
+			defer func() {
+				test.That(t, svc.Close(ctx), test.ShouldBeNil)
+			}()
+
+			conn, err := rgrpc.Dial(ctx, addr, logger)
+			if tc.Unauthenticated {
+				test.That(t, err, test.ShouldBeNil)
+				test.That(t, conn.Close(), test.ShouldBeNil)
+				return
+			}
+			test.That(t, err, test.ShouldNotBeNil)
+			test.That(t, err.Error(), test.ShouldContainSubstring, "authentication required")
+		})
+	}
+}
+
 func TestWebWithTLSAuth(t *testing.T) {
 	logger := logging.NewTestLogger(t)
 	ctx, injectRobot := setupRobotCtx(t)

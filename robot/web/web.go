@@ -824,7 +824,7 @@ func (svc *webService) initRPCOptions(listenerTCPAddr *net.TCPAddr, options webo
 func (svc *webService) initAuthHandlers(listenerTCPAddr *net.TCPAddr, options weboptions.Options) ([]rpc.ServerOption, error) {
 	rpcOpts := []rpc.ServerOption{}
 
-	if len(options.Auth.Handlers) == 0 {
+	if options.Unauthenticated() {
 		rpcOpts = append(rpcOpts, rpc.WithUnauthenticated())
 	} else {
 		listenerAddr := listenerTCPAddr.String()
@@ -874,6 +874,8 @@ func (svc *webService) initAuthHandlers(listenerTCPAddr *net.TCPAddr, options we
 		rpcOpts = append(rpcOpts, rpc.WithExternalAuthJWKSetTokenVerifier(
 			options.Auth.ExternalAuthConfig.ValidatedKeySet,
 		))
+	} else if options.Managed && len(options.Auth.Handlers) == 0 {
+		svc.logger.Warn("cloud config has no auth handlers and no external auth config; rejecting all requests that need credentials")
 	}
 
 	return rpcOpts, nil

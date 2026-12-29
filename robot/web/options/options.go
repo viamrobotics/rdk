@@ -136,6 +136,12 @@ func FromConfig(cfg *config.Config) (Options, error) {
 	return options, nil
 }
 
+// Unauthenticated reports whether the web server accepts requests without credentials.
+// A managed machine never does, even when its cloud config carries no auth handlers.
+func (options *Options) Unauthenticated() bool {
+	return !options.Managed && len(options.Auth.Handlers) == 0
+}
+
 // Hosts configurations.
 type Hosts struct {
 	Names    []string
