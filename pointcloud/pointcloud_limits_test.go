@@ -73,9 +73,11 @@ func TestPCDCompressedHugeUncompressedSize(t *testing.T) {
 
 // A sender can pick WIDTH*HEIGHT*12 to match POINTS*stride and declare a matching
 // uncompressedSize, satisfying the points*stride check. The expansion cap is what keeps
-// a 1-byte compressed body from expanding to a 4 GB allocation.
+// a 1-byte compressed body from expanding to a many-megabyte allocation. Keeps points*12
+// well under MaxInt32 so the existing overflow guard doesn't short-circuit the cap check
+// on 32-bit builds.
 func TestPCDCompressedExpansionCapped(t *testing.T) {
-	const points uint64 = 357913941
+	const points uint64 = 1 << 20
 	hdr := pcdHeaderText(points, 1, points, "binary_compressed")
 	var buf bytes.Buffer
 	buf.WriteString(hdr)
