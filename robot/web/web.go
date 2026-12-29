@@ -922,31 +922,31 @@ func (svc *webService) initMux(options weboptions.Options) *goji.Mux {
 
 	// The /debug endpoints are unauthenticated and leak internal details, so they are only
 	// registered with web profile enabled (`enable_web_profile` or `--webprofile`) and only
-	// served to loopback clients.
+	// served to clients on this machine.
 	if options.Pprof {
-		svc.logger.Infof("Web profile enabled; /debug endpoints are served to loopback clients only")
-		mux.HandleFunc(pat.New("/debug/pprof"), loopbackOnly(func(w http.ResponseWriter, r *http.Request) {
+		svc.logger.Infof("Web profile enabled; /debug endpoints are served to local clients only")
+		mux.HandleFunc(pat.New("/debug/pprof"), localOnly(func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/debug/pprof/", http.StatusMovedPermanently)
 		}))
-		mux.HandleFunc(pat.New("/debug/pprof/cmdline"), loopbackOnly(pprof.Cmdline))
-		mux.HandleFunc(pat.New("/debug/pprof/profile"), loopbackOnly(pprof.Profile))
-		mux.HandleFunc(pat.New("/debug/pprof/symbol"), loopbackOnly(pprof.Symbol))
-		mux.HandleFunc(pat.New("/debug/pprof/trace"), loopbackOnly(pprof.Trace))
+		mux.HandleFunc(pat.New("/debug/pprof/cmdline"), localOnly(pprof.Cmdline))
+		mux.HandleFunc(pat.New("/debug/pprof/profile"), localOnly(pprof.Profile))
+		mux.HandleFunc(pat.New("/debug/pprof/symbol"), localOnly(pprof.Symbol))
+		mux.HandleFunc(pat.New("/debug/pprof/trace"), localOnly(pprof.Trace))
 		// pprof.Index serves both the profile listing and the named profiles (goroutine,
 		// heap, ...) that it parses out of the request path, so it must be registered with
 		// a wildcard. Routes are matched in registration order, so it goes after the
 		// handlers above, which pprof.Index does not know how to serve.
-		mux.HandleFunc(pat.New("/debug/pprof/*"), loopbackOnly(pprof.Index))
+		mux.HandleFunc(pat.New("/debug/pprof/*"), localOnly(pprof.Index))
 
 		// serve resource graph visualization
 		// TODO: accept params to display different formats
-		mux.HandleFunc(pat.New("/debug/graph"), loopbackOnly(svc.handleVisualizeResourceGraph))
+		mux.HandleFunc(pat.New("/debug/graph"), localOnly(svc.handleVisualizeResourceGraph))
 	} else {
 		svc.logger.Debugf("Web profile disabled")
 	}
 
-	// serve restart status
-	mux.HandleFunc(pat.New("/restart_status"), svc.handleRestartStatus)
+	// Only for the local viam-agent; the server may listen on non-loopback interfaces.
+	mux.HandleFunc(pat.New("/restart_status"), localOnly(svc.handleRestartStatus))
 
 	prefix := "/viam"
 	addPrefix := func(h http.Handler) http.Handler {
@@ -975,15 +975,11 @@ func (svc *webService) initMux(options weboptions.Options) *goji.Mux {
 	return mux
 }
 
-// loopbackOnly rejects requests that do not come from a loopback address.
-func loopbackOnly(h http.HandlerFunc) http.HandlerFunc {
+// localOnly rejects requests that do not come from this machine.
+func localOnly(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		host, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil {
-			host = r.RemoteAddr
-		}
-		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
-			http.Error(w, "debug endpoints are only served to loopback clients", http.StatusForbidden)
+		if !remoteAddrIsLocal(r.RemoteAddr) {
+			http.Error(w, "only served to clients on this machine", http.StatusForbidden)
 			return
 		}
 		h(w, r)
@@ -1218,14 +1214,7 @@ type RestartStatusResponse struct {
 }
 
 // Handles the `/restart_status` endpoint.
-func (svc *webService) handleRestartStatus(w http.ResponseWriter, r *http.Request) {
-	// Only serve callers on this machine: the endpoint exposes internal details meant
-	// for the local viam-agent only, and the server may listen on non-loopback interfaces.
-	if !remoteAddrIsLocal(r.RemoteAddr) {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-
+func (svc *webService) handleRestartStatus(w http.ResponseWriter, _ *http.Request) {
 	modAddrs := svc.ModuleAddresses()
 	response := RestartStatusResponse{
 		RestartAllowed:            svc.r.RestartAllowed(),

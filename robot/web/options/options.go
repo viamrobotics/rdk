@@ -14,8 +14,8 @@ import (
 // Options are used for configuring the web server.
 type Options struct {
 	// Pprof exposes the debug HTTP endpoints (the pprof profiler and the resource
-	// graph visualization) under /debug, to loopback clients only. These are disabled
-	// by default since they can leak internal details about the robot.
+	// graph visualization) under /debug, to clients on this machine only. These are
+	// disabled by default since they can leak internal details about the robot.
 	Pprof bool
 
 	// StaticHost is a url to use for static assets, like app.viam.com

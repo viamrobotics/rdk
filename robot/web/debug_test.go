@@ -109,18 +109,15 @@ func TestDebugEndpointsGatedByWebProfile(t *testing.T) {
 	})
 }
 
-func TestLoopbackOnly(t *testing.T) {
-	h := loopbackOnly(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+func TestLocalOnly(t *testing.T) {
+	h := localOnly(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	for addr, want := range map[string]int{
-		"127.0.0.1:1234":         http.StatusOK,
-		"127.0.0.2:1234":         http.StatusOK,
-		"[::1]:1234":             http.StatusOK,
-		"192.168.1.5:1234":       http.StatusForbidden,
-		"[fe80::1]:1234":         http.StatusForbidden,
-		"0.0.0.0:1234":           http.StatusForbidden,
-		"[::ffff:10.0.0.1]:1234": http.StatusForbidden,
-		"":                       http.StatusForbidden,
-		"garbage":                http.StatusForbidden,
+		"127.0.0.1:1234":     http.StatusOK,
+		"[::1]:1234":         http.StatusOK,
+		"192.0.2.1:1234":     http.StatusForbidden,
+		"[2001:db8::1]:1234": http.StatusForbidden,
+		"":                   http.StatusForbidden,
+		"garbage":            http.StatusForbidden,
 	} {
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/debug/pprof/", nil)
 		req.RemoteAddr = addr

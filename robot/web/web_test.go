@@ -2007,7 +2007,7 @@ func TestHandleRestartStatus(t *testing.T) {
 		req.RemoteAddr = "127.0.0.1:56789"
 		rec := httptest.NewRecorder()
 
-		svc.handleRestartStatus(rec, req)
+		localOnly(svc.handleRestartStatus)(rec, req)
 
 		res := rec.Result()
 		defer func() { test.That(t, res.Body.Close(), test.ShouldBeNil) }()
@@ -2027,7 +2027,7 @@ func TestHandleRestartStatus(t *testing.T) {
 		req.RemoteAddr = "203.0.113.5:45678"
 		rec := httptest.NewRecorder()
 
-		svc.handleRestartStatus(rec, req)
+		localOnly(svc.handleRestartStatus)(rec, req)
 
 		res := rec.Result()
 		defer func() { test.That(t, res.Body.Close(), test.ShouldBeNil) }()
