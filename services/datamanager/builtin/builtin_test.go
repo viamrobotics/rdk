@@ -11,11 +11,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/benbjohnson/clock"
 	"github.com/pkg/errors"
+	"go.uber.org/zap/zapcore"
 	v1 "go.viam.com/api/app/datasync/v1"
 	"go.viam.com/test"
 	"go.viam.com/utils/rpc"
@@ -1074,8 +1076,12 @@ func TestRenameOrphanedProgFilesToCapture(t *testing.T) {
 // through the test logger after the test that created the service has finished.
 func TestCloseStopsOrphanedProgFileRenameWorker(t *testing.T) {
 	logger := logging.NewTestLogger(t)
+	walk := &blockingWalkAppender{entered: make(chan struct{}), release: make(chan struct{})}
+	logger.AddAppender(walk)
 	captureDir := t.TempDir()
-	createTestFileModifiedAt(t, filepath.Join(captureDir, "top.prog"), processStartTime.Add(-time.Hour))
+	// A .prog file modified after process start makes the walk log the mtime-guard
+	// warning, which blockingWalkAppender holds until released.
+	createTestFileModifiedAt(t, filepath.Join(captureDir, "top.prog"), time.Now())
 
 	r := setupRobot(nil, map[resource.Name]resource.Resource{
 		arm.Named("arm1"): &inject.Arm{
@@ -1092,13 +1098,53 @@ func TestCloseStopsOrphanedProgFileRenameWorker(t *testing.T) {
 	bSvc, err := New(context.Background(), deps, config, datasync.NoOpCloudClientConstructor, logger)
 	test.That(t, err, test.ShouldBeNil)
 	b := bSvc.(*builtIn)
-	worker := b.renameOrphanProgFilesWorker
-	test.That(t, worker, test.ShouldNotBeNil)
 
-	test.That(t, b.Close(context.Background()), test.ShouldBeNil)
+	select {
+	case <-walk.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for the orphaned .prog file walk to start")
+	}
 
-	// Stop cancels the worker context and waits for the goroutine to return.
-	test.That(t, worker.Context().Err(), test.ShouldBeError, context.Canceled)
+	closeErr := make(chan error, 1)
+	go func() { closeErr <- b.Close(context.Background()) }()
+
+	select {
+	case <-closeErr:
+		t.Fatal("Close returned while the orphaned .prog file walk was still running")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(walk.release)
+	select {
+	case err := <-closeErr:
+		test.That(t, err, test.ShouldBeNil)
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for Close to return")
+	}
+	test.That(t, walk.finished.Load(), test.ShouldBeTrue)
+}
+
+// blockingWalkAppender blocks the orphaned .prog file walk on its mtime-guard warning
+// until release is closed, and records whether the walk reached its final log line.
+type blockingWalkAppender struct {
+	entered  chan struct{}
+	release  chan struct{}
+	finished atomic.Bool
+}
+
+func (a *blockingWalkAppender) Write(entry zapcore.Entry, _ []zapcore.Field) error {
+	switch {
+	case strings.HasPrefix(entry.Message, "skipping .prog file modified after process start"):
+		close(a.entered)
+		<-a.release
+	case strings.HasPrefix(entry.Message, "finished renaming orphaned .prog files"):
+		a.finished.Store(true)
+	}
+	return nil
+}
+
+func (a *blockingWalkAppender) Sync() error {
+	return nil
 }
 
 // createTestFileModifiedAt creates a file (and any missing parent directories) with

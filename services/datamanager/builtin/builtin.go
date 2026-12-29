@@ -153,11 +153,17 @@ func (b *builtIn) Close(ctx context.Context) error {
 	defer b.logger.Info("Close END")
 
 	b.stopCaptureControlPoller()
+
+	// Stopped outside b.mu so a slow filesystem operation in the walk cannot block Sync or Reconfigure.
+	b.mu.Lock()
+	renameWorker := b.renameOrphanProgFilesWorker
+	b.mu.Unlock()
+	if renameWorker != nil {
+		renameWorker.Stop()
+	}
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.renameOrphanProgFilesWorker != nil {
-		b.renameOrphanProgFilesWorker.Stop()
-	}
 	b.diskSummaryTracker.close()
 	b.capture.Close(ctx)
 	b.sync.Close()
@@ -246,8 +252,7 @@ func (b *builtIn) BuiltInReconfigure(ctx context.Context, deps resource.Dependen
 	// (crash, power loss, kill) to .capture so sync uploads them. Runs async so
 	// a large capture directory does not stall Reconfigure; the mtime guard
 	// makes this safe — any .prog file written after process start belongs to a
-	// live collector and is skipped. Close stops and waits for the worker so it
-	// can never outlive the service.
+	// live collector and is skipped.
 	b.renameOrphanProgFilesOnce.Do(func() {
 		b.renameOrphanProgFilesWorker = goutils.NewBackgroundStoppableWorkers(func(ctx context.Context) {
 			renameOrphanedProgFilesToCapture(ctx, captureConfig.CaptureDir, b.logger)
