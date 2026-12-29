@@ -80,10 +80,20 @@ func TestRemoteHonorsStreamCheck(t *testing.T) {
 		test.That(t, server.remoteHonorsStreamCheck(ctx, "c", &versionRobot{version: "dev-unknown"}), test.ShouldBeTrue)
 	})
 
-	t.Run("a remote whose version can't be read is asked", func(t *testing.T) {
+	t.Run("a remote that denies GetVersion is old and not asked", func(t *testing.T) {
 		server := newServer(t)
 		rr := &versionRobot{err: status.Error(codes.PermissionDenied, "no GetVersion grant")}
+		test.That(t, server.remoteHonorsStreamCheck(ctx, "b", rr), test.ShouldBeFalse)
+		test.That(t, server.remoteHonorsStreamCheck(ctx, "b", rr), test.ShouldBeFalse)
+		test.That(t, rr.calls, test.ShouldEqual, 1)
+	})
+
+	t.Run("a remote whose version can't be read otherwise is asked", func(t *testing.T) {
+		server := newServer(t)
+		rr := &versionRobot{err: status.Error(codes.Unavailable, "reconnecting")}
 		test.That(t, server.remoteHonorsStreamCheck(ctx, "b", rr), test.ShouldBeTrue)
+		rr.err = context.DeadlineExceeded
+		test.That(t, server.remoteHonorsStreamCheck(ctx, "c", rr), test.ShouldBeTrue)
 	})
 
 	t.Run("an expired answer is refreshed", func(t *testing.T) {

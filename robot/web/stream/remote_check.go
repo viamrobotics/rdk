@@ -61,6 +61,7 @@ func versionHonorsStreamCheck(version string) bool {
 
 type remoteVersionCheck struct {
 	honors    bool
+	denied    bool
 	errored   bool
 	checkedAt time.Time
 }
@@ -78,13 +79,22 @@ func (server *Server) remoteHonorsStreamCheck(ctx context.Context, remote string
 	defer cancel()
 	check := remoteVersionCheck{honors: true, checkedAt: time.Now()}
 	version, err := rr.Version(ctx)
-	if err != nil {
+	switch {
+	case status.Code(err) == codes.PermissionDenied:
+		// GetVersion is exempt from user_permissions in every release that honors the check-only
+		// header, so only an older remote can deny it.
+		check.honors = false
+		check.denied = true
+	case err != nil:
 		check.errored = true
-	} else {
+	default:
 		check.honors = versionHonorsStreamCheck(version.Version)
 	}
-	if !ok || cached.honors != check.honors || cached.errored != check.errored {
+	if !ok || cached.honors != check.honors || cached.denied != check.denied || cached.errored != check.errored {
 		switch {
+		case check.denied:
+			server.logger.Warnw("Remote denied GetVersion, so it predates per-viewer stream checks; viewers of its "+
+				"cameras are not checked against its user_permissions", "remote", remote)
 		case check.errored:
 			server.logger.Warnw("Could not read remote's version; asking it to check viewers of its cameras anyway",
 				"remote", remote, "error", err)
