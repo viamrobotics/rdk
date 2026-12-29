@@ -6,10 +6,13 @@ import (
 	"io"
 	"io/fs"
 	"math"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/viamrobotics/webrtc/v3"
 	"go.uber.org/multierr"
 	commonpb "go.viam.com/api/common/v1"
@@ -19,6 +22,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	rdkgrpc "go.viam.com/rdk/grpc"
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/protoutils"
 	"go.viam.com/rdk/resource"
@@ -40,6 +44,46 @@ func NewRPCServiceServer(coll resource.APIResourceGetter[Service], logger loggin
 		logger = logger.Sublogger("shell")
 	}
 	return &serviceServer{coll: coll, logger: logger}
+}
+
+// Activity names of the audit events emitted for access through the shell service.
+const (
+	shellActivity    = "shell"
+	fileCopyActivity = "file_copy"
+)
+
+// audit records one use of the shell service as activity events that share an ID and the identity
+// of the caller, so that the events of a single shell session or file copy can be paired and
+// attributed.
+type audit struct {
+	logger   logging.Logger
+	activity string
+	fields   []any
+	start    time.Time
+}
+
+// newAudit starts the audit of a request to the shell service named name made with ctx.
+func (server *serviceServer) newAudit(ctx context.Context, activity, name string) *audit {
+	fields := append([]any{"audit_id", uuid.NewString(), "name", name}, rdkgrpc.AuditLogFields(ctx)...)
+	return &audit{logger: server.logger, activity: activity, fields: fields, start: time.Now()}
+}
+
+func (a *audit) event(event string, keysAndValues ...any) {
+	if a.logger == nil {
+		return
+	}
+	a.logger.Activity(a.activity, event, append(slices.Clip(a.fields), keysAndValues...)...)
+}
+
+// end emits the terminal event of the audit: failEvent with the error if err is set, otherwise
+// okEvent.
+func (a *audit) end(okEvent, failEvent string, err error, keysAndValues ...any) {
+	keysAndValues = append(keysAndValues, "duration_s", math.Round(time.Since(a.start).Seconds()*1000)/1000)
+	if err != nil {
+		a.event(failEvent, append(keysAndValues, "error", err.Error())...)
+		return
+	}
+	a.event(okEvent, keysAndValues...)
 }
 
 // copyTransportSnapshot reads the WebRTC/SCTP transport state for the connection serving ctx, if
@@ -99,15 +143,29 @@ func (server *serviceServer) logCopySummary(
 func (server *serviceServer) Shell(srv pb.ShellService_ShellServer) (retErr error) {
 	firstMsg := true
 	req, err := srv.Recv()
-	errTemp := err
+	if err != nil {
+		return err
+	}
 	svc, err := server.coll.Resource(req.Name)
 	if err != nil {
 		return err
 	}
+	shellAudit := server.newAudit(srv.Context(), shellActivity, req.Name)
 	input, oobInput, output, err := svc.Shell(srv.Context(), req.Extra.AsMap())
 	if err != nil {
+		shellAudit.end("", "fail", err)
 		return err
 	}
+	shellAudit.event("open")
+	var bytesIn, bytesOut atomic.Uint64
+	defer func() {
+		closeErr := retErr
+		if closeErr != nil && isClientGone(srv.Context(), closeErr) {
+			// The caller hanging up is how most sessions end, not a failure of the session.
+			closeErr = nil
+		}
+		shellAudit.end("close", "close", closeErr, "bytes_in", bytesIn.Load(), "bytes_out", bytesOut.Load())
+	}()
 
 	inDone := make(chan error)
 	outDone := make(chan struct{})
@@ -121,7 +179,7 @@ func (server *serviceServer) Shell(srv pb.ShellService_ShellServer) (retErr erro
 		for {
 			if firstMsg {
 				firstMsg = false
-				err = errTemp
+				err = nil
 				req.Extra = nil
 			} else {
 				req, err = srv.Recv()
@@ -153,6 +211,7 @@ func (server *serviceServer) Shell(srv pb.ShellService_ShellServer) (retErr erro
 				continue
 			}
 
+			bytesIn.Add(uint64(len(req.DataIn)))
 			select {
 			case input <- req.DataIn:
 			case <-outDone:
@@ -170,6 +229,7 @@ func (server *serviceServer) Shell(srv pb.ShellService_ShellServer) (retErr erro
 		select {
 		case out, ok := <-output:
 			if ok {
+				bytesOut.Add(uint64(len(out.Output) + len(out.Error)))
 				if err := srv.Send(&pb.ShellResponse{
 					DataOut: out.Output,
 					DataErr: out.Error,
@@ -221,14 +281,23 @@ func (server *serviceServer) CopyFilesToMachine(srv pb.ShellService_CopyFilesToM
 	if err != nil {
 		return err
 	}
+	sourceType := CopyFilesSourceTypeFromProto(md.Metadata.SourceType)
+	copyAudit := server.newAudit(srv.Context(), fileCopyActivity, md.Metadata.Name)
+	copyAudit.event("start",
+		"direction", "to_machine",
+		"target", md.Metadata.Destination,
+		"source_type", md.Metadata.SourceType.String(),
+		"preserve", md.Metadata.Preserve,
+	)
 	fileCopier, err := svc.CopyFilesToMachine(
 		srv.Context(),
-		CopyFilesSourceTypeFromProto(md.Metadata.SourceType),
+		sourceType,
 		md.Metadata.Destination,
 		md.Metadata.Preserve,
 		md.Metadata.Extra.AsMap(),
 	)
 	if err != nil {
+		copyAudit.end("", "fail", err)
 		var pathErr *fs.PathError
 		var errno syscall.Errno
 		if errors.As(err, &pathErr) && errors.As(pathErr.Err, &errno) && errno == syscall.EACCES {
@@ -256,6 +325,7 @@ func (server *serviceServer) CopyFilesToMachine(srv pb.ShellService_CopyFilesToM
 	_, _, receivedAfter, okAfter := copyTransportSnapshot(srv.Context())
 	server.logCopySummary("to_machine", md.Metadata.Destination, md.Metadata.Preserve, time.Since(start),
 		connID, receivedAfter-receivedBefore, okBefore && okAfter, copyErr)
+	copyAudit.end("complete", "fail", copyErr)
 	return copyErr
 }
 
@@ -276,6 +346,14 @@ func (server *serviceServer) CopyFilesFromMachine(srv pb.ShellService_CopyFilesF
 		return err
 	}
 
+	copyAudit := server.newAudit(srv.Context(), fileCopyActivity, md.Metadata.Name)
+	copyAudit.event("start",
+		"direction", "from_machine",
+		"target", strings.Join(md.Metadata.Paths, ","),
+		"allow_recursion", md.Metadata.AllowRecursion,
+		"preserve", md.Metadata.Preserve,
+	)
+
 	start := time.Now()
 	connID, sentBefore, _, okBefore := copyTransportSnapshot(srv.Context())
 	copyErr := svc.CopyFilesFromMachine(
@@ -289,6 +367,7 @@ func (server *serviceServer) CopyFilesFromMachine(srv pb.ShellService_CopyFilesF
 	_, sentAfter, _, okAfter := copyTransportSnapshot(srv.Context())
 	server.logCopySummary("from_machine", strings.Join(md.Metadata.Paths, ","), md.Metadata.Preserve, time.Since(start),
 		connID, sentAfter-sentBefore, okBefore && okAfter, copyErr)
+	copyAudit.end("complete", "fail", copyErr)
 	return copyErr
 }
 

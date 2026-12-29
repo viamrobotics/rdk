@@ -3,11 +3,13 @@ package grpc
 import (
 	"context"
 	"fmt"
+	"net"
 	"testing"
 
 	"go.viam.com/test"
 	"go.viam.com/utils/rpc"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
 )
 
 func incomingWithProxyCallers(labels ...string) context.Context {
@@ -61,4 +63,65 @@ func TestCallerFromContext(t *testing.T) {
 			test.That(t, caller.Identity, test.ShouldResemble, machine)
 		})
 	}
+}
+
+func logFieldMap(t *testing.T, fields []any) map[string]any {
+	t.Helper()
+	test.That(t, len(fields)%2, test.ShouldEqual, 0)
+	m := map[string]any{}
+	for i := 0; i < len(fields); i += 2 {
+		key, ok := fields[i].(string)
+		test.That(t, ok, test.ShouldBeTrue)
+		m[key] = fields[i+1]
+	}
+	return m
+}
+
+func TestAuditLogFields(t *testing.T) {
+	t.Run("unauthenticated", func(t *testing.T) {
+		fields := logFieldMap(t, AuditLogFields(context.Background()))
+		test.That(t, fields, test.ShouldResemble, map[string]any{
+			"auth_type":       "unauthenticated",
+			"auth_id":         "",
+			"connection_type": "unknown",
+		})
+	})
+
+	t.Run("api key over grpc", func(t *testing.T) {
+		ctx := rpc.ContextWithAuthEntity(context.Background(), rpc.EntityInfo{Entity: "key-1"})
+		ctx = peer.NewContext(ctx, &peer.Peer{Addr: &net.TCPAddr{IP: net.IPv4(10, 0, 0, 7), Port: 4321}})
+		fields := logFieldMap(t, AuditLogFields(ctx))
+		test.That(t, fields, test.ShouldResemble, map[string]any{
+			"auth_type":       AuthTypeAPIKeyID,
+			"auth_id":         "key-1",
+			"connection_type": "grpc",
+			"remote_address":  "10.0.0.7:4321",
+		})
+	})
+
+	t.Run("app user with e-mail", func(t *testing.T) {
+		ctx := rpc.ContextWithAuthEntity(context.Background(), rpc.EntityInfo{
+			Entity:       "fusionauth-subject",
+			AuthMetadata: map[string]string{"app_user_id": "u1", "email": "someone@example.com"},
+		})
+		fields := logFieldMap(t, AuditLogFields(ctx))
+		test.That(t, fields["auth_type"], test.ShouldEqual, AuthTypeAppUserID)
+		test.That(t, fields["auth_id"], test.ShouldEqual, "u1")
+		test.That(t, fields["email"], test.ShouldEqual, "someone@example.com")
+	})
+
+	t.Run("proxy callers", func(t *testing.T) {
+		fields := logFieldMap(t, AuditLogFields(incomingWithProxyCallers("app-user-id/u1", "api-key-id/k1")))
+		test.That(t, fields["auth_id"], test.ShouldEqual, "machine-key")
+		test.That(t, fields["proxy_callers"], test.ShouldResemble, []string{"app-user-id/u1", "api-key-id/k1"})
+		_, invalid := fields["invalid_proxy_callers"]
+		test.That(t, invalid, test.ShouldBeFalse)
+	})
+
+	t.Run("malformed proxy caller", func(t *testing.T) {
+		fields := logFieldMap(t, AuditLogFields(incomingWithProxyCallers("not-a-label")))
+		test.That(t, fields["auth_id"], test.ShouldEqual, "machine-key")
+		test.That(t, fields["invalid_proxy_callers"], test.ShouldEqual, true)
+		test.That(t, fields["proxy_callers_error"], test.ShouldContainSubstring, "not-a-label")
+	})
 }

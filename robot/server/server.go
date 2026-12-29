@@ -8,7 +8,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -25,6 +27,7 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	rdkgrpc "go.viam.com/rdk/grpc"
 	"go.viam.com/rdk/logging"
 	modulestatus "go.viam.com/rdk/module/status"
 	"go.viam.com/rdk/operation"
@@ -76,6 +79,10 @@ func (s *Server) SendTraces(ctx context.Context, req *pb.SendTracesRequest) (*pb
 func (s *Server) UploadDataFromPath(ctx context.Context, req *pb.UploadDataFromPathRequest) (
 	*pb.UploadDataFromPathResponse, error,
 ) {
+	// Callers may upload as part of normal operation, so this is a deduplicated diagnostic log
+	// rather than an activity event.
+	s.robot.Logger().Sublogger("networking").Sublogger("audit").Infow("data upload from path requested",
+		append([]any{"path", req.GetPath()}, rdkgrpc.AuditLogFields(ctx)...)...)
 	res, err := s.robot.UploadDataFromPath(ctx, req.GetPath(), req.GetUploadMetadata(), req.Extra.AsMap())
 	if err != nil {
 		return nil, err
@@ -94,6 +101,16 @@ func (s *Server) Tunnel(srv pb.RobotService_TunnelServer) error {
 	req, err := srv.Recv()
 	if err != nil {
 		return fmt.Errorf("failed to receive first message from stream: %w", err)
+	}
+
+	logger := s.robot.Logger()
+	start := time.Now()
+	auditFields := append(
+		[]any{"audit_id", uuid.NewString(), "port", int(req.DestinationPort)},
+		rdkgrpc.AuditLogFields(srv.Context())...,
+	)
+	audit := func(event string, keysAndValues ...any) {
+		logger.Activity("tunnel", event, append(slices.Clip(auditFields), keysAndValues...)...)
 	}
 
 	dialTimeout := defaultTunnelConnectionTimeout
@@ -115,18 +132,21 @@ func (s *Server) Tunnel(srv pb.RobotService_TunnelServer) error {
 		}
 	}
 	if !destAllowed {
+		audit("reject", "reason", "port is not a configured traffic tunnel endpoint")
 		return fmt.Errorf("tunnel not available at port %d", req.DestinationPort)
 	}
 
 	dest := strconv.Itoa(int(req.DestinationPort))
 
-	s.robot.Logger().CInfow(srv.Context(), "dialing to destination port", "port", dest, "timeout", dialTimeout)
+	logger.CInfow(srv.Context(), "dialing to destination port", "port", dest, "timeout", dialTimeout)
 	//nolint: noctx
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", dest), dialTimeout)
 	if err != nil {
+		audit("fail", "error", err.Error())
 		return fmt.Errorf("failed to dial to destination port %v: %w", dest, err)
 	}
-	s.robot.Logger().CInfow(srv.Context(), "successfully dialed to destination port, creating tunnel", "port", dest)
+	logger.CInfow(srv.Context(), "successfully dialed to destination port, creating tunnel", "port", dest)
+	audit("open")
 
 	var (
 		wg              sync.WaitGroup
@@ -158,8 +178,14 @@ func (s *Server) Tunnel(srv pb.RobotService_TunnelServer) error {
 	close(connClosed)
 	err = conn.Close()
 	wg.Wait()
-	s.robot.Logger().CInfow(srv.Context(), "tunnel to client closed", "port", dest)
-	return errors.Join(err, readerSenderErr, recvWriterErr)
+	logger.CInfow(srv.Context(), "tunnel to client closed", "port", dest)
+	err = errors.Join(err, readerSenderErr, recvWriterErr)
+	closeFields := []any{"duration_s", math.Round(time.Since(start).Seconds()*1000) / 1000}
+	if err != nil {
+		closeFields = append(closeFields, "error", err.Error())
+	}
+	audit("close", closeFields...)
+	return err
 }
 
 // ListTunnels lists all available tunnels on the server.

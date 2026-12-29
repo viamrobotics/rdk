@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"go.viam.com/utils/rpc"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -65,4 +66,46 @@ func (c Caller) ProxyCallerLabels() []string {
 		}
 	}
 	return labels
+}
+
+// LogFields returns structured log fields identifying the caller: the connection's authorization
+// method (type and ID, plus e-mail for an app-user-id caller) and any labeled proxy callers.
+func (c Caller) LogFields() []any {
+	fields := []any{"auth_type", c.Identity.AuthType(), "auth_id", c.Identity.AuthID()}
+	if c.Identity.Email != "" {
+		fields = append(fields, "email", c.Identity.Email)
+	}
+	if len(c.ProxyCallers) > 0 {
+		fields = append(fields, "proxy_callers", c.ProxyCallerLabels())
+	}
+	if c.InvalidProxyCallers {
+		fields = append(fields, "invalid_proxy_callers", true)
+	}
+	return fields
+}
+
+// AuditLogFields returns structured log fields recording who made the request carried by ctx and
+// over what connection, for logging access to sensitive functionality such as shells and tunnels.
+// An unauthenticated caller is still recorded, by its connection alone.
+func AuditLogFields(ctx context.Context) []any {
+	caller, err := CallerFromContext(ctx)
+	fields := caller.LogFields()
+	if err != nil {
+		fields = append(fields, "proxy_callers_error", err.Error())
+	}
+
+	info := rpc.PeerConnectionInfoFromContext(ctx)
+	connType := "unknown"
+	switch info.ConnectionType {
+	case rpc.PeerConnectionTypeGRPC:
+		connType = "grpc"
+	case rpc.PeerConnectionTypeWebRTC:
+		connType = "webrtc"
+	case rpc.PeerConnectionTypeUnknown:
+	}
+	fields = append(fields, "connection_type", connType)
+	if info.RemoteAddress != "" {
+		fields = append(fields, "remote_address", info.RemoteAddress)
+	}
+	return fields
 }

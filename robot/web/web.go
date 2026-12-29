@@ -139,6 +139,7 @@ type webService struct {
 	modWorkers   sync.WaitGroup
 
 	requestCounter     RequestCounter
+	connLogger         *connectionLogger
 	proxyCallerStats   *ProxyCallerStats
 	modPeerConnTracker *grpc.ModPeerConnTracker
 
@@ -250,6 +251,7 @@ func New(r robot.LocalRobot, logger logging.Logger, opts ...Option) Service {
 		modPeerConnTracker: grpc.NewModPeerConnTracker(),
 		opts:               wOpts,
 		requestCounter:     RequestCounter{logger: logger},
+		connLogger:         newConnectionLogger(logger.Sublogger("networking").Sublogger("connections")),
 		proxyCallerStats:   newProxyCallerStats(logger),
 	}
 	webSvc.requestCounter.ensureLimit()
@@ -753,6 +755,10 @@ func (svc *webService) initRPCOptions(listenerTCPAddr *net.TCPAddr, options webo
 	streamInterceptors = append(streamInterceptors, svc.requestCounter.StreamInterceptor)
 
 	unaryInterceptors = append(unaryInterceptors, grpc.ResourceNameTaggingUnaryServerInterceptor)
+
+	// Ahead of user_permissions so that a caller it denies is still recorded as having connected.
+	unaryInterceptors = append(unaryInterceptors, svc.connLogger.unaryInterceptor)
+	streamInterceptors = append(streamInterceptors, svc.connLogger.streamInterceptor)
 
 	svc.seedUserPermissions(options.Auth.UserPermissions)
 	unaryInterceptors = append(unaryInterceptors, svc.userPermsUnaryInterceptor)

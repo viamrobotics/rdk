@@ -21,6 +21,7 @@ import (
 	pb "go.viam.com/api/robot/v1"
 	"go.viam.com/test"
 	utilsproto "go.viam.com/utils/protoutils"
+	"go.viam.com/utils/rpc"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -820,8 +821,11 @@ func TestServer(t *testing.T) {
 	})
 
 	t.Run("UploadDataFromPath", func(t *testing.T) {
-		injectRobot := &inject.Robot{}
+		logger, logs := logging.NewObservedTestLogger(t)
+		activityLogs := logging.NewObservedActivityLogger(t, logger)
+		injectRobot := &inject.Robot{LoggerFunc: func() logging.Logger { return logger }}
 		server := server.New(injectRobot)
+		ctx := rpc.ContextWithAuthEntity(context.Background(), rpc.EntityInfo{Entity: "key-1"})
 
 		ext, err := utilsproto.StructToStructPb(map[string]interface{}{"foo": "bar"})
 		test.That(t, err, test.ShouldBeNil)
@@ -842,7 +846,7 @@ func TestServer(t *testing.T) {
 			}, nil
 		}
 
-		resp, err := server.UploadDataFromPath(context.Background(), &pb.UploadDataFromPathRequest{
+		resp, err := server.UploadDataFromPath(ctx, &pb.UploadDataFromPathRequest{
 			Path:           "/data/foo",
 			UploadMetadata: &datasyncpb.UploadMetadata{Tags: []string{"tag1"}},
 			Extra:          ext,
@@ -854,13 +858,23 @@ func TestServer(t *testing.T) {
 		test.That(t, resp.GetBytesTotal(), test.ShouldEqual, uint64(512))
 		test.That(t, resp.GetIds(), test.ShouldResemble, []string{"a", "b"})
 
+		// the request is logged with its caller, on the diagnostic audit logger and not as activity.
+		audits := logs.FilterMessage("data upload from path requested").All()
+		test.That(t, audits, test.ShouldHaveLength, 1)
+		test.That(t, audits[0].LoggerName, test.ShouldEndWith, ".networking.audit")
+		fields := audits[0].ContextMap()
+		test.That(t, fields["path"], test.ShouldEqual, "/data/foo")
+		test.That(t, fields["auth_type"], test.ShouldEqual, "api-key-id")
+		test.That(t, fields["auth_id"], test.ShouldEqual, "key-1")
+		test.That(t, activityLogs.All(), test.ShouldBeEmpty)
+
 		// error is surfaced to the caller.
 		injectRobot.UploadDataFromPathFunc = func(
 			ctx context.Context, path string, md *datasyncpb.UploadMetadata, extra map[string]interface{},
 		) (robot.UploadDataFromPathResult, error) {
 			return robot.UploadDataFromPathResult{}, errors.New("no data manager service configured")
 		}
-		_, err = server.UploadDataFromPath(context.Background(), &pb.UploadDataFromPathRequest{Path: "/data/foo"})
+		_, err = server.UploadDataFromPath(ctx, &pb.UploadDataFromPathRequest{Path: "/data/foo"})
 		test.That(t, err, test.ShouldNotBeNil)
 		test.That(t, err.Error(), test.ShouldContainSubstring, "no data manager")
 	})
