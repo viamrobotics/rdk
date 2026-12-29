@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -1304,11 +1305,9 @@ func TestDataSyncClient(t *testing.T) {
 			FileExtension:    &fileExt,
 			Tags:             tags,
 		}
-		// Create a temporary file for testing
 		tempContent := []byte("test file content")
-		tempFile, err := os.CreateTemp(t.TempDir(), "test-upload-*.txt")
-		test.That(t, err, test.ShouldBeNil)
-		defer os.Remove(tempFile.Name())
+		tempFilePath := filepath.Join(t.TempDir(), "test-upload.txt")
+		test.That(t, os.WriteFile(tempFilePath, tempContent, 0o600), test.ShouldBeNil)
 		// Mock implementation of the streaming client.
 		//nolint:dupl
 		mockStream := &inject.DataSyncServiceFileUploadClient{
@@ -1344,7 +1343,7 @@ func TestDataSyncClient(t *testing.T) {
 		) (syncPb.DataSyncService_FileUploadClient, error) {
 			return mockStream, nil
 		}
-		resp, err := client.FileUploadFromPath(context.Background(), partID, tempFile.Name(), &options)
+		resp, err := client.FileUploadFromPath(context.Background(), partID, tempFilePath, &options)
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, resp, test.ShouldEqual, binaryDataID)
 	})

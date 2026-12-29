@@ -335,9 +335,11 @@ func unpackFile(ctx context.Context, logger logging.Logger, fromFile, toDir stri
 				return fmt.Errorf("failed to create file %q %w", path, err)
 			}
 			if _, err := io.Copy(outFile, tarReader); err != nil && !errors.Is(err, io.EOF) { //nolint:gosec
+				utils.UncheckedError(outFile.Close())
 				return fmt.Errorf("failed to copy file %q %w", path, err)
 			}
 			if err := outFile.Sync(); err != nil {
+				utils.UncheckedError(outFile.Close())
 				return fmt.Errorf("failed to sync %q %w", path, err)
 			}
 			utils.UncheckedError(outFile.Close())
@@ -580,14 +582,14 @@ func writeStatusFile(pkg config.PackageConfig, statusFile packageSyncFile, packa
 	if err != nil {
 		return fmt.Errorf("failed to create %q %w", syncFileName, err)
 	}
+	defer utils.UncheckedErrorFunc(syncFile.Close)
 	if _, err := syncFile.Write(statusFileBytes); err != nil {
 		return fmt.Errorf("failed to write syncfile to %q %w", syncFileName, err)
 	}
 	if err := syncFile.Sync(); err != nil {
 		return fmt.Errorf("failed to sync %q %w", syncFileName, err)
 	}
-
-	return nil
+	return syncFile.Close()
 }
 
 // starts a goroutine that watches `dest` file size, logs progress until `dest` no longer exists or `done` is closed.

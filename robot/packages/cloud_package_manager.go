@@ -611,8 +611,9 @@ func (m *cloudManager) downloadFileWithChecksum(
 	if err != nil {
 		return "", "", err
 	}
-	defer utils.UncheckedErrorFunc(destFile.Close)
 	downloadedBytes, err := io.Copy(hash, destFile)
+	// Close before the mismatch path removes downloadPath; Windows can't delete an open file.
+	utils.UncheckedError(destFile.Close())
 	if err != nil {
 		return "", "", err
 	}
@@ -676,7 +677,8 @@ func crc32Hash() hash.Hash32 {
 }
 
 func safeLink(parent, link string) (string, error) {
-	if filepath.IsAbs(link) {
+	// On Windows, "/x" isn't IsAbs but still resolves against the drive root.
+	if filepath.IsAbs(link) || filepath.VolumeName(link) != "" || strings.HasPrefix(filepath.ToSlash(link), "/") {
 		return link, fmt.Errorf("cannot link '%s' to '%s', symlink target '%s' cannot be an absolute path", link, parent, link)
 	}
 

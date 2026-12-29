@@ -11,6 +11,7 @@
 #
 # When every package passes, drop this file and the filter that reads it.
 
+go.viam.com/rdk/app
 go.viam.com/rdk/cli
 go.viam.com/rdk/cli/module_generate/scripts
 go.viam.com/rdk/components/arm
@@ -60,6 +61,7 @@ go.viam.com/rdk/components/servo
 go.viam.com/rdk/components/servo/gpio
 go.viam.com/rdk/components/switch
 go.viam.com/rdk/components/switch/fake
+go.viam.com/rdk/config
 go.viam.com/rdk/control
 go.viam.com/rdk/data
 go.viam.com/rdk/etc/subsystem_manifest
@@ -83,6 +85,7 @@ go.viam.com/rdk/rimage
 go.viam.com/rdk/robot
 go.viam.com/rdk/robot/client
 go.viam.com/rdk/robot/framesystem
+go.viam.com/rdk/robot/packages
 go.viam.com/rdk/robot/server
 go.viam.com/rdk/robot/web/stream
 go.viam.com/rdk/robot/web/stream/camera
@@ -90,6 +93,8 @@ go.viam.com/rdk/robot/web/stream/state
 go.viam.com/rdk/services/baseremotecontrol
 go.viam.com/rdk/services/baseremotecontrol/builtin
 go.viam.com/rdk/services/datamanager
+go.viam.com/rdk/services/datamanager/builtin
+go.viam.com/rdk/services/datamanager/builtin/capture
 go.viam.com/rdk/services/discovery
 go.viam.com/rdk/services/discovery/fake
 go.viam.com/rdk/services/generic

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -382,6 +383,12 @@ func ValidateContentsOfPPackage(t *testing.T, dir string) {
 		{path: "sub-dir-link", isLink: true, linkTarget: "sub-dir", perms: 0o777},
 	}
 
+	if runtime.GOOS == "windows" {
+		for i := range expected {
+			expected[i].perms = 0
+		}
+	}
+
 	out := make([]content, 0, len(expected))
 
 	err := filepath.Walk(dir+"/", func(path string, info os.FileInfo, err error) error {
@@ -405,13 +412,18 @@ func ValidateContentsOfPPackage(t *testing.T, dir string) {
 			test.That(t, err, test.ShouldBeNil)
 		}
 
+		perms := info.Mode().Perm()
+		if runtime.GOOS == "windows" {
+			// Windows has no Unix permission bits to round-trip.
+			perms = 0
+		}
 		out = append(out, content{
-			path:       rel,
+			path:       filepath.ToSlash(rel),
 			checksum:   checksum,
 			isDir:      info.IsDir(),
 			isLink:     isSymLink,
-			linkTarget: symTarget,
-			perms:      info.Mode().Perm(),
+			linkTarget: filepath.ToSlash(symTarget),
+			perms:      perms,
 		})
 
 		return nil
