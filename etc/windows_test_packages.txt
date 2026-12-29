@@ -27,6 +27,7 @@ go.viam.com/rdk/components/board/fake
 go.viam.com/rdk/components/board/pinwrappers
 go.viam.com/rdk/components/button
 go.viam.com/rdk/components/button/fake
+go.viam.com/rdk/components/camera
 go.viam.com/rdk/components/camera/fake
 go.viam.com/rdk/components/camera/replaypcd
 go.viam.com/rdk/components/camera/rtppassthrough
@@ -80,6 +81,9 @@ go.viam.com/rdk/protoutils
 go.viam.com/rdk/referenceframe
 go.viam.com/rdk/resource
 go.viam.com/rdk/rimage
+go.viam.com/rdk/rimage/transform
+go.viam.com/rdk/rimage/transform/cmd/depth_to_color
+go.viam.com/rdk/rimage/transform/cmd/extrinsic_calibration
 go.viam.com/rdk/robot
 go.viam.com/rdk/robot/client
 go.viam.com/rdk/robot/framesystem
@@ -87,6 +91,7 @@ go.viam.com/rdk/robot/server
 go.viam.com/rdk/robot/web/stream
 go.viam.com/rdk/robot/web/stream/camera
 go.viam.com/rdk/robot/web/stream/state
+go.viam.com/rdk/ros/rosbag_parser/cmd
 go.viam.com/rdk/services/baseremotecontrol
 go.viam.com/rdk/services/baseremotecontrol/builtin
 go.viam.com/rdk/services/datamanager
@@ -124,5 +129,6 @@ go.viam.com/rdk/vision/classification
 go.viam.com/rdk/vision/delaunay
 go.viam.com/rdk/vision/keypoints
 go.viam.com/rdk/vision/objectdetection
+go.viam.com/rdk/vision/segmentation
 go.viam.com/rdk/web/networkcheck
 go.viam.com/rdk/web/server
