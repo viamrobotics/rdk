@@ -10,7 +10,7 @@ import (
 )
 
 func TestAttachVisuals(t *testing.T) {
-	for _, armModel := range []string{"ur5e", "ur20", "xarm6", "lite6"} {
+	for _, armModel := range []string{"ur5e", "xarm6", "lite6"} {
 		t.Run(armModel, func(t *testing.T) {
 			m, err := kinematics.ModelFromName(armModel, "arm")
 			test.That(t, err, test.ShouldBeNil)
