@@ -2,6 +2,7 @@ package pointcloud
 
 import (
 	"math"
+	"math/rand"
 	"testing"
 
 	"github.com/golang/geo/r3"
@@ -72,21 +73,25 @@ func TestSplitIntoOctants(t *testing.T) {
 		test.That(t, basicOct.node.point, test.ShouldBeNil)
 
 		filledLeaves := []*BasicOctree{}
-		emptyLeaves := []*BasicOctree{}
+		nilChildren := 0
 		internalLeaves := []*BasicOctree{}
 
 		for _, child := range basicOct.node.children {
+			if child == nil {
+				nilChildren++
+				continue
+			}
 			switch child.node.nodeType {
 			case leafNodeFilled:
 				filledLeaves = append(filledLeaves, child)
 			case leafNodeEmpty:
-				emptyLeaves = append(emptyLeaves, child)
+				t.Error("empty octant was allocated")
 			case internalNode:
 				internalLeaves = append(internalLeaves, child)
 			}
 		}
 		test.That(t, len(filledLeaves), test.ShouldEqual, 1)
-		test.That(t, len(emptyLeaves), test.ShouldEqual, 7)
+		test.That(t, nilChildren, test.ShouldEqual, 7)
 		test.That(t, len(internalLeaves), test.ShouldEqual, 0)
 		test.That(t, filledLeaves[0].checkPointPlacement(pointsAndData[0].P), test.ShouldBeTrue)
 
@@ -172,10 +177,13 @@ func validateBasicOctree(t *testing.T, bOct *BasicOctree, center r3.Vector, side
 		test.That(t, len(bOct.node.children), test.ShouldEqual, 8)
 		test.That(t, bOct.node.point, test.ShouldBeNil)
 
-		numLeafNodeFilledNodes := 0
-		numLeafNodeEmptyNodes := 0
-		numInternalNodes := 0
 		for c, child := range bOct.node.children {
+			if child == nil {
+				maxVal = max(maxVal, defaultConfidenceThreshold)
+				continue
+			}
+			test.That(t, child.node.nodeType, test.ShouldNotEqual, leafNodeEmpty)
+
 			var i, j, k float64
 			if c%8 < 4 {
 				i = -1
@@ -193,15 +201,6 @@ func validateBasicOctree(t *testing.T, bOct *BasicOctree, center r3.Vector, side
 				k = 1
 			}
 
-			switch child.node.nodeType {
-			case internalNode:
-				numInternalNodes++
-			case leafNodeFilled:
-				numLeafNodeFilledNodes++
-			case leafNodeEmpty:
-				numLeafNodeEmptyNodes++
-			}
-
 			childSize, childMaxProb := validateBasicOctree(t, child, r3.Vector{
 				X: center.X + i*sideLength/4.,
 				Y: center.Y + j*sideLength/4.,
@@ -213,7 +212,6 @@ func validateBasicOctree(t *testing.T, bOct *BasicOctree, center r3.Vector, side
 		test.That(t, size, test.ShouldEqual, bOct.size)
 		test.That(t, bOct.node.maxVal, test.ShouldEqual, maxVal)
 		test.That(t, bOct.node.maxVal, test.ShouldEqual, bOct.MaxVal())
-		test.That(t, numInternalNodes+numLeafNodeEmptyNodes+numLeafNodeFilledNodes, test.ShouldEqual, 8)
 	case leafNodeFilled:
 		test.That(t, len(bOct.node.children), test.ShouldEqual, 0)
 		test.That(t, bOct.node.point, test.ShouldNotBeNil)
@@ -367,4 +365,64 @@ func TestBasicOctreeCollision(t *testing.T) {
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, collides, test.ShouldBeFalse)
 	})
+}
+
+func fillNilOctants(octree *BasicOctree) {
+	for i, child := range octree.node.children {
+		if child == nil {
+			octree.node.children[i] = octree.newOctant(i)
+			continue
+		}
+		fillNilOctants(child)
+	}
+}
+
+func TestNilOctantsMatchEmptyLeaves(t *testing.T) {
+	for _, threshold := range []int{0, defaultConfidenceThreshold} {
+		rng := rand.New(rand.NewSource(1))
+		sparse := newBasicOctree(r3.Vector{}, 200, threshold)
+		dense := newBasicOctree(r3.Vector{}, 200, threshold)
+		for range 500 {
+			x, y := rng.Float64()*200-100, rng.Float64()*200-100
+			p, d := r3.Vector{X: x, Y: y, Z: 30 * math.Sin(x/40)}, NewValueData(rng.Intn(101))
+			test.That(t, sparse.Set(p, d), test.ShouldBeNil)
+			test.That(t, dense.Set(p, d), test.ShouldBeNil)
+		}
+		fillNilOctants(dense)
+		validateBasicOctree(t, sparse, r3.Vector{}, 200)
+
+		decoded, err := NewPointCloudFromProto(sparse.ToProtobuf().GetPointcloud(), "")
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, decoded.Size(), test.ShouldEqual, sparse.Size())
+
+		for _, batch := range []int{0, 3, 6} {
+			var sparsePts, densePts []r3.Vector
+			sparse.Iterate(7, batch, func(p r3.Vector, _ Data) bool { sparsePts = append(sparsePts, p); return true })
+			dense.Iterate(7, batch, func(p r3.Vector, _ Data) bool { densePts = append(densePts, p); return true })
+			test.That(t, sparsePts, test.ShouldResemble, densePts)
+		}
+
+		hits := 0
+		for range 200 {
+			center := r3.Vector{X: rng.Float64()*240 - 120, Y: rng.Float64()*240 - 120, Z: rng.Float64()*120 - 60}
+			_, sparseFound := sparse.At(center.X, center.Y, center.Z)
+			_, denseFound := dense.At(center.X, center.Y, center.Z)
+			test.That(t, sparseFound, test.ShouldEqual, denseFound)
+
+			sphere, err := spatialmath.NewSphere(spatialmath.NewPoseFromPoint(center), 10, "")
+			test.That(t, err, test.ShouldBeNil)
+			sparseHit, sparseDist, err := sparse.CollidesWith(sphere, 1)
+			test.That(t, err, test.ShouldBeNil)
+			denseHit, denseDist, err := dense.CollidesWith(sphere, 1)
+			test.That(t, err, test.ShouldBeNil)
+			test.That(t, sparseHit, test.ShouldEqual, denseHit)
+			test.That(t, sparseDist, test.ShouldEqual, denseDist)
+			geoms := []spatialmath.Geometry{sphere}
+			test.That(t, sparse.PointsCollidingWith(geoms, 1), test.ShouldResemble, dense.PointsCollidingWith(geoms, 1))
+			if sparseHit {
+				hits++
+			}
+		}
+		test.That(t, hits, test.ShouldBeBetween, 0, 200)
+	}
 }

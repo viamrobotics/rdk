@@ -68,7 +68,8 @@ type BasicOctree struct {
 // basicOctreeNode is a struct comprised of the type of node, children nodes (should they exist) and the pointcloud's
 // PointAndData datatype representing a point in space.
 type basicOctreeNode struct {
-	nodeType     NodeType
+	nodeType NodeType
+	// children is nil for leaves. Internal nodes always have eight entries, where a nil entry is an octant with no points.
 	children     []*BasicOctree
 	point        *PointAndData
 	pointGeoOnce *sync.Once
@@ -177,6 +178,9 @@ func (octree *BasicOctree) At(x, y, z float64) (Data, bool) {
 	switch octree.node.nodeType {
 	case internalNode:
 		for _, child := range octree.node.children {
+			if child == nil {
+				continue
+			}
 			d, exists := child.At(x, y, z)
 			if exists {
 				return d, true
@@ -331,6 +335,9 @@ func (octree *BasicOctree) CollidesWith(geom spatialmath.Geometry, collisionBuff
 		}
 		minDist := 1000000.0
 		for _, child := range octree.node.children {
+			if child == nil {
+				continue
+			}
 			collide, dist, err = child.CollidesWith(geom, collisionBufferMM)
 			if err != nil {
 				return false, collisionBufferMM, err
@@ -514,6 +521,9 @@ func (octree *BasicOctree) accumulatePointsCollidingWith(
 
 		// Recursively check children and collect results
 		for _, child := range octree.node.children {
+			if child == nil {
+				continue
+			}
 			child.accumulatePointsCollidingWith(geometries, collisionBufferMM, accumulator)
 		}
 
@@ -559,6 +569,9 @@ func (octree *BasicOctree) CreateNewRecentered(offset spatialmath.Pose) PointClo
 func (octree *BasicOctree) setConfidenceThreshold(threshold int) {
 	octree.confidenceThreshold = threshold
 	for _, child := range octree.node.children {
+		if child == nil {
+			continue
+		}
 		child.setConfidenceThreshold(threshold)
 	}
 }

@@ -66,42 +66,32 @@ func (octree *BasicOctree) splitIntoOctants() error {
 	case leafNodeEmpty:
 		return errors.New("error attempted to split empty leaf node")
 	case leafNodeFilled:
-
-		children := []*BasicOctree{}
-		newSideLength := octree.sideLength / 2
-		for _, i := range []float64{-1.0, 1.0} {
-			for _, j := range []float64{-1.0, 1.0} {
-				for _, k := range []float64{-1.0, 1.0} {
-					centerOffset := r3.Vector{
-						X: i * newSideLength / 2.,
-						Y: j * newSideLength / 2.,
-						Z: k * newSideLength / 2.,
-					}
-					newCenter := octree.center.Add(centerOffset)
-
-					// Create a new basic octree child
-					child := &BasicOctree{
-						center:              newCenter,
-						sideLength:          newSideLength,
-						size:                0,
-						node:                newLeafNodeEmpty(),
-						meta:                NewMetaData(),
-						confidenceThreshold: octree.confidenceThreshold,
-					}
-					children = append(children, child)
-				}
-			}
-		}
-
-		// Extract data before redefining node as InternalNode with eight new children nodes
+		// Extract data before redefining node as InternalNode with eight unallocated children
 		p := octree.node.point.P
 		d := octree.node.point.D
-		octree.node = newInternalNode(children)
+		octree.node = newInternalNode(make([]*BasicOctree, 8))
 		octree.meta = NewMetaData()
 		octree.size = 0
 		return octree.Set(p, d)
 	}
 	return errors.Errorf("error attempted to split invalid node type (%v)", octree.node.nodeType)
+}
+
+// newOctant returns the empty octree covering the octant of this octree at the given child index.
+// Children are ordered: X(-/+) outer, Y(-/+) middle, Z(-/+) inner loop.
+func (octree *BasicOctree) newOctant(idx int) *BasicOctree {
+	sideLength := octree.sideLength / 2
+	offset := r3.Vector{X: -sideLength / 2, Y: -sideLength / 2, Z: -sideLength / 2}
+	if idx&4 != 0 {
+		offset.X = -offset.X
+	}
+	if idx&2 != 0 {
+		offset.Y = -offset.Y
+	}
+	if idx&1 != 0 {
+		offset.Z = -offset.Z
+	}
+	return newBasicOctree(octree.center.Add(offset), sideLength, octree.confidenceThreshold)
 }
 
 // Checks that a point should be inside a basic octree based on its center and defined side length.
@@ -143,6 +133,10 @@ func (octree *BasicOctree) helperSet(p r3.Vector, d Data, recursionDepth int) (i
 			idx |= 1
 		}
 		childNode := octree.node.children[idx]
+		if childNode == nil {
+			childNode = octree.newOctant(idx)
+			octree.node.children[idx] = childNode
+		}
 		mv, err := childNode.helperSet(p, d, recursionDepth+1)
 		if err == nil {
 			octree.meta.Merge(p, d)
@@ -184,6 +178,9 @@ func (octree *BasicOctree) helperIterate(lowerBound, upperBound, idx int, fn fun
 	switch octree.node.nodeType {
 	case internalNode:
 		for _, child := range octree.node.children {
+			if child == nil {
+				continue
+			}
 			numPoints := child.size
 
 			if (idx+numPoints > lowerBound) && (idx < upperBound) {

@@ -35,6 +35,9 @@ func helperVisualizeOctree(octree *BasicOctree, img *image.RGBA, pixelOffset r3.
 	switch octree.node.nodeType {
 	case internalNode:
 		for _, childNode := range octree.node.children {
+			if childNode == nil {
+				continue
+			}
 			pixelX := int((childNode.center.X - childNode.sideLength/2. - pixelOffset.X) * pixelScalar)
 			pixelY := int((childNode.center.Y - childNode.sideLength/2. - pixelOffset.Y) * pixelScalar)
 			pixelSide := int(childNode.sideLength * pixelScalar)
