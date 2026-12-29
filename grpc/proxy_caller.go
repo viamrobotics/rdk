@@ -15,6 +15,17 @@ import (
 // identity of the caller it is made on behalf of, as "<USER_TYPE>/<ID>" (e.g. "api-key-id/<id>").
 const ProxyCallerMetadataKey = "viam-proxy-caller"
 
+// StreamCheckOnlyMetadataKey makes a StreamService/AddStream call check-only: the machine
+// authorizes the caller as for AddStream, asks its forward_caller remotes the same, and answers
+// without adding a stream.
+const StreamCheckOnlyMetadataKey = "viam-stream-check-only"
+
+// IsStreamCheckOnly reports whether the incoming request in ctx is a check-only AddStream.
+func IsStreamCheckOnly(ctx context.Context) bool {
+	md, _ := metadata.FromIncomingContext(ctx)
+	return len(md.Get(StreamCheckOnlyMetadataKey)) > 0
+}
+
 // MaxProxyCallerChain is the most viam-proxy-caller values a call may carry.
 const MaxProxyCallerChain = 8
 
@@ -48,6 +59,16 @@ func ContextWithDirectProxyCall(ctx context.Context) (context.Context, *DirectPr
 	md, _ := metadata.FromIncomingContext(ctx)
 	call := &DirectProxyCall{upstream: slices.Clone(md.Get(ProxyCallerMetadataKey))}
 	return context.WithValue(ctx, directProxyContextKey{}, call), call
+}
+
+// ContextWithProxyCaller returns ctx marked as a direct-proxy call to remote on behalf of caller,
+// carrying the chain caller arrived with. Unlike ContextWithDirectProxyCall, the chain comes from
+// caller rather than ctx's incoming metadata, so it serves calls made on a caller's behalf outside
+// that caller's request.
+func ContextWithProxyCaller(ctx context.Context, remote string, caller Caller) context.Context {
+	call := &DirectProxyCall{upstream: caller.ProxyCallerLabels()}
+	call.Set(remote, caller.Identity)
+	return context.WithValue(ctx, directProxyContextKey{}, call)
 }
 
 // DirectProxyCallFromContext returns the DirectProxyCall attached to ctx, or nil.

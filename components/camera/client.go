@@ -24,6 +24,7 @@ import (
 	"go.viam.com/utils/rpc"
 	"go.viam.com/utils/trace"
 	"golang.org/x/exp/slices"
+	"google.golang.org/grpc/metadata"
 
 	"go.viam.com/rdk/components/camera/rtppassthrough"
 	"go.viam.com/rdk/data"
@@ -699,6 +700,14 @@ func (c *client) trackName() string {
 
 	// in this case we are talking to a main part & the remote name (if it exists) needs to be preserved
 	return c.Name().Name
+}
+
+// CheckAddStream asks the machine serving this camera whether the caller in ctx may AddStream it,
+// through a check-only AddStream that adds no stream.
+func (c *client) CheckAddStream(ctx context.Context) error {
+	ctx = metadata.AppendToOutgoingContext(ctx, grpc.StreamCheckOnlyMetadataKey, "true")
+	_, err := c.streamClient.AddStream(ctx, &streampb.AddStreamRequest{Name: c.trackName()})
+	return err
 }
 
 func (c *client) unsubscribeAll() {

@@ -76,6 +76,12 @@ type Server struct {
 	streamErrors       map[string]*streamErrorState // map of camera name to error state
 	debugLogInterval   time.Duration                // interval at which to log repeated debug messages
 	warnRepeatInterval time.Duration                // interval at which to log repeated warning messages
+
+	remoteVersionsMu sync.Mutex
+	remoteVersions   map[string]remoteVersionCheck // forward_caller remote name to its cached version check
+
+	// remoteViewerCheck is checkRemoteViewer, replaceable in tests.
+	remoteViewerCheck func(ctx context.Context, name string, caller rdkgrpc.Caller) error
 }
 
 // Resolution holds the width and height of a video stream.
@@ -105,8 +111,11 @@ func NewServer(
 		streamErrors:       map[string]*streamErrorState{},
 		debugLogInterval:   defaultDebugLogInterval,
 		warnRepeatInterval: defaultWarnRepeatInterval,
+		remoteVersions:     map[string]remoteVersionCheck{},
 	}
+	server.remoteViewerCheck = server.checkRemoteViewer
 	server.startMonitorCameraAvailable()
+	server.startRecheckRemoteViewers()
 	return server
 }
 
@@ -114,6 +123,11 @@ func NewServer(
 // not allowed (per the given callback) to add a stream of that name, detaching the
 // video tracks from the subscriber's peer connection.
 func (server *Server) RemoveUnauthorizedStreams(allowed func(caller rdkgrpc.Caller, name string) bool) {
+	server.removeStreams("removing active video stream after user_permissions change", allowed)
+}
+
+// removeStreams removes the video subscriptions allowed rejects, logging msg for each.
+func (server *Server) removeStreams(msg string, allowed func(caller rdkgrpc.Caller, name string) bool) {
 	server.mu.Lock()
 	defer server.mu.Unlock()
 	for pc, nameToPeerState := range server.activePeerStreams {
@@ -123,8 +137,7 @@ func (server *Server) RemoveUnauthorizedStreams(allowed func(caller rdkgrpc.Call
 			if allowed(ps.authCaller, name) {
 				continue
 			}
-			server.logger.Warnw("removing active video stream after user_permissions change",
-				"name", name, "peerConn", fmt.Sprintf("%p", pc))
+			server.logger.Warnw(msg, "name", name, "peerConn", fmt.Sprintf("%p", pc))
 			for _, sender := range ps.senders {
 				utils.UncheckedError(pc.RemoveTrack(sender))
 			}
@@ -185,6 +198,22 @@ func (server *Server) ListStreams(ctx context.Context, req *streampb.ListStreams
 func (server *Server) AddStream(ctx context.Context, req *streampb.AddStreamRequest) (*streampb.AddStreamResponse, error) {
 	ctx, span := trace.StartSpan(ctx, "stream::server::AddStream")
 	defer span.End()
+
+	// An invalid caller was already handled when AddStream was authorized; it stays marked
+	// invalid, so it fails the remote check and any later re-evaluation.
+	authCaller, callerErr := rdkgrpc.CallerFromContext(ctx)
+	if callerErr != nil {
+		server.logger.Debugw("invalid proxy caller metadata on AddStream", "name", req.Name, "error", callerErr)
+	}
+	// Both run before anything that needs a WebRTC connection or touches stream state, so that a
+	// check-only AddStream works over any connection and has no side effects.
+	if err := server.checkRemoteViewer(ctx, req.Name, authCaller); err != nil {
+		return nil, err
+	}
+	if rdkgrpc.IsStreamCheckOnly(ctx) {
+		return &streampb.AddStreamResponse{}, nil
+	}
+
 	// Get the peer connection to the caller.
 	pc, ok := rpc.ContextPeerConnection(ctx)
 	server.logger.Infow("Adding video stream", "name", req.Name, "peerConn", fmt.Sprintf("%p", pc))
@@ -253,12 +282,6 @@ func (server *Server) AddStream(ctx context.Context, req *streampb.AddStreamRequ
 	ps, ok := nameToPeerState[req.Name]
 	// if the active peer stream doesn't have a peerState, add one containing the stream in question
 	if !ok {
-		// An invalid caller was already handled when AddStream was authorized; it stays
-		// marked invalid and fails any later re-evaluation.
-		authCaller, err := rdkgrpc.CallerFromContext(ctx)
-		if err != nil {
-			server.logger.Debugw("invalid proxy caller metadata on AddStream", "name", req.Name, "error", err)
-		}
 		ps = &peerState{streamState: streamStateToAdd, authCaller: authCaller}
 		nameToPeerState[req.Name] = ps
 	}
