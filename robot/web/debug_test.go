@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -106,4 +107,22 @@ func TestDebugEndpointsGatedByWebProfile(t *testing.T) {
 		test.That(t, code, test.ShouldEqual, http.StatusOK)
 		test.That(t, body, test.ShouldContainSubstring, dot)
 	})
+}
+
+func TestLocalOnly(t *testing.T) {
+	h := localOnly(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	for addr, want := range map[string]int{
+		"127.0.0.1:1234":     http.StatusOK,
+		"[::1]:1234":         http.StatusOK,
+		"192.0.2.1:1234":     http.StatusForbidden,
+		"[2001:db8::1]:1234": http.StatusForbidden,
+		"":                   http.StatusForbidden,
+		"garbage":            http.StatusForbidden,
+	} {
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/debug/pprof/", nil)
+		req.RemoteAddr = addr
+		rec := httptest.NewRecorder()
+		h(rec, req)
+		test.That(t, rec.Code, test.ShouldEqual, want)
+	}
 }
