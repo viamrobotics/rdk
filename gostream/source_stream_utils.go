@@ -11,7 +11,7 @@ import (
 // StreamVideoSource streams the given video source to the stream forever until context signals cancellation.
 func StreamVideoSource(ctx context.Context, vs VideoSource, stream Stream, logger logging.Logger) error {
 	return streamMediaSource(ctx, vs, stream, func(ctx context.Context, frameErr error) {
-		logger.Debugw("error getting frame", "error", frameErr)
+		logger.CDebugw(ctx, "error getting frame", "error", frameErr)
 	}, stream.InputVideoFrames, logger)
 }
 
@@ -44,10 +44,10 @@ func streamMediaSource[T, U any](
 			var err error
 			props, err = provider.MediaProperties(ctx)
 			if err != nil {
-				logger.Debugw("no properties found for media; will assume empty", "error", err)
+				logger.CDebugw(readyCtx, "no properties found for media; will assume empty", "error", err)
 			}
 		} else {
-			logger.Debug("no properties found for media; will assume empty")
+			logger.CDebug(readyCtx, "no properties found for media; will assume empty")
 		}
 		input, err := inputChan(props)
 		if err != nil {

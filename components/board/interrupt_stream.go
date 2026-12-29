@@ -72,14 +72,14 @@ func (s *interruptStream) receiveFromStream(ctx context.Context, stream pb.Board
 	for {
 		select {
 		case <-ctx.Done():
-			s.client.logger.Debug(ctx.Err())
+			s.client.logger.CDebug(ctx, ctx.Err())
 			return
 		default:
 		}
 		streamResp, err := stream.Recv()
 		if err != nil {
 			// only debug log the context canceled error
-			s.client.logger.Debug(err)
+			s.client.logger.CDebug(ctx, err)
 			return
 		}
 		// If there is a response, send to the tick channel.

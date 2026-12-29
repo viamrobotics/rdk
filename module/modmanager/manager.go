@@ -374,7 +374,7 @@ func (mgr *Manager) startModule(ctx context.Context, mod *module) error {
 
 	// create the module's data directory
 	if mod.dataDir != "" {
-		mod.logger.Debugf("Creating data directory %q for module %q", mod.dataDir, mod.cfg.Name)
+		mod.logger.CDebugf(ctx, "Creating data directory %q for module %q", mod.dataDir, mod.cfg.Name)
 		if err := os.MkdirAll(mod.dataDir, 0o750); err != nil {
 			return errors.WithMessage(err, "error while creating data directory for module "+mod.cfg.Name)
 		}
@@ -949,7 +949,7 @@ var oueRestartInterval = 5 * time.Second
 func (mgr *Manager) newOnUnexpectedExitHandler(ctx context.Context, mod *module) pexec.UnexpectedExitHandler {
 	return func(oueCtx context.Context, exitCode int) (continueAttemptingRestart bool) {
 		// Log error immediately, as this is unexpected behavior.
-		mod.logger.Errorw(
+		mod.logger.CErrorw(oueCtx,
 			"Module has unexpectedly exited.", "module", mod.cfg.Name, "exit_code", exitCode,
 		)
 		mod.logger.Activity("module", "stop", "module", mod.cfg.Name, "reason", "crash", "exit_code", exitCode)
@@ -991,11 +991,11 @@ func (mgr *Manager) newOnUnexpectedExitHandler(ctx context.Context, mod *module)
 			// waiting on the lock. Check for a context cancellation to avoid double
 			// starting and/or leaking a module process.
 			if err := ctx.Err(); err != nil {
-				mod.logger.Infow("Restart context canceled, abandoning restart attempt", "err", err)
+				mod.logger.CInfow(oueCtx, "Restart context canceled, abandoning restart attempt", "err", err)
 				return continueAttemptingRestart
 			}
 			if err := oueCtx.Err(); err != nil {
-				mod.logger.Infow("pexec context canceled, abandoning restart attempt", "err", err)
+				mod.logger.CInfow(oueCtx, "pexec context canceled, abandoning restart attempt", "err", err)
 				return continueAttemptingRestart
 			}
 
@@ -1041,7 +1041,7 @@ func (mgr *Manager) newOnUnexpectedExitHandler(ctx context.Context, mod *module)
 			mgr.rMap.Delete(resourceName)
 			delete(mod.resources, resourceName)
 		}
-		mod.logger.Infow("Module resources to be re-added after module restart",
+		mod.logger.CInfow(oueCtx, "Module resources to be re-added after module restart",
 			"module", mod.cfg.Name,
 			"resources", orphanedResourceNamesStr)
 		unlock()
@@ -1065,7 +1065,7 @@ func (mgr *Manager) attemptRestart(ctx context.Context, mod *module) error {
 				// Not mod.stopProcess: that would cancel the OUE retry loop.
 				if err := stopManagedProcess(failedProcess); err != nil {
 					msg := "Error while stopping process of crashed module"
-					mgr.logger.Errorw(msg, "module", mod.cfg.Name, "error", err)
+					mgr.logger.CErrorw(ctx, msg, "module", mod.cfg.Name, "error", err)
 				}
 			}
 			mod.cleanupAfterCrash(mgr)
@@ -1119,7 +1119,7 @@ func (mgr *Manager) attemptRestart(ctx context.Context, mod *module) error {
 	}()
 
 	if err := mgr.startModuleProcess(mod, oue); err != nil {
-		mgr.logger.Errorw("Error while restarting crashed module",
+		mgr.logger.CErrorw(ctx, "Error while restarting crashed module",
 			"module", mod.cfg.Name, "error", err)
 		return err
 	}

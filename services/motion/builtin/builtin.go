@@ -368,7 +368,7 @@ func (ms *builtIn) GetPose(
 	supplementalTransforms []*referenceframe.LinkInFrame,
 	extra map[string]interface{},
 ) (*referenceframe.PoseInFrame, error) {
-	ms.logger.Warn("GetPose is deprecated. Please switch to using the GetPose method defined on the FrameSystem service")
+	ms.logger.CWarn(ctx, "GetPose is deprecated. Please switch to using the GetPose method defined on the FrameSystem service")
 	ms.mu.RLock()
 	defer ms.mu.RUnlock()
 	return ms.fsService.GetPose(ctx, componentName, destinationFrame, supplementalTransforms, extra)
@@ -533,7 +533,7 @@ func (ms *builtIn) getFrameSystem(ctx context.Context, transforms []*referencefr
 			return nil, fmt.Errorf("frame (%s) in input_range_override doesn't exist", fName)
 		}
 
-		ms.logger.Debugf("limit override fName: %v mods: %v f: %v", fName, mods, f)
+		ms.logger.CDebugf(ctx, "limit override fName: %v mods: %v f: %v", fName, mods, f)
 
 		sm, ok := f.(*referenceframe.SimpleModel)
 		if !ok {
@@ -685,7 +685,7 @@ func (ms *builtIn) plan(
 
 		err := ms.writePlanRequest(planRequest, plan, meta, start, traceID, planTag, err)
 		if err != nil {
-			ms.logger.Warnf("couldn't write plan: %v", err)
+			ms.logger.CWarnf(ctx, "couldn't write plan: %v", err)
 		}
 	}
 	return plan, meta, err

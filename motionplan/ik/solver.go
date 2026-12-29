@@ -215,7 +215,7 @@ func NewMetricMinFunc(metricFunc func(spatialmath.Pose) float64, frame reference
 	return func(ctx context.Context, inputs []float64) float64 {
 		currentPose, err := frame.Transform(inputs)
 		if err != nil {
-			logger.Debugf("Transform error in metric: %v", err)
+			logger.CDebugf(ctx, "Transform error in metric: %v", err)
 			return math.Inf(1)
 		}
 		return metricFunc(currentPose)

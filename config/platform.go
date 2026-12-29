@@ -43,12 +43,12 @@ func readGPUTags(ctx context.Context, logger logging.Logger, tags []string) []st
 	if _, err := exec.LookPath("nvcc"); err == nil {
 		out, err := exec.CommandContext(ctx, "nvcc", "--version").Output()
 		if err != nil {
-			logger.Errorw("error getting Cuda version from nvcc. Cuda-specific modules may not load", "err", err)
+			logger.CErrorw(ctx, "error getting Cuda version from nvcc. Cuda-specific modules may not load", "err", err)
 		}
 		if match := cudaRegex.FindSubmatch(out); match != nil {
 			tags = append(tags, "cuda:true", "cuda_version:"+string(match[1]))
 		} else {
-			logger.Error("error parsing `nvcc --version` output. Cuda-specific modules may not load")
+			logger.CError(ctx, "error parsing `nvcc --version` output. Cuda-specific modules may not load")
 		}
 	}
 	tags = readJetpackTag(ctx, logger, tags)
@@ -71,7 +71,7 @@ func readJetpackTag(ctx context.Context, logger logging.Logger, tags []string) [
 	}
 	jetpack, ok := l4tToJetpack[l4tMajor]
 	if !ok {
-		logger.Warnw("unrecognized L4T major release; jetpack tag not set", "l4t_major", l4tMajor)
+		logger.CWarnw(ctx, "unrecognized L4T major release; jetpack tag not set", "l4t_major", l4tMajor)
 		return tags
 	}
 	return append(tags, "jetpack:"+jetpack)
@@ -208,12 +208,12 @@ func readDarwinTags(ctx context.Context, logger logging.Logger, tags []string) [
 	if _, err := exec.LookPath("sw_vers"); err == nil {
 		out, err := exec.CommandContext(ctx, "sw_vers", "--productVersion").Output()
 		if err != nil {
-			logger.Errorw("error getting darwin version from sw_vers. Mac-specific modules may not load", "err", err)
+			logger.CErrorw(ctx, "error getting darwin version from sw_vers. Mac-specific modules may not load", "err", err)
 		}
 		if match := darwinVersionRegex.FindSubmatch(out); match != nil {
 			tags = append(tags, "os_version:"+string(match[1]))
 		} else {
-			logger.Errorw("error parsing sw_vers version output. Mac-specific modules may not load", "input", string(out))
+			logger.CErrorw(ctx, "error parsing sw_vers version output. Mac-specific modules may not load", "input", string(out))
 		}
 	}
 	return tags

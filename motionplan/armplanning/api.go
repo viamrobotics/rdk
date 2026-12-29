@@ -417,7 +417,7 @@ func PlanMotion(ctx context.Context, parentLogger logging.Logger, request *PlanR
 		if request.PlannerOptions.ReturnPartialPlan {
 			meta.Partial = true
 			meta.PartialError = err
-			logger.Infof("returning partial plan, error: %v", err)
+			logger.CInfof(ctx, "returning partial plan, error: %v", err)
 		} else {
 			return nil, meta, err
 		}
@@ -510,7 +510,7 @@ func PlanMotionSequence(
 			priorTraj := plans[requestIdx-1].Trajectory()
 			request.StartState = NewPlanState(nil, priorTraj[len(priorTraj)-1])
 		}
-		parentLogger.Info("Working on request:", requestIdx, "Substituted start state:", request.StartState.Configuration())
+		parentLogger.CInfo(ctx, "Working on request:", requestIdx, "Substituted start state:", request.StartState.Configuration())
 
 		plan, meta, err := PlanMotion(ctx, logger, request)
 		if metas[requestIdx] != nil {
@@ -564,11 +564,11 @@ func PlanMotionSequence(
 					RejectedSolution{Start: request.StartState.Configuration(), End: rejectedSolution})
 				// If the start state for this plan has only been tried a few times, give it another
 				// shot. Continue back onto the outer-loop.
-				logger.Infof("Backtracking. Adding rejected solution. Rerunning plan: %v", requestIdx)
+				logger.CInfof(ctx, "Backtracking. Adding rejected solution. Rerunning plan: %v", requestIdx)
 				break
 			}
 
-			logger.Infof("Backtracking further. Hit maximum retries from start state. Plan: %v StartState: %v",
+			logger.CInfof(ctx, "Backtracking further. Hit maximum retries from start state. Plan: %v StartState: %v",
 				requestIdx, request.StartState)
 		}
 	}

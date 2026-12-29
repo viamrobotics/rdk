@@ -189,9 +189,9 @@ func (g *myActualGizmo) DoOneBiDiStream(ctx context.Context, arg1 []string) ([]b
 	}
 
 	var rets []bool
-	g.logger.Info(arg1)
+	g.logger.CInfo(ctx, arg1)
 	for _, arg := range arg1 {
-		g.logger.Info(arg)
+		g.logger.CInfo(ctx, arg)
 		n, err := strconv.ParseFloat(arg, 64)
 		if err != nil {
 			return nil, err
@@ -202,7 +202,7 @@ func (g *myActualGizmo) DoOneBiDiStream(ctx context.Context, arg1 []string) ([]b
 		}
 		rets = append(rets, sum == n)
 	}
-	g.logger.Info(rets)
+	g.logger.CInfo(ctx, rets)
 	return rets, nil
 }
 

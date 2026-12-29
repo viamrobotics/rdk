@@ -134,7 +134,7 @@ func (m *deferredPackageManager) getManagerForSync(ctx context.Context, packages
 		if err == nil {
 			// err == nil, not != nil
 			m.cloudManager = mgr
-			m.logger.Info("cloud package manager created synchronously")
+			m.logger.CInfo(ctx, "cloud package manager created synchronously")
 		}
 		m.cloudManagerLock.Unlock()
 		return mgr, err

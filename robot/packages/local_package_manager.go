@@ -133,7 +133,7 @@ func (m *localManager) fileCopyHelper(ctx context.Context, path, dstPath string)
 	if err != nil {
 		return "", "", err
 	}
-	m.logger.Debugf("copied %d bytes to %s", nBytes, dstPath)
+	m.logger.CDebugf(ctx, "copied %d bytes to %s", nBytes, dstPath)
 	checksum := hash.Sum(nil)
 	// note: we can hardcode expected contentType because this is probably a synthetic package which already passed tarballExtensionsRegexp
 	return string(checksum), allowedContentType, nil
@@ -186,7 +186,7 @@ func (m *localManager) Sync(ctx context.Context, packages []config.PackageConfig
 	existing, changed := m.managedModules.getAddedAndChanged(modules, m.packagesDir, m.logger)
 
 	if len(changed) > 0 {
-		m.logger.Info("Local package changes have been detected, starting sync...")
+		m.logger.CInfo(ctx, "Local package changes have been detected, starting sync...")
 	}
 
 	start := time.Now()
@@ -194,13 +194,13 @@ func (m *localManager) Sync(ctx context.Context, packages []config.PackageConfig
 	for idx, mod := range changed {
 		pkgStart := time.Now()
 		if err := ctx.Err(); err != nil {
-			m.logger.Errorf("Context canceled. Canceling local package manager sync. Time spent: %v", time.Since(start))
+			m.logger.CErrorf(ctx, "Context canceled. Canceling local package manager sync. Time spent: %v", time.Since(start))
 			return multierr.Append(outErr, err)
 		}
-		m.logger.Debugf("Starting local package sync [%d/%d] %s", idx+1, len(changed), mod.Name)
+		m.logger.CDebugf(ctx, "Starting local package sync [%d/%d] %s", idx+1, len(changed), mod.Name)
 		pkg, err := mod.SyntheticPackage()
 		if err != nil {
-			m.logger.Warnf("Local tarball package error. Skipping module. Module: %v Err: %v",
+			m.logger.CWarnf(ctx, "Local tarball package error. Skipping module. Module: %v Err: %v",
 				mod.Name, err)
 			m.setPackageStatusLocked(pkg, PackageStateFailed, fmt.Sprintf("local tarball package error: %v", err.Error()))
 			outErr = multierr.Append(outErr, err)
@@ -231,7 +231,7 @@ func (m *localManager) Sync(ctx context.Context, packages []config.PackageConfig
 				return checksum, contentType, nil
 			})
 		if err != nil {
-			m.logger.Warnf("Failed installing tarball package. Skipping module. Module: %s Path: %s Err: %s",
+			m.logger.CWarnf(ctx, "Failed installing tarball package. Skipping module. Module: %s Path: %s Err: %s",
 				mod.Name, mod.ExePath, err)
 			m.setPackageStatusLocked(pkg, PackageStateFailed, fmt.Sprintf("failed installing tarball package: %v", err.Error()))
 			outErr = multierr.Append(outErr, fmt.Errorf("failed copying package %s from %s: %w",
@@ -243,11 +243,11 @@ func (m *localManager) Sync(ctx context.Context, packages []config.PackageConfig
 		m.setPackageStatusLocked(pkg, PackageStateReady, "")
 		existing[mod.Name] = &managedModule{module: mod}
 
-		m.logger.Debugf("Local package sync complete [%d/%d] %s after %v", idx+1, len(changed), mod.Name, time.Since(pkgStart))
+		m.logger.CDebugf(ctx, "Local package sync complete [%d/%d] %s after %v", idx+1, len(changed), mod.Name, time.Since(pkgStart))
 	}
 
 	if len(changed) > 0 {
-		m.logger.Infof("Local package sync complete after %v", time.Since(start))
+		m.logger.CInfof(ctx, "Local package sync complete after %v", time.Since(start))
 	}
 
 	// Prune packageStatuses to match the requested config so stale entries from removed
@@ -274,7 +274,7 @@ func (m *localManager) Sync(ctx context.Context, packages []config.PackageConfig
 
 // Cleanup removes all unknown packages from the working directory.
 func (m *localManager) Cleanup(ctx context.Context) error {
-	m.logger.Debug("Starting package cleanup...")
+	m.logger.CDebug(ctx, "Starting package cleanup...")
 
 	// Only allow one rdk process to operate on the manager at once. This is generally safe to keep locked for an extended period of time
 	// since the config reconfiguration process is handled by a single thread.

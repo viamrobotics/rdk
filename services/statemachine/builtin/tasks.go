@@ -124,7 +124,7 @@ func (w *watcher) run(ctx context.Context, logger logging.Logger, emit func(even
 			if ctx.Err() != nil {
 				return
 			}
-			logger.Warnw("watcher poll failed", "resource", w.cfg.Resource, "method", w.cfg.Method, "error", err)
+			logger.CWarnw(ctx, "watcher poll failed", "resource", w.cfg.Resource, "method", w.cfg.Method, "error", err)
 		case Match(w.cfg.Condition, out):
 			if !matched {
 				emit(w.cfg.Event, out)

@@ -801,7 +801,7 @@ func (pm *planManager) tryRoadmap(
 			for i := len(ids) - 1; i >= 0; i-- {
 				path = append(path, cfgOf(ids[i]))
 			}
-			logger.Debugf("roadmap connected: %d waypoints, %d edges validated", len(path), validated)
+			logger.CDebugf(ctx, "roadmap connected: %d waypoints, %d edges validated", len(path), validated)
 			return path
 		}
 		for _, nb := range neighborsOf(cur.id) {
@@ -820,7 +820,7 @@ func (pm *planManager) tryRoadmap(
 			heap.Push(pq, roadmapQItem{nb, tentative + heuristic(nb)})
 		}
 	}
-	logger.Debugf("roadmap query failed: %d edges validated, budget left %d", validated, budget)
+	logger.CDebugf(ctx, "roadmap query failed: %d edges validated, budget left %d", validated, budget)
 	return nil
 }
 
