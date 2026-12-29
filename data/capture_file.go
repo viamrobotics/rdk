@@ -65,6 +65,11 @@ const (
 	// CompletedSequenceFileExt is the extension for closed sequence files ready for upload.
 	// Sync picks up files with this extension and calls CreateSequence on each.
 	CompletedSequenceFileExt = ".seq"
+
+	// CaptureClockStateFile is the file in the capture directory where capture on a simulator's
+	// clock keeps what it needs to carry its timestamps on after a restart. It is not captured
+	// data: sync, UploadDataFromPath and the disk summary skip it.
+	CaptureClockStateFile = "capture_clock_state"
 )
 
 // CaptureFile is the data structure containing data captured by collectors. It is backed by a file on disk containing

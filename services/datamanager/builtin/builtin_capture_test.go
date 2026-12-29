@@ -2,22 +2,30 @@ package builtin
 
 import (
 	"context"
+	"errors"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/benbjohnson/clock"
 	"github.com/golang/geo/r3"
 	v1 "go.viam.com/api/app/datasync/v1"
 	"go.viam.com/test"
 	"go.viam.com/utils/testutils"
 
 	"go.viam.com/rdk/components/arm"
+	"go.viam.com/rdk/components/gantry"
+	"go.viam.com/rdk/components/generic"
 	"go.viam.com/rdk/data"
 	"go.viam.com/rdk/logging"
+	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/resource"
+	"go.viam.com/rdk/services/datamanager/builtin/capture"
 	datasync "go.viam.com/rdk/services/datamanager/builtin/sync"
 	"go.viam.com/rdk/spatialmath"
 	"go.viam.com/rdk/testutils/inject"
@@ -288,6 +296,127 @@ func TestReconfigureResource(t *testing.T) {
 	// Assert that both the sensor data from the first instance of `arm1` was captured as well as data from the second instance
 	test.That(t, captureDataHasZeroReadings, test.ShouldBeTrue)
 	test.That(t, captureDataHasNonZeroReadings, test.ShouldBeTrue)
+}
+
+func TestClockSource(t *testing.T) {
+	t.Run("capture runs on the clock source's simulated time", func(t *testing.T) {
+		logger := logging.NewTestLogger(t)
+		captureDir := t.TempDir()
+
+		// The wall clock stands still, so any time that moves is the simulation's.
+		wallStarted := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+		mockClock := clock.NewMock()
+		mockClock.Set(wallStarted)
+		prevClock := clk
+		clk = mockClock
+		t.Cleanup(func() { clk = prevClock })
+
+		// A simulation that reaches any time it is asked to pause at right away.
+		const simStarted = 3210 * time.Millisecond
+		var simMu sync.Mutex
+		simTime := simStarted
+		world := inject.NewGenericComponent("world")
+		world.DoFunc = func(_ context.Context, cmd map[string]interface{}) (map[string]interface{}, error) {
+			simMu.Lock()
+			defer simMu.Unlock()
+			if cmd[capture.SimCommandKey] == capture.PauseAtSimTimeCommand {
+				target := time.Duration(math.Round(cmd[capture.SimTimeKey].(float64) * float64(time.Second)))
+				simTime = max(simTime, target)
+			}
+			return map[string]interface{}{capture.SimTimeKey: simTime.Seconds(), capture.PausedKey: true}, nil
+		}
+
+		positions := func(context.Context, map[string]interface{}) ([]float64, error) {
+			return []float64{1, 2, 3}, nil
+		}
+		r := setupRobot(nil, map[resource.Name]resource.Resource{
+			generic.Named("world"): world,
+			arm.Named("arm1"): &inject.Arm{
+				// The pose carries the simulated time it was read at.
+				EndPositionFunc: func(context.Context, map[string]interface{}) (spatialmath.Pose, error) {
+					simMu.Lock()
+					defer simMu.Unlock()
+					return spatialmath.NewPoseFromPoint(r3.Vector{X: float64(simTime.Milliseconds())}), nil
+				},
+				JointPositionsFunc: func(context.Context, map[string]interface{}) ([]referenceframe.Input, error) {
+					return []referenceframe.Input{1.0, 2.0, 3.0, 4.0}, nil
+				},
+				KinematicsFunc: func(context.Context) (referenceframe.Model, error) {
+					return nil, errors.New("KinematicsFunc unimplemented")
+				},
+			},
+			gantry.Named("gantry1"): &inject.Gantry{PositionFunc: positions, LengthsFunc: positions},
+		})
+		config, deps := setupConfig(t, r, enabledTabularManyCollectorsConfigPath)
+		c := config.ConvertedAttributes.(*Config)
+		c.ScheduledSyncDisabled = true
+		c.CaptureDir = captureDir
+		// MaximumCaptureFileSizeBytes is set to 1 so that each reading becomes its own capture file
+		c.MaximumCaptureFileSizeBytes = 1
+		c.ClockSource = "world"
+
+		b, err := New(context.Background(), deps, config, datasync.NoOpCloudClientConstructor, logger)
+		test.That(t, err, test.ShouldBeNil)
+		waitForCaptureFilesToExceedNFiles(captureDir, 100, logger)
+		test.That(t, b.Close(context.Background()), test.ShouldBeNil)
+
+		simTimesByCollector := map[string][]time.Duration{}
+		for _, fp := range getAllFilePaths(captureDir) {
+			if filepath.Ext(fp) != data.CompletedCaptureFileExt {
+				continue
+			}
+			readings, err := data.SensorDataFromCaptureFilePath(fp)
+			test.That(t, err, test.ShouldBeNil)
+			for _, reading := range readings {
+				md := reading.GetMetadata()
+				test.That(t, md.GetTimeRequested().AsTime(), test.ShouldEqual, md.GetTimeReceived().AsTime())
+				simAt := md.GetTimeReceived().AsTime().Sub(wallStarted) + simStarted
+				simTimesByCollector[filepath.Dir(fp)] = append(simTimesByCollector[filepath.Dir(fp)], simAt)
+				if pose, ok := reading.GetStruct().GetFields()["pose"]; ok {
+					readAtMs := pose.GetStructValue().GetFields()["x"].GetNumberValue()
+					test.That(t, readAtMs, test.ShouldEqual, float64(simAt.Milliseconds()))
+				}
+			}
+		}
+
+		// Every collector captures at 100Hz: a reading every 10ms of simulated time, at
+		// instants the collectors share.
+		interval := data.GetDurationFromHz(100)
+		test.That(t, len(simTimesByCollector), test.ShouldEqual, 4)
+		for _, simTimes := range simTimesByCollector {
+			slices.Sort(simTimes)
+			test.That(t, simTimes[0]%interval, test.ShouldEqual, 0)
+			for i := 1; i < len(simTimes); i++ {
+				test.That(t, simTimes[i]-simTimes[i-1], test.ShouldEqual, interval)
+			}
+		}
+	})
+
+	t.Run("nothing is captured while the clock source is missing", func(t *testing.T) {
+		captureDir := t.TempDir()
+		r := setupRobot(nil, map[resource.Name]resource.Resource{
+			arm.Named("arm1"): &inject.Arm{
+				EndPositionFunc: func(context.Context, map[string]interface{}) (spatialmath.Pose, error) {
+					return spatialmath.NewZeroPose(), nil
+				},
+			},
+		})
+		config, deps := setupConfig(t, r, enabledTabularCollectorConfigPath)
+		c := config.ConvertedAttributes.(*Config)
+		c.ScheduledSyncDisabled = true
+		c.CaptureDir = captureDir
+		c.ClockSource = "world"
+
+		b, err := New(context.Background(), deps, config, datasync.NoOpCloudClientConstructor, logging.NewTestLogger(t))
+		test.That(t, err, test.ShouldBeNil)
+		defer func() {
+			test.That(t, b.Close(context.Background()), test.ShouldBeNil)
+		}()
+
+		// On the wall clock this collector would have written a reading every 10ms.
+		time.Sleep(100 * time.Millisecond)
+		test.That(t, getAllFileInfos(captureDir), test.ShouldBeEmpty)
+	})
 }
 
 func getSensorData(dir string) ([]*v1.SensorData, error) {

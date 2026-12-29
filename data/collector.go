@@ -62,6 +62,9 @@ type Collector interface {
 
 type collector struct {
 	clock clock.Clock
+	// newCaptureTicker, when set, makes the ticker that schedules and timestamps readings in
+	// place of clock.
+	newCaptureTicker func() CaptureTicker
 
 	captureResults  chan CaptureResult
 	mongoCollection *mongo.Collection
@@ -136,10 +139,29 @@ func (c *collector) Collect() {
 // avoid wasting CPU on a thread that's idling for the vast majority of the time.
 // [0]: https://www.mail-archive.com/golang-nuts@googlegroups.com/msg46002.html
 func (c *collector) capture(started chan struct{}) {
-	if c.interval < timerCaptureCutoff {
+	switch {
+	case c.newCaptureTicker != nil:
+		c.captureClockBasedCapture(started)
+	case c.interval < timerCaptureCutoff:
 		c.timerBasedCapture(started)
-	} else {
+	default:
 		c.tickerBasedCapture(started)
+	}
+}
+
+func (c *collector) captureClockBasedCapture(started chan struct{}) {
+	ticker := c.newCaptureTicker()
+	defer ticker.Stop()
+
+	close(started)
+	for {
+		select {
+		case <-c.cancelCtx.Done():
+			return
+		case at := <-ticker.C():
+			c.getAndPushNextReading(at)
+			ticker.Done()
+		}
 	}
 }
 
@@ -158,7 +180,7 @@ func (c *collector) timerBasedCapture(started chan struct{}) {
 		case <-ch:
 		}
 
-		c.getAndPushNextReading()
+		c.getAndPushNextReading(time.Time{})
 		next = next.Add(c.interval)
 		ch = c.clock.After(c.clock.Until(next))
 	}
@@ -178,7 +200,7 @@ func (c *collector) tickerBasedCapture(started chan struct{}) {
 		case <-c.cancelCtx.Done():
 			return
 		case <-ticker.C:
-			c.getAndPushNextReading()
+			c.getAndPushNextReading(time.Time{})
 		}
 	}
 }
@@ -202,7 +224,10 @@ func (c *collector) validateReadingType(t CaptureType) error {
 	}
 }
 
-func (c *collector) getAndPushNextReading() {
+// getAndPushNextReading takes one reading and queues it to be written. A non-zero
+// captureClockTime is the capture clock's time for the reading, and replaces the wall clock
+// timestamps the capture function gave it.
+func (c *collector) getAndPushNextReading(captureClockTime time.Time) {
 	result, err := c.captureFunc(c.cancelCtx, c.params)
 
 	if c.cancelCtx.Err() != nil {
@@ -221,6 +246,10 @@ func (c *collector) getAndPushNextReading() {
 	if err := c.validateReadingType(result.Type); err != nil {
 		c.captureErrors <- errors.Wrap(err, "capture result invalid type")
 		return
+	}
+
+	if !captureClockTime.IsZero() {
+		result.Timestamps = Timestamps{TimeRequested: captureClockTime, TimeReceived: captureClockTime}
 	}
 
 	if err := result.Validate(); err != nil {
@@ -267,6 +296,7 @@ func NewCollector(captureFunc CaptureFunc, params CollectorParams) (Collector, e
 		captureFunc:      captureFunc,
 		target:           params.Target,
 		clock:            c,
+		newCaptureTicker: params.NewCaptureTicker,
 		lastLoggedErrors: make(map[string]int64, 0),
 	}, nil
 }

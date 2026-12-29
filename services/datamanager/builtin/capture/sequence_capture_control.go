@@ -35,11 +35,20 @@ type ClosedSequence struct {
 	SequenceTags []string
 }
 
+// now returns the time on the clock readings are stamped with. A sequence that starts and ends
+// on it holds the readings taken while it was open.
+func (c *Capture) now() time.Time {
+	if c.simClock != nil {
+		return c.simClock.now()
+	}
+	return c.clk.Now()
+}
+
 // SetActiveSequences reconciles open sequences against the sensor's latest readings.
 // Newly-opened sequences are written to <id>.progseq; ended ones are written to <id>.seq
 // (and the matching .progseq is removed).
 func (c *Capture) SetActiveSequences(active []datamanager.SequenceReading) {
-	now := c.clk.Now()
+	now := c.now()
 	activeKeys := make(map[openSequenceKey]struct{}, len(active))
 	for _, s := range active {
 		k := newOpenSequenceKey(s)
@@ -94,7 +103,7 @@ func (c *Capture) SetActiveSequences(active []datamanager.SequenceReading) {
 func (c *Capture) flushOpenSequences() {
 	c.collectorsMu.Lock()
 	defer c.collectorsMu.Unlock()
-	now := c.clk.Now()
+	now := c.now()
 	for k, seq := range c.openSequences {
 		closed := ClosedSequence{
 			ID:           seq.ID,

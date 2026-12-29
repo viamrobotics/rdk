@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -306,6 +307,90 @@ func TestLogErrorsOnlyOnce(t *testing.T) {
 	mockClock.Add(3 * time.Second)
 	test.That(t, logs.FilterLevelExact(zapcore.ErrorLevel).Len(), test.ShouldEqual, 3)
 	c.Close()
+}
+
+type fakeCaptureTicker struct {
+	ticks   chan time.Time
+	done    chan struct{}
+	stopped chan struct{}
+}
+
+func (c *fakeCaptureTicker) C() <-chan time.Time { return c.ticks }
+func (c *fakeCaptureTicker) Done()               { c.done <- struct{}{} }
+func (c *fakeCaptureTicker) Stop()               { close(c.stopped) }
+
+func TestCaptureTicker(t *testing.T) {
+	ticker := &fakeCaptureTicker{
+		ticks:   make(chan time.Time),
+		done:    make(chan struct{}),
+		stopped: make(chan struct{}),
+	}
+	// The first reading is filtered out, the second fails, and the rest succeed.
+	captures := 0
+	capturer := CaptureFunc(func(ctx context.Context, _ map[string]*anypb.Any) (CaptureResult, error) {
+		captures++
+		switch captures {
+		case 1:
+			return CaptureResult{}, ErrNoCaptureToStore
+		case 2:
+			return CaptureResult{}, errors.New("I am an error")
+		default:
+			return dummyStructReading, nil
+		}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tmpDir := t.TempDir()
+	target := newSignalingBuffer(ctx, tmpDir)
+	c, err := NewCollector(capturer, CollectorParams{
+		DataType:         CaptureTypeTabular,
+		ComponentName:    "testComponent",
+		Interval:         time.Second,
+		Target:           target,
+		QueueSize:        queueSize,
+		BufferSize:       bufferSize,
+		Logger:           logging.NewTestLogger(t),
+		NewCaptureTicker: func() CaptureTicker { return ticker },
+	})
+	test.That(t, err, test.ShouldBeNil)
+	c.Collect()
+
+	// Every delivered time is reported done, whether or not its reading produced data.
+	var captureTimes []time.Time
+	for i := range 4 {
+		captureTimes = append(captureTimes, dummyTime.Add(time.Duration(i+1)*time.Hour))
+	}
+	for _, captureTime := range captureTimes {
+		ticker.ticks <- captureTime
+		select {
+		case <-ticker.done:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for the reading to be reported done")
+		}
+	}
+	// A reading still queued when the collector closes is dropped, so wait for both writes.
+	for range 2 {
+		select {
+		case <-target.wrote:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for data to be written")
+		}
+	}
+	c.Close()
+	<-ticker.stopped
+
+	// The stored readings carry the ticker's times, not the capture function's.
+	var stored []time.Time
+	for _, file := range getAllFiles(tmpDir) {
+		readings, err := SensorDataFromCaptureFilePath(filepath.Join(tmpDir, file.Name()))
+		test.That(t, err, test.ShouldBeNil)
+		for _, reading := range readings {
+			test.That(t, reading.GetMetadata().GetTimeRequested().AsTime(), test.ShouldEqual, reading.GetMetadata().GetTimeReceived().AsTime())
+			stored = append(stored, reading.GetMetadata().GetTimeReceived().AsTime())
+		}
+	}
+	slices.SortFunc(stored, time.Time.Compare)
+	test.That(t, stored, test.ShouldResemble, captureTimes[2:])
 }
 
 func validateReadings(t *testing.T, act []*v1.SensorData, n int) {

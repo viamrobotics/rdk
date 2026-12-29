@@ -76,6 +76,11 @@ type Config struct {
 	// CaptureControlSensor when set specifies a sensor to poll for dynamic
 	// capture configurations.
 	CaptureControlSensor *CaptureControlSensorConfig `json:"capture_control_sensor,omitempty"`
+	// ClockSource when set is the name of a simulator's generic component, such as its world.
+	// Capture then runs on that simulator's time in place of the wall clock: capture frequency
+	// is per simulated second, and readings are taken and timestamped at simulated times. See
+	// capture.PauseAtSimTimeCommand for the DoCommands the component has to serve.
+	ClockSource string `json:"clock_source,omitempty"`
 }
 
 // Validate returns components which will be depended upon weakly due to the above matcher.
