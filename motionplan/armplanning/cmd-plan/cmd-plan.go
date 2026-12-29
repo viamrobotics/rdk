@@ -457,7 +457,7 @@ func (r *runner) runBatch(ctx context.Context, files []string) (*sequenceOutcome
 		recordedStarts = append(recordedStarts, recordedStart)
 	}
 
-	r.logger.Infof("planning %d requests as one sequence", len(requests))
+	r.logger.CInfof(ctx, "planning %d requests as one sequence", len(requests))
 	plans, metas, err := armplanning.PlanMotionSequence(ctx, r.mpLogger, requests, r.opts.sequenceOpts)
 	if err != nil {
 		r.mylog.Printf("\nFAILED: no sequence of plans found for the %d requests: %v", len(requests), err)
@@ -723,7 +723,7 @@ func (r *runner) loadRequest(file string) (*armplanning.PlanRequest, motionplan.
 func (r *runner) planOne(ctx context.Context, s *step) (*stepResult, error) {
 	r.printStepHeader(s)
 
-	r.logger.Infof("starting motion planning for %d goals", len(s.req.Goals))
+	r.logger.CInfof(ctx, "starting motion planning for %d goals", len(s.req.Goals))
 
 	planStart := time.Now()
 	plan, meta, planErr := armplanning.PlanMotion(ctx, r.mpLogger, s.req)
@@ -1144,7 +1144,7 @@ func executeOnArm(ctx context.Context, host string, plan motionplan.Plan, force 
 	defer func() {
 		err := theRobot.Close(ctx)
 		if err != nil {
-			logger.Errorf("cannot close robot: %v", err)
+			logger.CErrorf(ctx, "cannot close robot: %v", err)
 		}
 	}()
 
@@ -1170,14 +1170,14 @@ func executeOnArm(ctx context.Context, host string, plan motionplan.Plan, force 
 				err = fmt.Errorf("joint %d for resource %s too far start: %0.5f go: %0.5f delta: %0.5f",
 					j, cName, v, allInputs[0][j], delta)
 				if force {
-					logger.Warnf("ignoring %v", err)
+					logger.CWarnf(ctx, "ignoring %v", err)
 				} else {
 					return err
 				}
 			}
 		}
 
-		logger.Infof("sending %d positions to %s", len(allInputs), cName)
+		logger.CInfof(ctx, "sending %d positions to %s", len(allInputs), cName)
 
 		err = ie.GoToInputs(ctx, allInputs...)
 		if err != nil {

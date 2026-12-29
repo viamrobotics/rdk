@@ -22,7 +22,7 @@ func moduleStart(
 	return func(ctx context.Context, args []string, cancelFunc func(), logger logging.Logger) (*Module, error) {
 		info, ok := debug.ReadBuildInfo()
 		if ok {
-			logger.Infof("module version: %s, go version: %s", info.Main.Version, info.GoVersion)
+			logger.CInfof(ctx, "module version: %s, go version: %s", info.Main.Version, info.GoVersion)
 		}
 		mod, err := NewModule(ctx, address, logger)
 		if err != nil {

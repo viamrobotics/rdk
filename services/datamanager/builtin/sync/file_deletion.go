@@ -30,7 +30,7 @@ func deleteExcessFilesOnSchedule(
 	syncStats *syncStats,
 ) {
 	if runtime.GOOS == "android" {
-		logger.Debug("file deletion if disk is full is not currently supported on Android")
+		logger.CDebug(ctx, "file deletion if disk is full is not currently supported on Android")
 		return
 	}
 	t := clock.Ticker(CheckDeleteExcessFilesInterval)
@@ -65,12 +65,12 @@ func maybeDeleteExcessFiles(
 	start := clock.Now()
 	usage, err := diskusage.Statfs(captureDir)
 	if err != nil {
-		logger.Error(errors.Wrap(err, "error checking file system stats"))
+		logger.CError(ctx, errors.Wrap(err, "error checking file system stats"))
 		return
 	}
 
 	if usage.SizeBytes == 0 {
-		logger.Error("captureDir partition has size zero")
+		logger.CError(ctx, "captureDir partition has size zero")
 		return
 	}
 	count, err := deleteExcessFiles(
@@ -87,10 +87,10 @@ func maybeDeleteExcessFiles(
 	syncStats.filesDeletedToFreeSpace.Add(int64(count))
 
 	if err != nil {
-		logger.Errorw("error deleting cached datacapture files",
+		logger.CErrorw(ctx, "error deleting cached datacapture files",
 			"captureDir", captureDir, "error", err, "execution time", duration.String())
 	} else if count > 0 {
-		logger.Infow("Performed delete excess files round",
+		logger.CInfow(ctx, "Performed delete excess files round",
 			"captureDir", captureDir, "count", count, "execution time", duration.String())
 	}
 }
@@ -121,7 +121,7 @@ func deleteExcessFiles(
 		return 0, nil
 	}
 
-	logger.Warnf("current disk usage of the data capture directory exceeds threshold (%f)", captureDirToFSThreshold)
+	logger.CWarnf(ctx, "current disk usage of the data capture directory exceeds threshold (%f)", captureDirToFSThreshold)
 	return deleteFiles(ctx, fileTracker, deleteEveryNth, captureDir, logger)
 }
 
@@ -135,7 +135,7 @@ func shouldDeleteBasedOnDiskUsage(
 ) (bool, error) {
 	usedSpace := 1.0 - usage.AvailablePercent()
 	if usedSpace < diskUsageThreshold {
-		logger.Debugf("disk not full enough. Threshold: %s, Used space: %s, %s",
+		logger.CDebugf(ctx, "disk not full enough. Threshold: %s, Used space: %s, %s",
 			fmt.Sprintf("%.2f", diskUsageThreshold*100)+"%",
 			fmt.Sprintf("%.2f", usedSpace*100)+"%",
 			usage)
@@ -149,7 +149,7 @@ func shouldDeleteBasedOnDiskUsage(
 		captureDirToFSThreshold,
 	)
 	if !shouldDelete {
-		logger.Warnf("Disk nearing capacity but data capture directory is below %f of that size, file deletion will not run",
+		logger.CWarnf(ctx, "Disk nearing capacity but data capture directory is below %f of that size, file deletion will not run",
 			captureDirToFSThreshold)
 	}
 	return shouldDelete, err
@@ -213,7 +213,7 @@ func deleteFiles(
 ) (int, error) {
 	index := 0
 	deletedFileCount := 0
-	logger.Infof("Deleting every %dth capture file", deleteEveryNth)
+	logger.CInfof(ctx, "Deleting every %dth capture file", deleteEveryNth)
 	fileDeletion := func(path string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()

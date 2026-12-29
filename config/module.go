@@ -390,7 +390,7 @@ func (m *Module) firstRun(
 		firstRunSuccessPath = relocation.MarkerPath
 	}
 	if _, err := os.Stat(firstRunSuccessPath); !errors.Is(err, os.ErrNotExist) {
-		logger.Info("first run already ran")
+		logger.CInfo(ctx, "first run already ran")
 		return nil
 	}
 
@@ -402,7 +402,7 @@ func (m *Module) firstRun(
 	case errors.As(err, &pathErr):
 		//nolint: errcheck
 		cwd, _ := os.Getwd()
-		logger.Infow("meta.json does not exist, skipping first run",
+		logger.CInfow(ctx, "meta.json does not exist, skipping first run",
 			"unpackedModDir", unpackedModDir,
 			"firstRunSuccessPath", firstRunSuccessPath,
 			"localPackagesDir", localPackagesDir,
@@ -412,7 +412,7 @@ func (m *Module) firstRun(
 	case err != nil:
 		//nolint: errcheck
 		cwd, _ := os.Getwd()
-		logger.Warnw("failed to parse meta.json, skipping first run", "error", err,
+		logger.CWarnw(ctx, "failed to parse meta.json, skipping first run", "error", err,
 			"unpackedModDir", unpackedModDir,
 			"firstRunSuccessPath", firstRunSuccessPath,
 			"localPackagesDir", localPackagesDir,
@@ -422,17 +422,17 @@ func (m *Module) firstRun(
 	}
 
 	if meta.FirstRun == "" {
-		logger.Debug("no first run script specified, skipping first run")
+		logger.CDebug(ctx, "no first run script specified, skipping first run")
 		return nil
 	}
 	relFirstRunPath, err := utils.SafeJoinDir(moduleWorkingDirectory, meta.FirstRun)
 	if err != nil {
-		logger.Errorw("failed to build path to first run script, skipping first run", "error", err)
+		logger.CErrorw(ctx, "failed to build path to first run script, skipping first run", "error", err)
 		return nil
 	}
 	firstRunPath, err := filepath.Abs(relFirstRunPath)
 	if err != nil {
-		logger.Errorw("failed to build absolute path to first run script, skipping first run", "path", relFirstRunPath, "error", err)
+		logger.CErrorw(ctx, "failed to build absolute path to first run script, skipping first run", "path", relFirstRunPath, "error", err)
 		return nil
 	}
 
@@ -448,7 +448,7 @@ func (m *Module) firstRun(
 	}
 
 	logger = logger.WithFields("module", m.Name, "path", firstRunPath)
-	logger.Infow("executing first run script")
+	logger.CInfow(ctx, "executing first run script")
 
 	timeout := defaultFirstRunTimeout
 	if m.FirstRunTimeout > 0 {
@@ -510,15 +510,15 @@ func (m *Module) firstRun(
 		}
 	}()
 	if err := cmd.Start(); err != nil {
-		logger.Errorw("failed to start first run script", "error", err)
+		logger.CErrorw(cmdCtx, "failed to start first run script", "error", err)
 		return err
 	}
 	if err := cmd.Wait(); err != nil {
-		logger.Errorw("first run script failed", "error", err)
+		logger.CErrorw(cmdCtx, "first run script failed", "error", err)
 		return err
 	}
 	wg.Wait()
-	logger.Info("first run script succeeded")
+	logger.CInfo(cmdCtx, "first run script succeeded")
 
 	// Mark success by writing a marker file to disk. This is a best
 	// effort; if writing to disk fails the first run script will run again
@@ -526,11 +526,11 @@ func (m *Module) firstRun(
 	//nolint:gosec // safe
 	markerFile, err := os.Create(firstRunSuccessPath)
 	if err != nil {
-		logger.Errorw("failed to mark success", "error", err)
+		logger.CErrorw(cmdCtx, "failed to mark success", "error", err)
 		return nil
 	}
 	if err = markerFile.Close(); err != nil {
-		logger.Errorw("failed to close marker file", "error", err)
+		logger.CErrorw(cmdCtx, "failed to close marker file", "error", err)
 		return nil
 	}
 	return nil

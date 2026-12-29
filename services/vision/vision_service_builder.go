@@ -400,7 +400,7 @@ func (vm *vizModel) CaptureAllFromCamera(
 	var detections []objectdetection.Detection
 	if opt.ReturnDetections {
 		if !vm.properties.DetectionSupported {
-			vm.logger.Debugf("detections requested but vision model %q does not implement a Detector", vm.Named.Name())
+			vm.logger.CDebugf(ctx, "detections requested but vision model %q does not implement a Detector", vm.Named.Name())
 		} else {
 			detections, err = vm.Detections(ctx, namedImg, extra)
 			if err != nil {
@@ -412,7 +412,7 @@ func (vm *vizModel) CaptureAllFromCamera(
 	var classifications classification.Classifications
 	if opt.ReturnClassifications {
 		if !vm.properties.ClassificationSupported {
-			vm.logger.Debugf("classifications requested in CaptureAll but vision model %q does not implement a Classifier",
+			vm.logger.CDebugf(ctx, "classifications requested in CaptureAll but vision model %q does not implement a Classifier",
 				vm.Named.Name())
 		} else {
 			classifications, err = vm.Classifications(ctx, namedImg, 0, extra)
@@ -427,7 +427,7 @@ func (vm *vizModel) CaptureAllFromCamera(
 	var dets3D []*detection3d.Detection
 	if opt.ReturnObject || opt.ReturnDetections3D {
 		if !vm.properties.Detections3DSupported {
-			vm.logger.Debugf("3D output requested in CaptureAll but vision model %q does not implement a 3D Segmenter", vm.Named.Name())
+			vm.logger.CDebugf(ctx, "3D output requested in CaptureAll but vision model %q does not implement a 3D Segmenter", vm.Named.Name())
 		} else {
 			detections, err := vm.segmenter3DFunc(ctx, cam)
 			if err != nil {

@@ -102,7 +102,7 @@ func NewAppConn(ctx context.Context, appAddress, partID string, cloudCreds rpc.D
 			conn, err := createConnection(ctxWithTimeout, partID, grpcURL.Host, logger, dialOpts...)
 			ctxWithTimeoutCancel()
 			if err != nil {
-				logger.Debugw("error while dialing app. Could not establish global, unified connection", "error", err)
+				logger.CDebugw(ctxWithTimeout, "error while dialing app. Could not establish global, unified connection", "error", err)
 
 				continue
 			}
@@ -240,7 +240,7 @@ func (ac *AppConn) watchState(host string, logger logging.Logger) {
 		for {
 			stateChanged, err := checker.WaitForStateChange(ctx, state)
 			if err != nil {
-				logger.Debugw("failed to subscribe to state changes; will not log lost/regained connections to app",
+				logger.CDebugw(ctx, "failed to subscribe to state changes; will not log lost/regained connections to app",
 					"error", err.Error())
 				return
 			}
@@ -252,10 +252,10 @@ func (ac *AppConn) watchState(host string, logger logging.Logger) {
 			switch {
 			case !offline && (state == connectivity.TransientFailure || state == connectivity.Connecting):
 				offline = true
-				logger.Infow("Lost connection to app", "url", host)
+				logger.CInfow(ctx, "Lost connection to app", "url", host)
 			case offline && state == connectivity.Ready:
 				offline = false
-				logger.Infow("Regained connection to app", "url", host)
+				logger.CInfow(ctx, "Regained connection to app", "url", host)
 			}
 		}
 	})

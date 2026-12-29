@@ -61,16 +61,16 @@ func (uploader *uploader) uploadRunner(ctx context.Context) {
 			return
 		case ftdcFilename := <-uploader.toUpload:
 			if err := uploader.uploadFile(ctx, ftdcFilename); err != nil {
-				uploader.logger.Warnw("Error uploading FTDC file", "filename", ftdcFilename, "error", err)
+				uploader.logger.CWarnw(ctx, "Error uploading FTDC file", "filename", ftdcFilename, "error", err)
 			} else {
-				uploader.logger.Infow("Successfully uploaded FTDC file", "filename", ftdcFilename)
+				uploader.logger.CInfow(ctx, "Successfully uploaded FTDC file", "filename", ftdcFilename)
 			}
 		}
 	}
 }
 
 func (uploader *uploader) uploadFile(ctx context.Context, filename string) error {
-	uploader.logger.Debugw("Uploading FTDC file", "filename", filename)
+	uploader.logger.CDebugw(ctx, "Uploading FTDC file", "filename", filename)
 
 	// Get file timestamps
 	fileTimes, err := utils.GetFileTimes(filename)

@@ -60,7 +60,7 @@ func (m *Module) AddResource(ctx context.Context, req *pb.AddResourceRequest) (*
 		if level, err := logging.LevelFromString(levelStr); err == nil {
 			resLogger.SetLevel(level)
 		} else {
-			m.logger.Warnw("LogConfiguration does not contain a valid level.",
+			m.logger.CWarnw(ctx, "LogConfiguration does not contain a valid level.",
 				"resource", conf.Name, "level", levelStr)
 		}
 	}
@@ -102,7 +102,7 @@ func (m *Module) ReconfigureResource(ctx context.Context, req *pb.ReconfigureRes
 		// to partially reconfigure in this way.
 		logLevel = &level
 	} else if logLevelStr != "" {
-		m.logger.Warnw("LogConfiguration does not contain a valid level",
+		m.logger.CWarnw(ctx, "LogConfiguration does not contain a valid level",
 			"resource", conf.Name, "level", logLevelStr)
 	}
 
@@ -111,7 +111,7 @@ func (m *Module) ReconfigureResource(ctx context.Context, req *pb.ReconfigureRes
 	}
 
 	if errors.Is(ctx.Err(), context.Canceled) {
-		m.logger.Error(
+		m.logger.CError(ctx,
 			"Context was canceled before returning. Viam-server will not know the state of this resource. Module must be restarted.",
 			"res", conf.Name,
 		)
@@ -269,7 +269,7 @@ func (m *Module) AddModelFromRegistry(ctx context.Context, api resource.API, mod
 		return fmt.Errorf("invariant: registration does not exist for %q", api)
 	}
 	if apiInfo.ReflectRPCServiceDesc == nil {
-		m.logger.Errorf("rpc subtype %s doesn't contain a valid ReflectRPCServiceDesc", api)
+		m.logger.CErrorf(ctx, "rpc subtype %s doesn't contain a valid ReflectRPCServiceDesc", api)
 	}
 	rpcAPI := resource.RPCAPI{
 		API:          api,
@@ -471,7 +471,7 @@ func (m *Module) cascadeRebuildDependentsOf(ctx context.Context, newResName reso
 	newDependents := make([]resConfigureArgs, 0, len(dependents))
 	for _, args := range dependents {
 		if _, cycled := visited[args.conf.ResourceName()]; cycled {
-			m.logger.Warnw(
+			m.logger.CWarnw(ctx,
 				"detected mutual-optional dependency cycle: one of these resources will always hold a closed handle to the other "+
 					"after reconstruction. Remove the optional dependency from one side to break the cycle.",
 				"resource", newResName.String(), "dependent", args.conf.Name,
@@ -481,7 +481,7 @@ func (m *Module) cascadeRebuildDependentsOf(ctx context.Context, newResName reso
 		}
 		freshDeps, err := m.getDependenciesForConstruction(ctx, args.depStrings)
 		if err != nil {
-			m.logger.Warnw("failed to get deps for cascade rebuild after resource re-add",
+			m.logger.CWarnw(ctx, "failed to get deps for cascade rebuild after resource re-add",
 				"changedResource", newResName.String(), "dependent", args.conf.Name, "err", err)
 			newDependents = append(newDependents, args)
 			continue
@@ -490,7 +490,7 @@ func (m *Module) cascadeRebuildDependentsOf(ctx context.Context, newResName reso
 		_, err = m.rebuildResource(ctx, freshDeps, args.conf, nil, visited)
 		m.registerMu.Lock()
 		if err != nil {
-			m.logger.Warnw("failed to cascade rebuild dependent after resource re-add",
+			m.logger.CWarnw(ctx, "failed to cascade rebuild dependent after resource re-add",
 				"changedResource", newResName.String(), "dependent", args.conf.Name, "err", err)
 		}
 		newDependents = append(newDependents, args)
@@ -523,7 +523,7 @@ func (m *Module) removeResource(ctx context.Context, resName resource.Name) erro
 	// Close the stored handle. For a composite that closes every distinct impl once, not just the one
 	// registered under the configured API.
 	if err := lr.res.Close(ctx); err != nil {
-		m.logger.Error(err)
+		m.logger.CError(ctx, err)
 	}
 
 	m.registerMu.Lock()
@@ -606,7 +606,7 @@ func (m *Module) rebuildResource(
 
 	// Close the stored handle, which for a composite closes every distinct impl once, before rebuilding.
 	if err := lr.res.Close(ctx); err != nil {
-		m.logger.Error(err)
+		m.logger.CError(ctx, err)
 	}
 
 	m.registerMu.Lock()

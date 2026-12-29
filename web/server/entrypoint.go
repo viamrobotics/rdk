@@ -177,7 +177,7 @@ func RunServer(ctx context.Context, args []string, _ logging.Logger) (err error)
 	}()
 
 	if argsParsed.ConfigFile == "" {
-		rootLogger.Error("please specify a config file through the -config parameter.")
+		rootLogger.CError(ctx, "please specify a config file through the -config parameter.")
 		return err
 	}
 
@@ -200,7 +200,7 @@ func RunServer(ctx context.Context, args []string, _ logging.Logger) (err error)
 	// fall back to internally.
 	if _, ok := os.LookupEnv(rutils.HomeEnvVar); !ok {
 		if err := os.Setenv(rutils.HomeEnvVar, rutils.ViamDotDir); err != nil {
-			rootLogger.Warnw("failed to set VIAM_HOME environment variable", "error", err)
+			rootLogger.CWarnw(ctx, "failed to set VIAM_HOME environment variable", "error", err)
 		}
 	}
 
@@ -303,7 +303,7 @@ func RunServer(ctx context.Context, args []string, _ logging.Logger) (err error)
 	// Run the server with remote logging enabled.
 	err = server.runServer(ctx)
 	if err != nil {
-		rootLogger.Error("Fatal error running server, exiting now:", err)
+		rootLogger.CError(ctx, "Fatal error running server, exiting now:", err)
 	}
 
 	// Prefer a reason recorded at the cancellation site; otherwise infer what we can.
@@ -346,7 +346,7 @@ func (s *robotServer) runServer(ctx context.Context) error {
 		s.configLogger.CInfo(ctx, "Getting up-to-date config from cloud...")
 	}
 	if err := os.MkdirAll(rutils.ViamDotDir, 0o700); err != nil {
-		s.configLogger.Errorw("error creating viam dir, startup will likely fail", "path", rutils.ViamDotDir)
+		s.configLogger.CErrorw(ctx, "error creating viam dir, startup will likely fail", "path", rutils.ViamDotDir)
 	}
 	// config.Read will add a timeout using contextutils.GetTimeoutCtx, so no need to add a separate timeout.
 	cfg, err := config.Read(ctx, s.args.ConfigFile, s.configLogger, s.conn)
@@ -363,7 +363,7 @@ func (s *robotServer) runServer(ctx context.Context) error {
 
 	err = s.serveWeb(ctx, cfg)
 	if err != nil {
-		s.rootLogger.Errorw("error serving web", "error", err)
+		s.rootLogger.CErrorw(ctx, "error serving web", "error", err)
 	}
 
 	return err
@@ -449,7 +449,7 @@ func (s *robotServer) configWatcher(ctx context.Context, currCfg *config.Config,
 		case cfg := <-watcher.Config():
 			processedConfig, err := s.processConfig(cfg)
 			if err != nil {
-				s.configLogger.Errorw("reconfiguration aborted: error processing config", "error", err)
+				s.configLogger.CErrorw(ctx, "reconfiguration aborted: error processing config", "error", err)
 				continue
 			}
 
@@ -464,28 +464,28 @@ func (s *robotServer) configWatcher(ctx context.Context, currCfg *config.Config,
 			// flag to restart web service if necessary
 			diff, err := config.DiffConfigs(*currCfg, *processedConfig, s.args.RevealSensitiveConfigDiffs)
 			if err != nil {
-				s.configLogger.Errorw("reconfiguration aborted: error diffing config", "error", err)
+				s.configLogger.CErrorw(ctx, "reconfiguration aborted: error diffing config", "error", err)
 				continue
 			}
 			var options weboptions.Options
 
 			if !diff.NetworkEqual {
 				// TODO(RSDK-2694): use internal web service reconfiguration instead
-				s.rootLogger.Info("network/auth config change detected, restarting web service")
+				s.rootLogger.CInfo(ctx, "network/auth config change detected, restarting web service")
 				r.StopWeb()
 				options, err = s.createWebOptions(processedConfig)
 				if err != nil {
-					s.configLogger.Errorw("reconfiguration aborted: error creating weboptions", "error", err)
+					s.configLogger.CErrorw(ctx, "reconfiguration aborted: error creating weboptions", "error", err)
 					continue
 				}
 				if err := r.StartWeb(ctx, options); err != nil {
-					s.configLogger.Errorw("reconfiguration failed: error starting web service while reconfiguring", "error", err)
+					s.configLogger.CErrorw(ctx, "reconfiguration failed: error starting web service while reconfiguring", "error", err)
 				}
-				s.configLogger.Info("web service restart finished")
+				s.configLogger.CInfo(ctx, "web service restart finished")
 			}
 
 			if currCfg.Network.BindAddress != processedConfig.Network.BindAddress {
-				s.configLogger.Infof("Config watcher detected bind address change: updating %v -> %v",
+				s.configLogger.CInfof(ctx, "Config watcher detected bind address change: updating %v -> %v",
 					currCfg.Network.BindAddress,
 					processedConfig.Network.BindAddress)
 			}
@@ -497,9 +497,9 @@ func (s *robotServer) configWatcher(ctx context.Context, currCfg *config.Config,
 				// Only display the warning when the user attempted to change the `log` field of
 				// the config.
 				if !diff.LogEqual {
-					s.configLogger.Debug("Detected potential changes to log patterns; updating logger levels")
-					s.configLogger.Warn(
-						"Changes to 'log' field may not affect modular logs. " +
+					s.configLogger.CDebug(ctx, "Detected potential changes to log patterns; updating logger levels")
+					s.configLogger.CWarn(ctx,
+						"Changes to 'log' field may not affect modular logs. "+
 							"Use 'log_level' in module config or 'log_configuration' in resource config instead",
 					)
 				}
@@ -668,7 +668,7 @@ func (s *robotServer) serveWeb(ctx context.Context, cfg *config.Config) (err err
 
 	shutdownMetrics, metricsErr := setupMetricsExport(ctx, fullProcessedConfig, s.rootLogger)
 	if metricsErr != nil {
-		s.rootLogger.Warnw("Failed to set up OTLP metrics export", "err", metricsErr)
+		s.rootLogger.CWarnw(ctx, "Failed to set up OTLP metrics export", "err", metricsErr)
 	}
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second*5)

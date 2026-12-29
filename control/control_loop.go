@@ -345,7 +345,7 @@ func (l *Loop) MonitorTuning(ctx context.Context) {
 			}
 			continue
 		}
-		l.logger.Error("error starting tuner")
+		l.logger.CError(ctx, "error starting tuner")
 		return
 	}
 	// wait until tuning is done
@@ -357,7 +357,7 @@ func (l *Loop) MonitorTuning(ctx context.Context) {
 			}
 			continue
 		}
-		l.logger.Error("error waiting for tuner")
+		l.logger.CError(ctx, "error waiting for tuner")
 		return
 	}
 }

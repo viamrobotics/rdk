@@ -143,7 +143,7 @@ func (rc *RobotClient) safetyMonitorFromHeaders(ctx context.Context, hdr metadat
 	for _, name := range hdr.Get(session.SafetyMonitoredResourceMetadataKey) {
 		resName, err := resource.NewFromString(name)
 		if err != nil {
-			rc.logger.Errorw("bad resource name from metadata", "error", err)
+			rc.logger.CErrorw(ctx, "bad resource name from metadata", "error", err)
 			continue
 		}
 		if rc.remoteName != "" {
