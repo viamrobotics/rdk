@@ -266,10 +266,8 @@ func parsePCDHeaderLine(line string, index int, pcdHeader *pcdHeader) error {
 			if err != nil {
 				return fmt.Errorf("invalid SIZE field %s", token)
 			}
-			switch pcdHeader.size[i] {
-			case 1, 2, 4, 8:
-			default:
-				return fmt.Errorf("invalid SIZE field %d: PCD spec requires 1, 2, 4, or 8", pcdHeader.size[i])
+			if pcdHeader.size[i] != 4 {
+				return fmt.Errorf("invalid SIZE field %d at index %d: only SIZE 4 is supported", pcdHeader.size[i], i)
 			}
 		}
 	case "TYPE":
@@ -710,6 +708,16 @@ func readPCDCompressed(in *bufio.Reader, header pcdHeader, cfg TypeConfig) (Poin
 	if uint32(len(compressedData)) != compressedSize {
 		return nil, fmt.Errorf("compressed PCD body length mismatch: header claims %d bytes, body has %d",
 			compressedSize, len(compressedData))
+	}
+
+	// Cap uncompressedSize against what the just-read compressed body could possibly expand to.
+	// A long back-reference emits maxRef=264 bytes from 3 compressed bytes (opcode + length + offset),
+	// so no valid LZF stream expands by more than 264/3 = 88x. Anything beyond that could only come
+	// from a lying header matched to a cooperating points*stride.
+	const maxLZFExpansion = 88
+	if uint64(uncompressedSize) > uint64(compressedSize)*maxLZFExpansion {
+		return nil, fmt.Errorf("compressed PCD: uncompressed size %d exceeds LZF max expansion %dx of compressed size %d",
+			uncompressedSize, maxLZFExpansion, compressedSize)
 	}
 
 	uncompressedData := make([]byte, uncompressedSize)

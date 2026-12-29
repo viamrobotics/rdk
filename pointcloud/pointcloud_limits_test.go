@@ -10,13 +10,15 @@ import (
 	"go.viam.com/test"
 )
 
-// PCD spec requires SIZE to be 1, 2, 4, or 8. Anything else is malformed.
+// The readers only decode 4-byte fields, so any other SIZE is rejected at parse time.
 func TestPCDBadSizeFieldRejected(t *testing.T) {
-	hdr := "VERSION .7\nFIELDS x y z\nSIZE 4 4 3\nTYPE F F F\nCOUNT 1 1 1\n" +
-		"WIDTH 1\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\nPOINTS 1\nDATA binary\n"
-	_, err := readPCD(strings.NewReader(hdr), basicConfig)
-	test.That(t, err, test.ShouldNotBeNil)
-	test.That(t, err.Error(), test.ShouldContainSubstring, "SIZE")
+	for _, sz := range []string{"1", "2", "3", "8"} {
+		hdr := "VERSION .7\nFIELDS x y z\nSIZE 4 4 " + sz + "\nTYPE F F F\nCOUNT 1 1 1\n" +
+			"WIDTH 1\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\nPOINTS 1\nDATA binary\n"
+		_, err := readPCD(strings.NewReader(hdr), basicConfig)
+		test.That(t, err, test.ShouldNotBeNil)
+		test.That(t, err.Error(), test.ShouldContainSubstring, "only SIZE 4 is supported")
+	}
 }
 
 func pcdHeaderText(width, height, points uint64, dataType string) string {
@@ -67,6 +69,23 @@ func TestPCDCompressedHugeUncompressedSize(t *testing.T) {
 	_, err := readPCD(bytes.NewReader(buf.Bytes()), basicConfig)
 	test.That(t, err, test.ShouldNotBeNil)
 	test.That(t, err.Error(), test.ShouldContainSubstring, "uncompressed size mismatch")
+}
+
+// A sender can pick WIDTH*HEIGHT*12 to match POINTS*stride and declare a matching
+// uncompressedSize, satisfying the points*stride check. The expansion cap is what keeps
+// a 1-byte compressed body from expanding to a 4 GB allocation.
+func TestPCDCompressedExpansionCapped(t *testing.T) {
+	const points uint64 = 357913941
+	hdr := pcdHeaderText(points, 1, points, "binary_compressed")
+	var buf bytes.Buffer
+	buf.WriteString(hdr)
+	binary.Write(&buf, binary.LittleEndian, uint32(1))
+	binary.Write(&buf, binary.LittleEndian, uint32(points*12))
+	buf.WriteByte(0x00)
+
+	_, err := readPCD(bytes.NewReader(buf.Bytes()), basicConfig)
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldContainSubstring, "LZF max expansion")
 }
 
 func TestPCDCompressedBodyLengthMismatch(t *testing.T) {
