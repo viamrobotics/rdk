@@ -676,6 +676,8 @@ func crc32Hash() hash.Hash32 {
 	return crc32.New(crc32.MakeTable(crc32.Castagnoli))
 }
 
+// safeLink is a lexical check only: a target that passes can still escape parent through other
+// symlinks, so callers must also resolve the link once it exists.
 func safeLink(parent, link string) (string, error) {
 	// On Windows, "/x" isn't IsAbs but still resolves against the drive root.
 	if filepath.IsAbs(link) || filepath.VolumeName(link) != "" || strings.HasPrefix(filepath.ToSlash(link), "/") {
@@ -689,19 +691,19 @@ func safeLink(parent, link string) (string, error) {
 	return link, nil
 }
 
+// linkFile makes to a symlink pointing at from, replacing to only if it is already a symlink.
 func linkFile(from, to string) error {
 	link, err := os.Readlink(to)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
 		return err
-	}
-
-	if link == from {
+	case link == from:
 		return nil
-	}
-
-	// remove any existing link or SymLink will fail.
-	if link != "" {
-		utils.UncheckedError(os.Remove(from))
+	default:
+		if err := os.Remove(to); err != nil {
+			return err
+		}
 	}
 
 	return os.Symlink(from, to)

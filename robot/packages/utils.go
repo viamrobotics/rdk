@@ -235,7 +235,22 @@ func cleanup(packagesDir string, p config.PackageConfig) error {
 // larger than the interval is checked on its own (its size is folded into the required floor).
 const unpackDiskCheckInterval = 8 * 1024 * 1024
 
-// unpackFile extracts a tgz to a directory.
+// Limits on what a single archive may unpack to. Variables so tests can lower them.
+var (
+	// Matches app's decompressed size limit, which it only enforces for modules that have apps.
+	maxUnpackedBytes int64 = 250 * 1000 * 1000 * 1000
+	// Bounds inode use, which the byte limit misses because empty files, directories, and links add no bytes.
+	maxUnpackedEntries = 1_000_000
+)
+
+type archiveLink struct {
+	path   string
+	target string
+	hard   bool
+}
+
+// unpackFile extracts a tgz to a directory. Archives are untrusted, so every write goes through an
+// os.Root that cannot reach outside toDir.
 func unpackFile(ctx context.Context, logger logging.Logger, fromFile, toDir string) error {
 	if err := os.MkdirAll(toDir, 0o700); err != nil {
 		return err
@@ -254,12 +269,16 @@ func unpackFile(ctx context.Context, logger logging.Logger, fromFile, toDir stri
 	}
 	defer utils.UncheckedErrorFunc(archive.Close)
 
-	type link struct {
-		Name string
-		Path string
+	root, err := os.OpenRoot(toDir)
+	if err != nil {
+		return err
 	}
-	links := []link{}
-	symlinks := []link{}
+	// Closed before the caller renames toDir; Windows can't rename a directory with an open handle.
+	defer utils.UncheckedErrorFunc(root.Close)
+
+	links := []archiveLink{}
+	entries := 0
+	remainingBytes := maxUnpackedBytes
 
 	// Seeded at the interval so the first regular file is checked before we write it. The unpacked
 	// size is unknown up front (gzip compression hides it), so this incremental floor check — not
@@ -286,13 +305,17 @@ func unpackFile(ctx context.Context, logger logging.Logger, fromFile, toDir stri
 			return fmt.Errorf("read tar %w", err)
 		}
 
-		path := header.Name
+		entries++
+		if entries > maxUnpackedEntries {
+			return fmt.Errorf("archive has more than the maximum of %d entries", maxUnpackedEntries)
+		}
 
-		if path == "" || path == "./" {
+		if header.Name == "" || header.Name == "./" {
 			continue
 		}
 
-		if path, err = rutils.SafeJoinDir(toDir, path); err != nil {
+		path, err := pathInRoot(toDir, header.Name)
+		if err != nil {
 			return err
 		}
 
@@ -300,11 +323,16 @@ func unpackFile(ctx context.Context, logger logging.Logger, fromFile, toDir stri
 
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(path, info.Mode()); err != nil {
+			if err := root.MkdirAll(path, info.Mode().Perm()); err != nil {
 				return fmt.Errorf("failed to create directory %q %w", path, err)
 			}
 
 		case tar.TypeReg:
+			if header.Size > remainingBytes {
+				return fmt.Errorf("archive unpacks to more than the maximum of %s", rutils.FormatBytes(uint64(maxUnpackedBytes)))
+			}
+			remainingBytes -= header.Size
+
 			// Re-check headroom before writing this file. Require room for the file itself plus the
 			// reserved floor, so even a single large member can't push the volume below MinFreeBytes.
 			// Runs of small files are batched (one statfs per ~interval of data) to avoid a syscall
@@ -326,11 +354,10 @@ func unpackFile(ctx context.Context, logger logging.Logger, fromFile, toDir stri
 			// but whose files names start with a new directory prefix
 			// Ex: tar -czf package.tar.gz ./bin/module.exe
 			parent := filepath.Dir(path)
-			if err := os.MkdirAll(parent, 0o700); err != nil {
+			if err := root.MkdirAll(parent, 0o700); err != nil {
 				return fmt.Errorf("failed to create directory %q %w", parent, err)
 			}
-			//nolint:gosec // path sanitized with rutils.SafeJoin
-			outFile, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600|info.Mode().Perm())
+			outFile, err := root.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600|info.Mode().Perm())
 			if err != nil {
 				return fmt.Errorf("failed to create file %q %w", path, err)
 			}
@@ -345,41 +372,82 @@ func unpackFile(ctx context.Context, logger logging.Logger, fromFile, toDir stri
 			utils.UncheckedError(outFile.Close())
 
 		case tar.TypeLink:
-			name := header.Linkname
-
-			if name, err = rutils.SafeJoinDir(toDir, name); err != nil {
-				return err
-			}
-			links = append(links, link{Path: path, Name: name})
-		case tar.TypeSymlink:
-			linkTarget, err := safeLink(toDir, header.Linkname)
+			target, err := pathInRoot(toDir, header.Linkname)
 			if err != nil {
 				return err
 			}
-			symlinks = append(symlinks, link{Path: path, Name: linkTarget})
+			links = append(links, archiveLink{path: path, target: target, hard: true})
+		case tar.TypeSymlink:
+			target, err := safeLink(toDir, header.Linkname)
+			if err != nil {
+				return err
+			}
+			links = append(links, archiveLink{path: path, target: target})
 		}
 	}
 
-	// Now we make another pass creating the links
-	for i := range links {
+	return createLinks(ctx, root, links)
+}
+
+// pathInRoot returns name relative to toDir, or an error if it lexically escapes toDir.
+func pathInRoot(toDir, name string) (string, error) {
+	joined, err := rutils.SafeJoinDir(toDir, name)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Rel(toDir, joined)
+}
+
+// createLinks runs after all files are written, so that no file is written through a link.
+func createLinks(ctx context.Context, root *os.Root, links []archiveLink) error {
+	for _, link := range links {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := linkFile(links[i].Name, links[i].Path); err != nil {
-			return fmt.Errorf("failed to create link %q %w", links[i].Path, err)
+		if err := createLink(root, link); err != nil {
+			return fmt.Errorf("failed to create link %q %w", link.path, err)
 		}
 	}
 
-	for i := range symlinks {
+	// os.Root doesn't validate symlink targets on creation, and a chain only resolves once every link
+	// in it exists, so check them all at the end. A dangling link is harmless.
+	for _, link := range links {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := linkFile(symlinks[i].Name, symlinks[i].Path); err != nil {
-			return fmt.Errorf("failed to create link %q %w", links[i].Path, err)
+		if _, err := root.Stat(link.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("invalid link %q to %q %w", link.path, link.target, err)
 		}
 	}
-
 	return nil
+}
+
+func createLink(root *os.Root, link archiveLink) error {
+	if err := root.MkdirAll(filepath.Dir(link.path), 0o700); err != nil {
+		return err
+	}
+
+	if link.hard {
+		err := root.Link(link.target, link.path)
+		if errors.Is(err, fs.ErrExist) && isSameFile(root, link.target, link.path) {
+			return nil
+		}
+		return err
+	}
+
+	err := root.Symlink(link.target, link.path)
+	if errors.Is(err, fs.ErrExist) {
+		if existing, readErr := root.Readlink(link.path); readErr == nil && existing == link.target {
+			return nil
+		}
+	}
+	return err
+}
+
+func isSameFile(root *os.Root, a, b string) bool {
+	aInfo, aErr := root.Lstat(a)
+	bInfo, bErr := root.Lstat(b)
+	return aErr == nil && bErr == nil && os.SameFile(aInfo, bInfo)
 }
 
 // commonCleanup is a helper for the various ManagerSyncer.Cleanup functions.

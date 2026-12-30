@@ -606,6 +606,38 @@ func TestSafeLink(t *testing.T) {
 	validate("sub/../dir", "sub/../dir", nil)
 	validate("sub/../../dir", "", errors.New("unsafe path join"))
 	validate("/root", "", errors.New("cannot link"))
+
+	if runtime.GOOS == "windows" {
+		validate(`\root`, "", errors.New("cannot link"))
+		validate(`C:\root`, "", errors.New("cannot link"))
+		validate("C:root", "", errors.New("cannot link"))
+		validate(`\\server\share\root`, "", errors.New("cannot link"))
+	}
+}
+
+func TestLinkFile(t *testing.T) {
+	dir := t.TempDir()
+	oldTarget := filepath.Join(dir, "old")
+	newTarget := filepath.Join(dir, "new")
+	link := filepath.Join(dir, "link")
+	for _, target := range []string{oldTarget, newTarget} {
+		test.That(t, os.WriteFile(target, []byte("x"), 0o600), test.ShouldBeNil)
+	}
+
+	for _, target := range []string{oldTarget, oldTarget, newTarget} {
+		test.That(t, linkFile(target, link), test.ShouldBeNil)
+		got, err := os.Readlink(link)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, got, test.ShouldEqual, target)
+	}
+
+	// Neither target is removed when the link is replaced, and a regular file is never replaced.
+	test.That(t, linkFile(oldTarget, newTarget), test.ShouldNotBeNil)
+	for _, target := range []string{oldTarget, newTarget} {
+		info, err := os.Lstat(target)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, info.Mode().IsRegular(), test.ShouldBeTrue)
+	}
 }
 
 func TestMissingDirEntry(t *testing.T) {
