@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -104,6 +106,16 @@ func TestModule(t *testing.T) {
 
 	err := svc.StartModule(ctx)
 	test.That(t, err, test.ShouldBeNil)
+
+	if runtime.GOOS != "windows" {
+		socketDir, err := os.Stat(filepath.Dir(svc.ModuleAddresses().UnixAddr))
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, socketDir.Mode(), test.ShouldEqual, os.ModeDir|os.ModeSticky|0o733)
+
+		parentSock, err := os.Stat(svc.ModuleAddresses().UnixAddr)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, parentSock.Mode(), test.ShouldEqual, os.ModeSocket|0o776)
+	}
 
 	conn1, err := rgrpc.Dial(context.Background(), "unix:"+svc.ModuleAddresses().UnixAddr, logger)
 	test.That(t, err, test.ShouldBeNil)
