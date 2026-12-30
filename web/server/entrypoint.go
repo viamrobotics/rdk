@@ -386,7 +386,7 @@ func (s *robotServer) createWebOptions(cfg *config.Config) (weboptions.Options, 
 	// signalingConn is a separate connection if SignalingAddress and AppAddress differ, otherwise it points to s.conn
 	options.SignalingDialOpts = append(options.SignalingDialOpts, rpc.WithSignalingConn(s.signalingConn))
 
-	if len(options.Auth.Handlers) == 0 {
+	if options.Unauthenticated() {
 		host, _, err := net.SplitHostPort(cfg.Network.BindAddress)
 		if err != nil {
 			return weboptions.Options{}, err

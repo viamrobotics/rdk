@@ -383,6 +383,70 @@ func TestWebWithAuth(t *testing.T) {
 	}
 }
 
+func TestWebWithNoAuthHandlers(t *testing.T) {
+	logger := logging.NewTestLogger(t)
+	ctx, injectRobot := setupRobotCtx(t)
+
+	const keyID = "key-id-1"
+	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	test.That(t, err, test.ShouldBeNil)
+	pubKey, err := jwk.New(privKey.PublicKey)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, pubKey.Set("alg", "RS256"), test.ShouldBeNil)
+	test.That(t, pubKey.Set(jwk.KeyIDKey, keyID), test.ShouldBeNil)
+	keyset := jwk.NewSet()
+	test.That(t, keyset.Add(pubKey), test.ShouldBeTrue)
+
+	for _, tc := range []struct {
+		Case           string
+		Managed        bool
+		ExternalAuth   bool
+		AcceptsNoCreds bool
+		AcceptsToken   bool
+	}{
+		{Case: "unmanaged", AcceptsNoCreds: true, AcceptsToken: true},
+		{Case: "unmanaged with external auth", ExternalAuth: true, AcceptsToken: true},
+		{Case: "managed", Managed: true},
+		{Case: "managed with external auth", Managed: true, ExternalAuth: true, AcceptsToken: true},
+	} {
+		t.Run(tc.Case, func(t *testing.T) {
+			svc := New(injectRobot, logger)
+
+			options, _, addr := robottestutils.CreateBaseOptionsAndListener(t)
+			options.Managed = tc.Managed
+			options.FQDN = primitive.NewObjectID().Hex()
+			options.LocalFQDN = primitive.NewObjectID().Hex()
+			if tc.ExternalAuth {
+				options.Auth.ExternalAuthConfig = &config.ExternalAuthConfig{ValidatedKeySet: keyset}
+			}
+
+			test.That(t, svc.Start(ctx, options), test.ShouldBeNil)
+			defer func() {
+				test.That(t, svc.Close(ctx), test.ShouldBeNil)
+			}()
+
+			accepts := func(creds ...rpc.DialOption) bool {
+				conn, err := rgrpc.Dial(ctx, addr, logger, append(creds,
+					rpc.WithAllowInsecureWithCredentialsDowngrade(),
+					rpc.WithForceDirectGRPC(),
+				)...)
+				test.That(t, err, test.ShouldBeNil)
+				defer func() {
+					test.That(t, conn.Close(), test.ShouldBeNil)
+				}()
+				_, err = robotpb.NewRobotServiceClient(conn).ResourceNames(ctx, &robotpb.ResourceNamesRequest{})
+				return err == nil
+			}
+
+			token, err := signJWKBasedExternalAccessToken(privKey, "someone", options.FQDN, "iss", keyID)
+			test.That(t, err, test.ShouldBeNil)
+
+			test.That(t, accepts(), test.ShouldEqual, tc.AcceptsNoCreds)
+			test.That(t, accepts(rpc.WithStaticAuthenticationMaterial(token)), test.ShouldEqual, tc.AcceptsToken)
+		})
+	}
+}
+
 func TestWebWithTLSAuth(t *testing.T) {
 	logger := logging.NewTestLogger(t)
 	ctx, injectRobot := setupRobotCtx(t)

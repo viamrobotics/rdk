@@ -824,7 +824,7 @@ func (svc *webService) initRPCOptions(listenerTCPAddr *net.TCPAddr, options webo
 func (svc *webService) initAuthHandlers(listenerTCPAddr *net.TCPAddr, options weboptions.Options) ([]rpc.ServerOption, error) {
 	rpcOpts := []rpc.ServerOption{}
 
-	if len(options.Auth.Handlers) == 0 {
+	if options.Unauthenticated() {
 		rpcOpts = append(rpcOpts, rpc.WithUnauthenticated())
 	} else {
 		listenerAddr := listenerTCPAddr.String()
