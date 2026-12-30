@@ -100,11 +100,9 @@ type builtIn struct {
 	capture            *capture.Capture
 	sync               *datasync.Sync
 	diskSummaryTracker *diskSummaryTracker
-	// renameOrphanProgFilesOnce ensures the orphaned .prog file cleanup runs at most
-	// once per instance, on the first Reconfigure, before any collectors exist.
-	renameOrphanProgFilesOnce sync.Once
 
-	captureControlPoller *goutils.StoppableWorkers
+	renameOrphanProgFilesWorker *goutils.StoppableWorkers
+	captureControlPoller        *goutils.StoppableWorkers
 }
 
 // New returns a new builtin data manager service for the given robot.
@@ -152,6 +150,15 @@ func (b *builtIn) Close(ctx context.Context) error {
 	defer b.logger.CInfo(ctx, "Close END")
 
 	b.stopCaptureControlPoller()
+
+	// Stopped outside b.mu so a slow filesystem operation in the walk cannot block Sync or Reconfigure.
+	b.mu.Lock()
+	renameWorker := b.renameOrphanProgFilesWorker
+	b.mu.Unlock()
+	if renameWorker != nil {
+		renameWorker.Stop()
+	}
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.diskSummaryTracker.close()
@@ -234,16 +241,20 @@ func (b *builtIn) BuiltInReconfigure(ctx context.Context, deps resource.Dependen
 		frameSystem = svc
 	}
 
+	b.stopCaptureControlPoller()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
 	// Rename orphaned .prog files left behind by a previous viam-server process
 	// (crash, power loss, kill) to .capture so sync uploads them. Runs async so
 	// a large capture directory does not stall Reconfigure; the mtime guard
 	// makes this safe — any .prog file written after process start belongs to a
 	// live collector and is skipped.
-	go b.renameOrphanProgFilesOnce.Do(func() { renameOrphanedProgFilesToCapture(captureConfig.CaptureDir, b.logger) })
-
-	b.stopCaptureControlPoller()
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	if b.renameOrphanProgFilesWorker == nil {
+		b.renameOrphanProgFilesWorker = goutils.NewBackgroundStoppableWorkers(func(ctx context.Context) {
+			renameOrphanedProgFilesToCapture(ctx, captureConfig.CaptureDir, b.logger)
+		})
+	}
 
 	// These Reconfigure calls are the only methods in builtin.Reconfigure which create / destroy resources.
 	// It is important that no errors happen for a given Reconfigure call after we begin calling Reconfigure on capture & sync
@@ -267,12 +278,18 @@ func (b *builtIn) BuiltInReconfigure(ctx context.Context, deps resource.Dependen
 // to .capture, so that sync picks them up for upload. Corrupt or truncated orphans
 // are renamed as-is: sync's existing handling uploads the readable prefix of
 // truncated files and quarantines unparseable ones under failed/.
-func renameOrphanedProgFilesToCapture(captureDir string, logger logging.Logger) {
+// The walk stops early once ctx is done so that Close is not delayed by a large
+// capture directory.
+func renameOrphanedProgFilesToCapture(ctx context.Context, captureDir string, logger logging.Logger) {
 	start := time.Now()
 	var renamed, skippedGuard int
 
 	//nolint:errcheck // the callback never returns an error; failures are logged and skipped
 	filepath.WalkDir(captureDir, func(path string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return filepath.SkipAll
+		}
+
 		if err != nil {
 			// A missing captureDir (MkdirAll above may have failed) lands here too.
 			logger.Warnw("error walking capture directory while renaming orphaned .prog files; skipping",

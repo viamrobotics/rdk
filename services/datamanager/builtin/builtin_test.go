@@ -11,11 +11,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/benbjohnson/clock"
 	"github.com/pkg/errors"
+	"go.uber.org/zap/zapcore"
 	v1 "go.viam.com/api/app/datasync/v1"
 	"go.viam.com/test"
 	"go.viam.com/utils/rpc"
@@ -1037,7 +1039,7 @@ func TestRenameOrphanedProgFilesToCapture(t *testing.T) {
 	quarantined := createTestFileModifiedAt(t, filepath.Join(dir, datasync.FailedDir, "old.prog"), orphanTime)
 	dataset := createTestFileModifiedAt(t, filepath.Join(dir, datasync.DatasetDir, "old.prog"), orphanTime)
 
-	renameOrphanedProgFilesToCapture(dir, logger)
+	renameOrphanedProgFilesToCapture(context.Background(), dir, logger)
 
 	// The orphans were renamed .prog -> .capture.
 	testThatProgFileRenamed(t, topOrphan)
@@ -1054,8 +1056,94 @@ func TestRenameOrphanedProgFilesToCapture(t *testing.T) {
 	testThatProgFileUntouched(t, dataset)
 
 	t.Run("a nonexistent capture dir is a warn-and-continue no-op", func(t *testing.T) {
-		renameOrphanedProgFilesToCapture(filepath.Join(t.TempDir(), "does-not-exist"), logger)
+		renameOrphanedProgFilesToCapture(context.Background(), filepath.Join(t.TempDir(), "does-not-exist"), logger)
 	})
+
+	t.Run("a canceled context stops the walk", func(t *testing.T) {
+		canceledDir := t.TempDir()
+		orphan := createTestFileModifiedAt(t, filepath.Join(canceledDir, "top.prog"), orphanTime)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		renameOrphanedProgFilesToCapture(ctx, canceledDir, logger)
+
+		testThatProgFileUntouched(t, orphan)
+	})
+}
+
+// TestCloseWaitsForOrphanedProgFileRename asserts that Close does not return
+// until the orphaned .prog file cleanup goroutine has exited.
+func TestCloseWaitsForOrphanedProgFileRename(t *testing.T) {
+	logger := logging.NewTestLogger(t)
+	walk := &blockingWalkAppender{entered: make(chan struct{}), release: make(chan struct{})}
+	logger.AddAppender(walk)
+	captureDir := t.TempDir()
+	// A .prog file modified after process start makes the walk log the mtime-guard
+	// warning, which blockingWalkAppender holds until released.
+	createTestFileModifiedAt(t, filepath.Join(captureDir, "top.prog"), time.Now().Add(time.Hour))
+
+	r := setupRobot(nil, map[resource.Name]resource.Resource{
+		arm.Named("arm1"): &inject.Arm{
+			EndPositionFunc: func(ctx context.Context, extra map[string]interface{}) (spatialmath.Pose, error) {
+				return spatialmath.NewZeroPose(), nil
+			},
+		},
+	})
+	config, deps := setupConfig(t, r, disabledTabularCollectorConfigPath)
+	c := config.ConvertedAttributes.(*Config)
+	c.CaptureDir = captureDir
+	c.ScheduledSyncDisabled = true
+
+	bSvc, err := New(context.Background(), deps, config, datasync.NoOpCloudClientConstructor, logger)
+	test.That(t, err, test.ShouldBeNil)
+	b := bSvc.(*builtIn)
+
+	select {
+	case <-walk.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for the orphaned .prog file walk to start")
+	}
+
+	closeErr := make(chan error, 1)
+	go func() { closeErr <- b.Close(context.Background()) }()
+
+	select {
+	case <-closeErr:
+		t.Fatal("Close returned while the orphaned .prog file walk was still running")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(walk.release)
+	select {
+	case err := <-closeErr:
+		test.That(t, err, test.ShouldBeNil)
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for Close to return")
+	}
+	test.That(t, walk.finished.Load(), test.ShouldBeTrue)
+}
+
+// blockingWalkAppender blocks the orphaned .prog file walk on its mtime-guard warning
+// until release is closed, and records whether the walk reached its final log line.
+type blockingWalkAppender struct {
+	entered  chan struct{}
+	release  chan struct{}
+	finished atomic.Bool
+}
+
+func (a *blockingWalkAppender) Write(entry zapcore.Entry, _ []zapcore.Field) error {
+	switch {
+	case strings.HasPrefix(entry.Message, "skipping .prog file modified after process start"):
+		close(a.entered)
+		<-a.release
+	case strings.HasPrefix(entry.Message, "finished renaming orphaned .prog files"):
+		a.finished.Store(true)
+	}
+	return nil
+}
+
+func (a *blockingWalkAppender) Sync() error {
+	return nil
 }
 
 // createTestFileModifiedAt creates a file (and any missing parent directories) with
