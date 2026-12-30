@@ -1071,10 +1071,9 @@ func TestRenameOrphanedProgFilesToCapture(t *testing.T) {
 	})
 }
 
-// TestCloseStopsOrphanedProgFileRenameWorker asserts that the orphaned .prog file
-// cleanup cannot outlive the service. Without this the goroutine keeps logging
-// through the test logger after the test that created the service has finished.
-func TestCloseStopsOrphanedProgFileRenameWorker(t *testing.T) {
+// TestCloseWaitsForOrphanedProgFileRename asserts that Close does not return
+// until the orphaned .prog file cleanup goroutine has exited.
+func TestCloseWaitsForOrphanedProgFileRename(t *testing.T) {
 	logger := logging.NewTestLogger(t)
 	walk := &blockingWalkAppender{entered: make(chan struct{}), release: make(chan struct{})}
 	logger.AddAppender(walk)
