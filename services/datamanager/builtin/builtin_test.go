@@ -1037,7 +1037,7 @@ func TestRenameOrphanedProgFilesToCapture(t *testing.T) {
 	quarantined := createTestFileModifiedAt(t, filepath.Join(dir, datasync.FailedDir, "old.prog"), orphanTime)
 	dataset := createTestFileModifiedAt(t, filepath.Join(dir, datasync.DatasetDir, "old.prog"), orphanTime)
 
-	renameOrphanedProgFilesToCapture(dir, logger)
+	renameOrphanedProgFilesToCapture(context.Background(), dir, logger)
 
 	// The orphans were renamed .prog -> .capture.
 	testThatProgFileRenamed(t, topOrphan)
@@ -1054,8 +1054,54 @@ func TestRenameOrphanedProgFilesToCapture(t *testing.T) {
 	testThatProgFileUntouched(t, dataset)
 
 	t.Run("a nonexistent capture dir is a warn-and-continue no-op", func(t *testing.T) {
-		renameOrphanedProgFilesToCapture(filepath.Join(t.TempDir(), "does-not-exist"), logger)
+		renameOrphanedProgFilesToCapture(context.Background(), filepath.Join(t.TempDir(), "does-not-exist"), logger)
 	})
+
+	t.Run("a canceled context stops the walk", func(t *testing.T) {
+		canceledDir := t.TempDir()
+		orphan := createTestFileModifiedAt(t, filepath.Join(canceledDir, "top.prog"), orphanTime)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		renameOrphanedProgFilesToCapture(ctx, canceledDir, logger)
+
+		testThatProgFileUntouched(t, orphan)
+	})
+}
+
+func TestCloseStopsRenamingOrphanedProgFiles(t *testing.T) {
+	logger := logging.NewTestLogger(t)
+	captureDir := t.TempDir()
+	createTestFileModifiedAt(t, filepath.Join(captureDir, "orphan.prog"), processStartTime.Add(-time.Hour))
+
+	r := setupRobot(nil, map[resource.Name]resource.Resource{
+		arm.Named("arm1"): &inject.Arm{
+			EndPositionFunc: func(ctx context.Context, extra map[string]interface{}) (spatialmath.Pose, error) {
+				return spatialmath.NewZeroPose(), nil
+			},
+		},
+	})
+	config, deps := setupConfig(t, r, disabledTabularCollectorConfigPath)
+	c := config.ConvertedAttributes.(*Config)
+	c.CaptureDir = captureDir
+	c.CaptureDisabled = true
+	c.ScheduledSyncDisabled = true
+
+	b, err := New(context.Background(), deps, config, datasync.NoOpCloudClientConstructor, logger)
+	test.That(t, err, test.ShouldBeNil)
+
+	workers := b.(*builtIn).renameOrphanProgFilesWorkers
+	test.That(t, workers, test.ShouldNotBeNil)
+
+	// Reconfiguring does not start a second cleanup.
+	err = b.(resource.BuiltInResource).BuiltInReconfigure(context.Background(), deps, config)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, b.(*builtIn).renameOrphanProgFilesWorkers == workers, test.ShouldBeTrue)
+
+	// Close stops and waits for the cleanup, so it can neither touch the capture directory
+	// nor log once Close returns.
+	test.That(t, b.Close(context.Background()), test.ShouldBeNil)
+	test.That(t, workers.Context().Err(), test.ShouldNotBeNil)
 }
 
 // createTestFileModifiedAt creates a file (and any missing parent directories) with
