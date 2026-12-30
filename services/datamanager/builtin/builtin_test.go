@@ -1081,7 +1081,7 @@ func TestCloseStopsOrphanedProgFileRenameWorker(t *testing.T) {
 	captureDir := t.TempDir()
 	// A .prog file modified after process start makes the walk log the mtime-guard
 	// warning, which blockingWalkAppender holds until released.
-	createTestFileModifiedAt(t, filepath.Join(captureDir, "top.prog"), time.Now())
+	createTestFileModifiedAt(t, filepath.Join(captureDir, "top.prog"), time.Now().Add(time.Hour))
 
 	r := setupRobot(nil, map[resource.Name]resource.Resource{
 		arm.Named("arm1"): &inject.Arm{
