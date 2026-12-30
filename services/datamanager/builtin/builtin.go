@@ -100,12 +100,9 @@ type builtIn struct {
 	capture            *capture.Capture
 	sync               *datasync.Sync
 	diskSummaryTracker *diskSummaryTracker
-	// renameOrphanProgFilesOnce ensures the orphaned .prog file cleanup runs at most
-	// once per instance, on the first Reconfigure, before any collectors exist.
-	renameOrphanProgFilesOnce   sync.Once
-	renameOrphanProgFilesWorker *goutils.StoppableWorkers
 
-	captureControlPoller *goutils.StoppableWorkers
+	renameOrphanProgFilesWorker *goutils.StoppableWorkers
+	captureControlPoller        *goutils.StoppableWorkers
 }
 
 // New returns a new builtin data manager service for the given robot.
@@ -253,11 +250,11 @@ func (b *builtIn) BuiltInReconfigure(ctx context.Context, deps resource.Dependen
 	// a large capture directory does not stall Reconfigure; the mtime guard
 	// makes this safe — any .prog file written after process start belongs to a
 	// live collector and is skipped.
-	b.renameOrphanProgFilesOnce.Do(func() {
+	if b.renameOrphanProgFilesWorker == nil {
 		b.renameOrphanProgFilesWorker = goutils.NewBackgroundStoppableWorkers(func(ctx context.Context) {
 			renameOrphanedProgFilesToCapture(ctx, captureConfig.CaptureDir, b.logger)
 		})
-	})
+	}
 
 	// These Reconfigure calls are the only methods in builtin.Reconfigure which create / destroy resources.
 	// It is important that no errors happen for a given Reconfigure call after we begin calling Reconfigure on capture & sync
