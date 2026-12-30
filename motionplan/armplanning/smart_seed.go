@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -59,14 +60,39 @@ func IsTooSmallForCache() bool {
 	return !okForSmartCache
 }
 
-type smartSeedCacheEntry struct {
+// kinematicSamples is a list of forward kinematics samples stored column-wise. Sample i reached the
+// end effector position points[i] with joint values inputs[i*dof:(i+1)*dof]. Keeping the joint values
+// in one array, instead of one allocation per sample, is what keeps millions of samples cheap to hold
+// and for the garbage collector to skip over: neither array contains a pointer.
+type kinematicSamples struct {
+	dof    int
+	points []r3.Vector
 	inputs []referenceframe.Input
-	pt     r3.Vector
+}
+
+// newKinematicSamples returns an empty list for a frame with dof degrees of freedom, with room for
+// capacity entries.
+func newKinematicSamples(dof, capacity int) kinematicSamples {
+	return kinematicSamples{
+		dof:    dof,
+		points: make([]r3.Vector, 0, capacity),
+		inputs: make([]referenceframe.Input, 0, capacity*dof),
+	}
+}
+
+func (ce *kinematicSamples) add(pt r3.Vector, inputs []referenceframe.Input) {
+	ce.points = append(ce.points, pt)
+	ce.inputs = append(ce.inputs, inputs...)
+}
+
+// inputsAt returns the joint values of entry idx, as a view into the list that must not be modified.
+func (ce *kinematicSamples) inputsAt(idx int) []referenceframe.Input {
+	return ce.inputs[idx*ce.dof : (idx+1)*ce.dof : (idx+1)*ce.dof]
 }
 
 type goalCacheBox struct {
 	center  r3.Vector
-	entries []smartSeedCacheEntry
+	samples kinematicSamples
 }
 
 func newCacheForFrame(f referenceframe.Frame, logger logging.Logger) (*cacheForFrame, error) {
@@ -79,10 +105,10 @@ func newCacheForFrame(f referenceframe.Frame, logger logging.Logger) (*cacheForF
 
 	start := time.Now()
 
-	ccf.entriesForCacheBuilding = make([][]smartSeedCacheEntry, defaultNumThreads)
-	perSize := totalCacheSizeEstimate(len(f.DoF())) / defaultNumThreads
-	for x := range ccf.entriesForCacheBuilding {
-		ccf.entriesForCacheBuilding[x] = make([]smartSeedCacheEntry, 0, perSize+1)
+	ccf.dof = len(f.DoF())
+	perSize := totalCacheSizeEstimate(ccf.dof) / defaultNumThreads
+	for range defaultNumThreads {
+		ccf.perThreadEntryBuildCache = append(ccf.perThreadEntryBuildCache, newKinematicSamples(ccf.dof, perSize+1))
 	}
 
 	var mainErr error
@@ -90,12 +116,12 @@ func newCacheForFrame(f referenceframe.Frame, logger logging.Logger) (*cacheForF
 
 	var wg sync.WaitGroup
 
-	for x := range defaultNumThreads {
+	for threadIdx := range defaultNumThreads {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			values := make([]float64, len(f.DoF()))
-			err := ccf.buildCacheHelper(f, values, 0, x)
+			err := ccf.buildCacheHelper(f, values, 0, threadIdx)
 			if err != nil {
 				errLock.Lock()
 				mainErr = multierr.Combine(mainErr, err)
@@ -111,8 +137,8 @@ func newCacheForFrame(f referenceframe.Frame, logger logging.Logger) (*cacheForF
 	}
 
 	total := 0
-	for _, l := range ccf.entriesForCacheBuilding {
-		total += len(l)
+	for _, threadSamples := range ccf.perThreadEntryBuildCache {
+		total += len(threadSamples.points)
 	}
 
 	logger.Infof("time to do raw building: %v of %d entries (guess %v)", time.Since(start), total, perSize*defaultNumThreads)
@@ -125,25 +151,43 @@ func newCacheForFrame(f referenceframe.Frame, logger logging.Logger) (*cacheForF
 }
 
 type cacheForFrame struct {
-	entriesForCacheBuilding [][]smartSeedCacheEntry
-	totalSize               int
+	dof                      int
+	perThreadEntryBuildCache []kinematicSamples
+	totalSize                int
 
 	maxNorm                    float64
 	minCartesian, maxCartesian r3.Vector
 
-	boxes map[string]*goalCacheBox // hash to list
+	// boxes are the non-empty cells of a boxGridDim^3 grid over the cartesian extent of the entries.
+	boxes []goalCacheBox
 }
+
+// boxGridDim is how many cells the boxes divide each cartesian axis into. The first and last cell are
+// the entries exactly at the minimum and maximum.
+const boxGridDim = 101
 
 func (cff *cacheForFrame) boxKeyCompute(value, min, max float64) int { //nolint: revive
 	x := (value - min) / (max - min)
-	return int(x * 100)
+
+	// A flat axis (max == min) gives NaN, which converts to an arbitrary int.
+	cell := int(x * (boxGridDim - 1))
+	if cell < 0 {
+		return 0
+	}
+	if cell > boxGridDim-1 {
+		return boxGridDim - 1
+	}
+
+	return cell
 }
 
-func (cff *cacheForFrame) boxKey(p r3.Vector) string {
-	x := cff.boxKeyCompute(p.X, cff.minCartesian.X, cff.maxCartesian.X)
-	y := cff.boxKeyCompute(p.Y, cff.minCartesian.Y, cff.maxCartesian.Y)
-	z := cff.boxKeyCompute(p.Z, cff.minCartesian.Z, cff.maxCartesian.Z)
-	return fmt.Sprintf("%0.3d%0.3d%0.3d", x, y, z)
+// boxCell returns which cell of the boxGridDim^3 grid a point is in, as a number from 0 to
+// boxGridDim^3-1.
+func (cff *cacheForFrame) boxCell(point r3.Vector) int {
+	x := cff.boxKeyCompute(point.X, cff.minCartesian.X, cff.maxCartesian.X)
+	y := cff.boxKeyCompute(point.Y, cff.minCartesian.Y, cff.maxCartesian.Y)
+	z := cff.boxKeyCompute(point.Z, cff.minCartesian.Z, cff.maxCartesian.Z)
+	return (x*boxGridDim+y)*boxGridDim + z
 }
 
 var (
@@ -208,31 +252,29 @@ func (cff *cacheForFrame) buildCacheHelper(f referenceframe.Frame, values []floa
 }
 
 func (cff *cacheForFrame) addToCache(frame referenceframe.Frame, inputsNotMine []float64, t int) error {
-	inputs := append([]float64{}, inputsNotMine...)
-	p, err := frame.Transform(inputs)
+	p, err := frame.Transform(inputsNotMine)
 	if err != nil {
 		return err
 	}
 
-	cff.entriesForCacheBuilding[t] = append(cff.entriesForCacheBuilding[t], smartSeedCacheEntry{inputs, p.Point()})
+	cff.perThreadEntryBuildCache[t].add(p.Point(), inputsNotMine)
 
 	return nil
 }
 
 func (cff *cacheForFrame) buildInverseCache() {
-	cff.boxes = map[string]*goalCacheBox{}
+	cff.boxes = nil
 	cff.totalSize = 0
 
-	for _, l := range cff.entriesForCacheBuilding {
-		for _, e := range l {
-			p := e.pt
-			cff.minCartesian.X = min(cff.minCartesian.X, p.X)
-			cff.minCartesian.Y = min(cff.minCartesian.Y, p.Y)
-			cff.minCartesian.Z = min(cff.minCartesian.Z, p.Z)
+	for _, threadSamples := range cff.perThreadEntryBuildCache {
+		for _, point := range threadSamples.points {
+			cff.minCartesian.X = min(cff.minCartesian.X, point.X)
+			cff.minCartesian.Y = min(cff.minCartesian.Y, point.Y)
+			cff.minCartesian.Z = min(cff.minCartesian.Z, point.Z)
 
-			cff.maxCartesian.X = max(cff.maxCartesian.X, p.X)
-			cff.maxCartesian.Y = max(cff.maxCartesian.Y, p.Y)
-			cff.maxCartesian.Z = max(cff.maxCartesian.Z, p.Z)
+			cff.maxCartesian.X = max(cff.maxCartesian.X, point.X)
+			cff.maxCartesian.Y = max(cff.maxCartesian.Y, point.Y)
+			cff.maxCartesian.Z = max(cff.maxCartesian.Z, point.Z)
 
 			cff.totalSize++
 		}
@@ -240,27 +282,45 @@ func (cff *cacheForFrame) buildInverseCache() {
 
 	cff.maxNorm = 0.0
 
-	for _, l := range cff.entriesForCacheBuilding {
-		for _, e := range l {
-			key := cff.boxKey(e.pt)
-			box, ok := cff.boxes[key]
-			if !ok {
-				box = &goalCacheBox{}
-				cff.boxes[key] = box
+	// Count how many entries land in each box first, so each box's arrays are allocated once at
+	// their final size. There are hundreds of thousands of cells, this optimization has merit.
+	boxIdxOfCell := make([]int32, boxGridDim*boxGridDim*boxGridDim) // box index + 1, 0 for no box yet
+	var counts []int
+	boxOf := make([][]int32, len(cff.perThreadEntryBuildCache))
+	for threadIdx, threadSamples := range cff.perThreadEntryBuildCache {
+		boxOf[threadIdx] = make([]int32, len(threadSamples.points))
+		for idx, pt := range threadSamples.points {
+			cell := cff.boxCell(pt)
+			boxIdx := boxIdxOfCell[cell] - 1
+			if boxIdx < 0 {
+				cff.boxes = append(cff.boxes, goalCacheBox{})
+				counts = append(counts, 0)
+				boxIdx = int32(len(cff.boxes) - 1)
+				boxIdxOfCell[cell] = boxIdx + 1
 			}
-			box.entries = append(box.entries, e)
+			boxOf[threadIdx][idx] = boxIdx
+			counts[boxIdx]++
 
-			box.center = box.center.Add(e.pt)
+			cff.boxes[boxIdx].center = cff.boxes[boxIdx].center.Add(pt)
 
-			cff.maxNorm = max(cff.maxNorm, e.pt.Norm())
+			cff.maxNorm = max(cff.maxNorm, pt.Norm())
 		}
 	}
 
-	for _, box := range cff.boxes {
-		box.center = box.center.Mul(1.0 / float64(len(box.entries)))
+	cff.boxes = slices.Clip(cff.boxes)
+	for boxIdx := range cff.boxes {
+		box := &cff.boxes[boxIdx]
+		box.samples = newKinematicSamples(cff.dof, counts[boxIdx])
+		box.center = box.center.Mul(1.0 / float64(counts[boxIdx]))
 	}
 
-	cff.entriesForCacheBuilding = nil
+	for threadIdx, threadSamples := range cff.perThreadEntryBuildCache {
+		for idx, pt := range threadSamples.points {
+			cff.boxes[boxOf[threadIdx][idx]].samples.add(pt, threadSamples.inputsAt(idx))
+		}
+	}
+
+	cff.perThreadEntryBuildCache = nil
 }
 
 func (cff *cacheForFrame) findBoxes(goalPose spatialmath.Pose) []*goalCacheBox {
@@ -274,13 +334,14 @@ func (cff *cacheForFrame) findBoxes(goalPose spatialmath.Pose) []*goalCacheBox {
 	best := []e{}
 	bestScore := cff.minCartesian.Distance(cff.maxCartesian) / 20
 
-	for _, b := range cff.boxes {
-		d := goalPoint.Distance(b.center)
+	for boxIdx := range cff.boxes {
+		box := &cff.boxes[boxIdx]
+		d := goalPoint.Distance(box.center)
 		if d > bestScore*10 {
 			continue
 		}
 		bestScore = min(d, bestScore)
-		best = append(best, e{b, d})
+		best = append(best, e{box, d})
 	}
 
 	sort.Slice(best, func(a, b int) bool {
@@ -476,7 +537,7 @@ func selectMostVariableEntries(entries []entry, n int) []entry {
 			// Calculate minimum distance to any already selected entry
 			minDist := math.MaxFloat64
 			for _, sel := range selected {
-				dist := myCost(candidate.e.inputs, sel.e.inputs)
+				dist := myCost(candidate.inputs, sel.inputs)
 				if dist < minDist {
 					minDist = dist
 				}
@@ -497,7 +558,8 @@ func selectMostVariableEntries(entries []entry, n int) []entry {
 }
 
 type entry struct {
-	e        *smartSeedCacheEntry
+	// inputs is a view into the cache's joint values, and must not be modified.
+	inputs   []referenceframe.Input
 	distance float64
 	cost     float64
 }
@@ -553,16 +615,17 @@ func (ssc *smartSeedCache) findSeedsForFrame(
 
 	logger.Debugf("startDistance: %v num boxes: %d", startDistance, len(boxes))
 
-	for _, b := range boxes {
-		for _, c := range b.entries {
-			distance := myDistance(goalPoint, c.pt)
+	for _, box := range boxes {
+		for idx, pt := range box.samples.points {
+			distance := myDistance(goalPoint, pt)
 			if distance > startDistance {
 				// we're further than we started, so don't bother
 				continue
 			}
 
-			cost := myCost(start, c.inputs)
-			best = append(best, entry{&c, distance, cost})
+			inputs := box.samples.inputsAt(idx)
+			cost := myCost(start, inputs)
+			best = append(best, entry{inputs, distance, cost})
 		}
 	}
 
@@ -641,11 +704,11 @@ func (ssc *smartSeedCache) findSeedsForFrame(
 	ret := [][]referenceframe.Input{}
 	for i := 0; i < len(best) && i < maxSeeds; i++ {
 		e := best[i]
-		logger.Debugf("dist: %02.f cost: %0.2f %v", e.distance, e.cost, logging.FloatArrayFormat{"%0.2f", e.e.inputs})
+		logger.Debugf("dist: %02.f cost: %0.2f %v", e.distance, e.cost, logging.FloatArrayFormat{"%0.2f", e.inputs})
 
 		similar := false
 		for _, other := range ret {
-			if similiarInputs(e.e.inputs, other, divisors, frame.DoF()) {
+			if similiarInputs(e.inputs, other, divisors, frame.DoF()) {
 				logger.Debugf("\t skipping %v", logging.FloatArrayFormat{"%0.2f", other})
 				similar = true
 				break
@@ -654,7 +717,7 @@ func (ssc *smartSeedCache) findSeedsForFrame(
 		if similar {
 			continue
 		}
-		ret = append(ret, e.e.inputs)
+		ret = append(ret, slices.Clone(e.inputs))
 	}
 
 	return ret, divisors, nil
