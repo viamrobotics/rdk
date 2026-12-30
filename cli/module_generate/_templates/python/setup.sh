@@ -32,8 +32,13 @@ fi
 # remove -U if viam-sdk should not be upgraded whenever possible
 # -qq suppresses extraneous output from pip
 echo "Virtualenv found/created. Installing/upgrading Python packages..."
+# A requirements.txt is installed along with pyproject.toml's dependencies, as reloads do.
+REQUIREMENTS=""
+if [ -f requirements.txt ]; then
+    REQUIREMENTS="-r requirements.txt"
+fi
 if ! [ -f .installed ]; then
-    if ! $PYTHON -m pip install -r requirements.txt -Uqq; then
+    if ! $PYTHON -m pip install . $REQUIREMENTS -Uqq; then
         exit 1
     else
         touch .installed

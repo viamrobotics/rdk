@@ -22,6 +22,7 @@ import (
 	"go.viam.com/rdk/logging"
 	modulestatus "go.viam.com/rdk/module/status"
 	"go.viam.com/rdk/robot"
+	"go.viam.com/rdk/robot/client"
 )
 
 const (
@@ -606,16 +607,23 @@ func assumedReloadComplete(moduleName string, lastUpdated time.Time) modulestatu
 	}
 }
 
+// lostMachineConnection reports whether err means the machine connection dropped: robot/client
+// returns Unavailable for that. The CLI's client stays down once it drops, since it only reconnects
+// when --check-connection-interval is set, so the caller has to dial a new one.
+func lostMachineConnection(err error) bool {
+	return status.Code(err) == codes.Unavailable
+}
+
 func machineStatusUnsupported(err error) bool {
 	return status.Code(err) == codes.Unimplemented
 }
 
-// isModuleReloadComplete reports whether the machine has ingested the reload config and the
-// target module has reached a terminal state for this reload.
+// isModuleReloadComplete reports whether the target module has reached a terminal state for this
+// reload and, if requireConfig, whether the machine has ingested the reload config.
 func isModuleReloadComplete(
-	status robot.MachineStatus, moduleName string, reloadTime time.Time,
+	status robot.MachineStatus, moduleName string, reloadTime time.Time, requireConfig bool,
 ) (bool, modulestatus.Status) {
-	if status.Config.LastUpdated.IsZero() || status.Config.LastUpdated.Before(reloadTime) {
+	if requireConfig && (status.Config.LastUpdated.IsZero() || status.Config.LastUpdated.Before(reloadTime)) {
 		return false, modulestatus.Status{}
 	}
 
@@ -670,14 +678,17 @@ var waitForModuleReloadHook func(
 	logger logging.Logger,
 ) (modulestatus.Status, error)
 
-// waitForModuleReload polls the machine until its config timestamp and module status reflect
-// the reload that was just pushed.
+// waitForModuleReload polls the machine until its module status, and its config timestamp unless
+// the module was restarted directly, reflect the reload that was just pushed. It uses machine if
+// non-nil and dials otherwise.
 func (c *viamClient) waitForModuleReload(
 	ctx context.Context,
 	cmd *cli.Command,
 	part *apppb.RobotPart,
 	moduleName string,
 	reloadTime time.Time,
+	restarted bool,
+	machine *client.RobotClient,
 	logger logging.Logger,
 ) (modulestatus.Status, error) {
 	if waitForModuleReloadHook != nil {
@@ -691,16 +702,30 @@ func (c *viamClient) waitForModuleReload(
 		return modulestatus.Status{}, err
 	}
 
-	dialCtx, fqdn, rpcOpts, err := c.prepareDialInner(ctx, part.Fqdn, args.Debug)
-	if err != nil {
-		return modulestatus.Status{}, err
+	dial := func() (*client.RobotClient, error) {
+		dialCtx, fqdn, rpcOpts, err := c.prepareDialInner(ctx, part.Fqdn, args.Debug)
+		if err != nil {
+			return nil, err
+		}
+		return c.connectToRobot(dialCtx, fqdn, rpcOpts, args.Debug, logger)
 	}
-
-	robotClient, err := c.connectToRobot(dialCtx, fqdn, rpcOpts, args.Debug, logger)
-	if err != nil {
-		return modulestatus.Status{}, err
+	// dialed is a connection this wait opened itself, and closes.
+	var dialed *client.RobotClient
+	defer func() {
+		if dialed != nil {
+			goutils.UncheckedError(dialed.Close(ctx))
+		}
+	}()
+	robotClient := machine
+	if robotClient == nil {
+		if dialed, err = dial(); err != nil {
+			return modulestatus.Status{}, err
+		}
+		robotClient = dialed
 	}
-	defer robotClient.Close(ctx) //nolint:errcheck
+	// The restart RPC returns once the module is back up; the config carrying reload_time only
+	// updates metadata, so waiting for the machine's next config poll would add nothing.
+	requireConfig := !restarted
 
 	deadline := time.Now().Add(moduleReloadPollingTimeout)
 	ticker := time.NewTicker(moduleReloadPollingInterval)
@@ -724,6 +749,15 @@ func (c *viamClient) waitForModuleReload(
 		}
 
 		machineStatus, statusErr := robotClient.MachineStatus(ctx)
+		if dialed == nil && lostMachineConnection(statusErr) {
+			// The connection shared with the copy and restart dropped. Dial a new one, once.
+			debugf(cmd.Root().Writer, args.Debug, "lost the machine connection (%v); redialing", statusErr)
+			if dialed, err = dial(); err != nil {
+				return modulestatus.Status{}, err
+			}
+			robotClient = dialed
+			machineStatus, statusErr = robotClient.MachineStatus(ctx)
+		}
 		if statusErr != nil {
 			if machineStatusUnsupported(statusErr) {
 				return assumedReloadComplete(moduleName, time.Time{}), nil
@@ -732,7 +766,7 @@ func (c *viamClient) waitForModuleReload(
 		}
 		lastStatus = machineStatus
 
-		if complete, modStatus := isModuleReloadComplete(lastStatus, moduleName, reloadTime); complete {
+		if complete, modStatus := isModuleReloadComplete(lastStatus, moduleName, reloadTime, requireConfig); complete {
 			return modStatus, nil
 		}
 		if machineOmitsModuleStatus(lastStatus) {

@@ -1,3 +1,4 @@
 cli/skills/** text eol=lf
+cli/python_reload/run.sh text eol=lf
 # CI cache keys hash go.sum, so it must check out byte-identical on every OS.
 go.sum text eol=lf
