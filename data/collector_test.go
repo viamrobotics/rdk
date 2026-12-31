@@ -12,8 +12,10 @@ import (
 	"github.com/benbjohnson/clock"
 	"github.com/pkg/errors"
 	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 	v1 "go.viam.com/api/app/datasync/v1"
 	"go.viam.com/test"
+	"go.viam.com/utils/testutils"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 
@@ -296,16 +298,24 @@ func TestLogErrorsOnlyOnce(t *testing.T) {
 	c, err := NewCollector(errorCapturer, params)
 	test.That(t, err, test.ShouldBeNil)
 
-	// Start collecting, and validate it is writing.
+	// Start collecting. Capture errors are logged by a separate goroutine, so advancing the
+	// mock clock only eventually results in a log.
 	c.Collect()
 	mockClock.Add(interval * 5)
 
-	test.That(t, logs.FilterLevelExact(zapcore.ErrorLevel).Len(), test.ShouldEqual, 1)
+	waitForErrorLogCount(t, logs, 1)
 	mockClock.Add(3 * time.Second)
-	test.That(t, logs.FilterLevelExact(zapcore.ErrorLevel).Len(), test.ShouldEqual, 2)
+	waitForErrorLogCount(t, logs, 2)
 	mockClock.Add(3 * time.Second)
-	test.That(t, logs.FilterLevelExact(zapcore.ErrorLevel).Len(), test.ShouldEqual, 3)
+	waitForErrorLogCount(t, logs, 3)
 	c.Close()
+}
+
+func waitForErrorLogCount(t *testing.T, logs *observer.ObservedLogs, expected int) {
+	t.Helper()
+	testutils.WaitForAssertion(t, func(tb testing.TB) {
+		test.That(tb, logs.FilterLevelExact(zapcore.ErrorLevel).Len(), test.ShouldEqual, expected)
+	})
 }
 
 func validateReadings(t *testing.T, act []*v1.SensorData, n int) {
