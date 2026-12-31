@@ -590,22 +590,57 @@ func isSymLink(t *testing.T, file string) bool {
 func TestSafeLink(t *testing.T) {
 	parentDir := "/some/parent"
 
-	validate := func(in, expectedOut string, expectedErr error) {
+	validate := func(linkPath, in, expectedOut string, expectedErr error) {
 		t.Helper()
-		out, err := safeLink(parentDir, in)
+		out, err := safeLink(parentDir, linkPath, in)
 		if expectedErr == nil {
 			test.That(t, err, test.ShouldBeNil)
-			test.That(t, out, test.ShouldEqual, expectedOut)
+			test.That(t, out, test.ShouldEqual, filepath.FromSlash(expectedOut))
 		} else {
 			test.That(t, err, test.ShouldNotBeNil)
 			test.That(t, err.Error(), test.ShouldContainSubstring, expectedErr.Error())
 		}
 	}
 
-	validate("sub/dir", "sub/dir", nil)
-	validate("sub/../dir", "sub/../dir", nil)
-	validate("sub/../../dir", "", errors.New("unsafe path join"))
-	validate("/root", "", errors.New("cannot link"))
+	validate("link", "sub/dir", "sub/dir", nil)
+	validate("link", "sub/../dir", "sub/../dir", nil)
+	validate("link", "sub/../../dir", "", errors.New("unsafe path join"))
+	validate("a/b/link", "../dir", "../dir", nil)
+	validate("a/b/link", "../../dir", "../../dir", nil)
+	validate("a/b/link", "../../../dir", "", errors.New("unsafe path join"))
+	validate("link", "/root", "", errors.New("cannot link"))
+
+	if runtime.GOOS == "windows" {
+		validate("link", `\root`, "", errors.New("cannot link"))
+		validate("link", `C:\root`, "", errors.New("cannot link"))
+		validate("link", "C:root", "", errors.New("cannot link"))
+		validate("link", `\\server\share\root`, "", errors.New("cannot link"))
+	}
+}
+
+func TestLinkFile(t *testing.T) {
+	dir := t.TempDir()
+	oldTarget := filepath.Join(dir, "old")
+	newTarget := filepath.Join(dir, "new")
+	link := filepath.Join(dir, "link")
+	for _, target := range []string{oldTarget, newTarget} {
+		test.That(t, os.WriteFile(target, []byte("x"), 0o600), test.ShouldBeNil)
+	}
+
+	for _, target := range []string{oldTarget, oldTarget, newTarget} {
+		test.That(t, linkFile(target, link), test.ShouldBeNil)
+		got, err := os.Readlink(link)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, got, test.ShouldEqual, target)
+	}
+
+	// Neither target is removed when the link is replaced, and a regular file is never replaced.
+	test.That(t, linkFile(oldTarget, newTarget), test.ShouldNotBeNil)
+	for _, target := range []string{oldTarget, newTarget} {
+		info, err := os.Lstat(target)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, info.Mode().IsRegular(), test.ShouldBeTrue)
+	}
 }
 
 func TestMissingDirEntry(t *testing.T) {

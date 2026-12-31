@@ -676,32 +676,36 @@ func crc32Hash() hash.Hash32 {
 	return crc32.New(crc32.MakeTable(crc32.Castagnoli))
 }
 
-func safeLink(parent, link string) (string, error) {
+// safeLink returns link, the target of a symlink at linkPath (relative to parent), with OS-native
+// separators. It is a lexical check only: a target that passes can still escape parent through other
+// symlinks, so callers must also resolve the link once it exists.
+func safeLink(parent, linkPath, link string) (string, error) {
 	// On Windows, "/x" isn't IsAbs but still resolves against the drive root.
 	if filepath.IsAbs(link) || filepath.VolumeName(link) != "" || strings.HasPrefix(filepath.ToSlash(link), "/") {
 		return link, fmt.Errorf("cannot link '%s' to '%s', symlink target '%s' cannot be an absolute path", link, parent, link)
 	}
 
-	_, err := rutils.SafeJoinDir(parent, link)
-	if err != nil {
+	// The OS resolves a relative target from the directory containing the link.
+	if _, err := rutils.SafeJoinDir(parent, filepath.Join(filepath.Dir(linkPath), link)); err != nil {
 		return link, err
 	}
-	return link, nil
+	// os.Root.Symlink doesn't convert separators, and Windows can't follow a target containing "/".
+	return filepath.FromSlash(link), nil
 }
 
+// linkFile makes to a symlink pointing at from, replacing to only if it is already a symlink.
 func linkFile(from, to string) error {
 	link, err := os.Readlink(to)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
 		return err
-	}
-
-	if link == from {
+	case link == from:
 		return nil
-	}
-
-	// remove any existing link or SymLink will fail.
-	if link != "" {
-		utils.UncheckedError(os.Remove(from))
+	default:
+		if err := os.Remove(to); err != nil {
+			return err
+		}
 	}
 
 	return os.Symlink(from, to)
