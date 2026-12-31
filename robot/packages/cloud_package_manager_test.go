@@ -590,28 +590,31 @@ func isSymLink(t *testing.T, file string) bool {
 func TestSafeLink(t *testing.T) {
 	parentDir := "/some/parent"
 
-	validate := func(in, expectedOut string, expectedErr error) {
+	validate := func(linkPath, in, expectedOut string, expectedErr error) {
 		t.Helper()
-		out, err := safeLink(parentDir, in)
+		out, err := safeLink(parentDir, linkPath, in)
 		if expectedErr == nil {
 			test.That(t, err, test.ShouldBeNil)
-			test.That(t, out, test.ShouldEqual, expectedOut)
+			test.That(t, out, test.ShouldEqual, filepath.FromSlash(expectedOut))
 		} else {
 			test.That(t, err, test.ShouldNotBeNil)
 			test.That(t, err.Error(), test.ShouldContainSubstring, expectedErr.Error())
 		}
 	}
 
-	validate("sub/dir", "sub/dir", nil)
-	validate("sub/../dir", "sub/../dir", nil)
-	validate("sub/../../dir", "", errors.New("unsafe path join"))
-	validate("/root", "", errors.New("cannot link"))
+	validate("link", "sub/dir", "sub/dir", nil)
+	validate("link", "sub/../dir", "sub/../dir", nil)
+	validate("link", "sub/../../dir", "", errors.New("unsafe path join"))
+	validate("a/b/link", "../dir", "../dir", nil)
+	validate("a/b/link", "../../dir", "../../dir", nil)
+	validate("a/b/link", "../../../dir", "", errors.New("unsafe path join"))
+	validate("link", "/root", "", errors.New("cannot link"))
 
 	if runtime.GOOS == "windows" {
-		validate(`\root`, "", errors.New("cannot link"))
-		validate(`C:\root`, "", errors.New("cannot link"))
-		validate("C:root", "", errors.New("cannot link"))
-		validate(`\\server\share\root`, "", errors.New("cannot link"))
+		validate("link", `\root`, "", errors.New("cannot link"))
+		validate("link", `C:\root`, "", errors.New("cannot link"))
+		validate("link", "C:root", "", errors.New("cannot link"))
+		validate("link", `\\server\share\root`, "", errors.New("cannot link"))
 	}
 }
 

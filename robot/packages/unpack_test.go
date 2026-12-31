@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -76,10 +77,21 @@ func TestUnpackFileRejectsUnsafeLinks(t *testing.T) {
 			symlinkEntry("s", "."), symlinkEntry("up", "s/.."), symlinkEntry("up/existing-link", "x"),
 		}, true},
 		{"hardlink from outside", []tarEntry{
-			symlinkEntry("s", "."), symlinkEntry("up", "s/.."), hardlinkEntry("a", "up/outside"),
+			symlinkEntry("s", "."), symlinkEntry("up", "s/.."), hardlinkEntry("from-outside", "up/outside"),
 		}, false},
 		{"lexical symlink escape", []tarEntry{symlinkEntry("a", "../outside")}, false},
 		{"lexical hardlink escape", []tarEntry{hardlinkEntry("a", "../outside")}, false},
+		{"symlink chain dangles outside", []tarEntry{symlinkEntry("s", "."), symlinkEntry("a", "s/../missing")}, true},
+		{"symlink created through an alias dangles outside", []tarEntry{
+			dirEntry("d"), dirEntry("x/y"), symlinkEntry("x/y/alias", "../../d"), symlinkEntry("x/y/alias/l", "../../missing"),
+		}, false},
+		{"symlink created through an alias resolves outside", []tarEntry{
+			dirEntry("d"), dirEntry("x/y"), symlinkEntry("x/y/alias", "../../d"), symlinkEntry("x/y/alias/l", "../../outside"),
+		}, false},
+		{"file name escape", []tarEntry{regEntry("../../../evil", "x")}, false},
+		{"file through an escaping symlink", []tarEntry{
+			symlinkEntry("s", "."), symlinkEntry("up", "s/.."), regEntry("up/planted", "x"),
+		}, false},
 		{"absolute symlink", []tarEntry{symlinkEntry("a", "/etc/passwd")}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -98,11 +110,14 @@ func TestUnpackFileRejectsUnsafeLinks(t *testing.T) {
 			test.That(t, os.Mkdir(filepath.Dir(victim), 0o700), test.ShouldBeNil)
 			test.That(t, os.WriteFile(victim, []byte("x"), 0o600), test.ShouldBeNil)
 
-			err := unpackFile(context.Background(), logging.NewTestLogger(t), tarPath, filepath.Join(parent, "dest"))
+			dest := filepath.Join(parent, "dest")
+			err := unpackFile(context.Background(), logging.NewTestLogger(t), tarPath, dest)
 			if !tc.harmlessOnWindows || runtime.GOOS != "windows" {
 				test.That(t, err, test.ShouldNotBeNil)
 			}
 
+			_, err = os.Lstat(filepath.Join(dest, "from-outside"))
+			test.That(t, errors.Is(err, os.ErrNotExist), test.ShouldBeTrue)
 			_, err = os.Stat(victim)
 			test.That(t, err, test.ShouldBeNil)
 			target, err := os.Readlink(existingLink)
@@ -132,6 +147,11 @@ func TestUnpackFileAcceptsSafeArchives(t *testing.T) {
 		symlinkEntry("dangling", "missing"),
 		hardlinkEntry("run-hard", "bin/run"),
 		hardlinkEntry("run-hard", "bin/run"),
+		symlinkEntry("run-soft", "bin/run"),
+		symlinkEntry("run-soft", "bin/run"),
+		symlinkEntry("bin/self", "."),
+		regEntry("node_modules/pkg/cli.js", "run"),
+		symlinkEntry("node_modules/.bin/cli", "../pkg/cli.js"),
 	})
 	parent := t.TempDir()
 	unpacked := filepath.Join(parent, "package.tmp")
@@ -140,7 +160,9 @@ func TestUnpackFileAcceptsSafeArchives(t *testing.T) {
 	// installPackage renames the directory after unpacking, so links must survive that.
 	dest := filepath.Join(parent, "package")
 	test.That(t, os.Rename(unpacked, dest), test.ShouldBeNil)
-	for _, name := range []string{"bin/run", "current/run", "run-hard"} {
+	for _, name := range []string{
+		"bin/run", "current/run", "run-hard", "run-soft", "bin/self/run", "node_modules/.bin/cli",
+	} {
 		contents, err := os.ReadFile(filepath.Join(dest, name))
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, string(contents), test.ShouldEqual, "run")
@@ -149,6 +171,15 @@ func TestUnpackFileAcceptsSafeArchives(t *testing.T) {
 		target, err := os.Readlink(filepath.Join(dest, name))
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, target, test.ShouldEqual, expected)
+	}
+}
+
+func TestUnpackFileLinkToSelfLink(t *testing.T) {
+	tarPath := writeTarGz(t, []tarEntry{dirEntry("d"), symlinkEntry("d/self", "."), symlinkEntry("a", "d/self")})
+	err := unpackFile(context.Background(), logging.NewTestLogger(t), tarPath, t.TempDir())
+	// os.Root panics on this on Windows, so there it may be rejected but must not crash.
+	if runtime.GOOS != "windows" {
+		test.That(t, err, test.ShouldBeNil)
 	}
 }
 
@@ -166,6 +197,10 @@ func TestUnpackFileLimits(t *testing.T) {
 		{"total bytes over", []tarEntry{regEntry("a", "12345"), regEntry("b", "123456")}, "unpacks to more than"},
 		{"repeated file still counts", []tarEntry{regEntry("a", "123456"), regEntry("a", "123456")}, "unpacks to more than"},
 		{"empty files over", []tarEntry{regEntry("a", ""), regEntry("b", ""), regEntry("c", ""), regEntry("d", "")}, "entries"},
+		{"implied parents at limit", []tarEntry{regEntry("a/b/c", "")}, ""},
+		{"implied parents over", []tarEntry{regEntry("a/b/c/d", "")}, "entries"},
+		{"implied parents of links over", []tarEntry{symlinkEntry("a/b/c/d", "x")}, "entries"},
+		{"shared parents count once", []tarEntry{dirEntry("a"), regEntry("a/b", ""), regEntry("a/c", "")}, ""},
 		{"dirs and links over", []tarEntry{dirEntry("a"), symlinkEntry("b", "a"), dirEntry("c"), symlinkEntry("d", "a")}, "entries"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

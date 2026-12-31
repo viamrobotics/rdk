@@ -240,6 +240,7 @@ var (
 	// Matches app's decompressed size limit, which it only enforces for modules that have apps.
 	maxUnpackedBytes int64 = 250 * 1000 * 1000 * 1000
 	// Bounds inode use, which the byte limit misses because empty files, directories, and links add no bytes.
+	// Counts archive entries plus the parent directories they imply.
 	maxUnpackedEntries = 1_000_000
 )
 
@@ -278,6 +279,7 @@ func unpackFile(ctx context.Context, logger logging.Logger, fromFile, toDir stri
 
 	links := []archiveLink{}
 	entries := 0
+	seenDirs := map[string]bool{".": true}
 	remainingBytes := maxUnpackedBytes
 
 	// Seeded at the interval so the first regular file is checked before we write it. The unpacked
@@ -307,7 +309,7 @@ func unpackFile(ctx context.Context, logger logging.Logger, fromFile, toDir stri
 
 		entries++
 		if entries > maxUnpackedEntries {
-			return fmt.Errorf("archive has more than the maximum of %d entries", maxUnpackedEntries)
+			return tooManyEntriesError()
 		}
 
 		if header.Name == "" || header.Name == "./" {
@@ -317,6 +319,17 @@ func unpackFile(ctx context.Context, logger logging.Logger, fromFile, toDir stri
 		path, err := pathInRoot(toDir, header.Name)
 		if err != nil {
 			return err
+		}
+
+		if header.Typeflag == tar.TypeDir {
+			seenDirs[path] = true
+		}
+		for dir := filepath.Dir(path); !seenDirs[dir]; dir = filepath.Dir(dir) {
+			seenDirs[dir] = true
+			entries++
+			if entries > maxUnpackedEntries {
+				return tooManyEntriesError()
+			}
 		}
 
 		info := header.FileInfo()
@@ -378,7 +391,7 @@ func unpackFile(ctx context.Context, logger logging.Logger, fromFile, toDir stri
 			}
 			links = append(links, archiveLink{path: path, target: target, hard: true})
 		case tar.TypeSymlink:
-			target, err := safeLink(toDir, header.Linkname)
+			target, err := safeLink(toDir, path, header.Linkname)
 			if err != nil {
 				return err
 			}
@@ -386,7 +399,11 @@ func unpackFile(ctx context.Context, logger logging.Logger, fromFile, toDir stri
 		}
 	}
 
-	return createLinks(ctx, root, links)
+	return createAndVerifyLinks(ctx, root, links)
+}
+
+func tooManyEntriesError() error {
+	return fmt.Errorf("archive has more than the maximum of %d entries", maxUnpackedEntries)
 }
 
 // pathInRoot returns name relative to toDir, or an error if it lexically escapes toDir.
@@ -398,8 +415,21 @@ func pathInRoot(toDir, name string) (string, error) {
 	return filepath.Rel(toDir, joined)
 }
 
-// createLinks runs after all files are written, so that no file is written through a link.
-func createLinks(ctx context.Context, root *os.Root, links []archiveLink) error {
+// createAndVerifyLinks runs after all files are written, so that no file is written through a link.
+func createAndVerifyLinks(ctx context.Context, root *os.Root, links []archiveLink) (err error) {
+	if len(links) == 0 {
+		return nil
+	}
+
+	// On Windows, os.Root methods panic on a path whose last element is a link to its own directory,
+	// such as "d/s" -> ".". verifyLink avoids that for the link itself, but Root.Symlink also
+	// resolves its target internally. An archive must not be able to crash the server.
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic creating links: %v", r)
+		}
+	}()
+
 	for _, link := range links {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -409,15 +439,47 @@ func createLinks(ctx context.Context, root *os.Root, links []archiveLink) error 
 		}
 	}
 
+	// Resolved because toDir may itself be reached through a symlink.
+	realRoot, err := filepath.EvalSymlinks(root.Name())
+	if err != nil {
+		return err
+	}
+
 	// os.Root doesn't validate symlink targets on creation, and a chain only resolves once every link
-	// in it exists, so check them all at the end. A dangling link is harmless.
+	// in it exists, so check them all at the end.
 	for _, link := range links {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if _, err := root.Stat(link.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := verifyLink(root, realRoot, link.path); err != nil {
 			return fmt.Errorf("invalid link %q to %q %w", link.path, link.target, err)
 		}
+	}
+	return nil
+}
+
+// verifyLink returns an error if the link at path resolves outside root, whose symlink-free path is
+// realRoot. A link that dangles inside root is harmless.
+func verifyLink(root *os.Root, realRoot, path string) error {
+	resolved, err := filepath.EvalSymlinks(filepath.Join(realRoot, path))
+	if errors.Is(err, fs.ErrNotExist) {
+		// EvalSymlinks doesn't say where a dangling link leads, but Root.Stat distinguishes a missing
+		// target from an escaping one.
+		if _, err := root.Stat(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	rel, err := filepath.Rel(realRoot, resolved)
+	if err != nil {
+		return err
+	}
+	if !filepath.IsLocal(rel) {
+		return fmt.Errorf("link resolves outside the package to %q", resolved)
 	}
 	return nil
 }
