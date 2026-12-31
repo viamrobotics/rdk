@@ -14,6 +14,7 @@ import (
 	geo "github.com/kellydunn/golang-geo"
 	"go.viam.com/test"
 	goutils "go.viam.com/utils"
+	"go.viam.com/utils/pexec"
 	"go.viam.com/utils/rpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -40,6 +41,7 @@ func TestComplexModule(t *testing.T) {
 	logger, observer := logging.NewObservedTestLogger(t)
 
 	var port int
+	var server pexec.ManagedProcess
 	success := false
 	for portTryNum := 0; portTryNum < 10; portTryNum++ {
 		// Modify the example config to run directly, without compiling the module first.
@@ -47,7 +49,7 @@ func TestComplexModule(t *testing.T) {
 		port = portLocal
 		test.That(t, err, test.ShouldBeNil)
 
-		server := robottestutils.ServerAsSeparateProcess(t, cfgFilename, logger)
+		server = robottestutils.ServerAsSeparateProcess(t, cfgFilename, logger)
 
 		err = server.Start(context.Background())
 		test.That(t, err, test.ShouldBeNil)
@@ -62,6 +64,9 @@ func TestComplexModule(t *testing.T) {
 	test.That(t, success, test.ShouldBeTrue)
 
 	rc, err := connect(port, logger)
+	if err != nil {
+		robottestutils.DumpModuleStacks(t, server)
+	}
 	test.That(t, err, test.ShouldBeNil)
 	defer func() {
 		test.That(t, rc.Close(context.Background()), test.ShouldBeNil)
@@ -377,6 +382,7 @@ func TestValidationFailure(t *testing.T) {
 	logger, logs := logging.NewObservedTestLogger(t)
 
 	var port int
+	var server pexec.ManagedProcess
 	success := false
 	for portTryNum := 0; portTryNum < 10; portTryNum++ {
 		// bad_modular_validation.json contains a "mybase" modular component that will
@@ -386,7 +392,51 @@ func TestValidationFailure(t *testing.T) {
 		test.That(t, err, test.ShouldBeNil)
 		port = localPort
 
-		server := robottestutils.ServerAsSeparateProcess(t, cfgFilename, logger)
+		server = robottestutils.ServerAsSeparateProcess(t, cfgFilename, logger)
+
+		err = server.Start(context.Background())
+		test.That(t, err, test.ShouldBeNil)
+
+		if robottestutils.WaitForServing(logs, port) {
+			success = true
+			defer robottestutils.StopServerProcess(t, server)
+			break
+		}
+		server.Stop()
+	}
+	test.That(t, success, test.ShouldBeTrue)
+
+	rc, err := connect(port, logger)
+	if err != nil {
+		robottestutils.DumpModuleStacks(t, server)
+	}
+	test.That(t, err, test.ShouldBeNil)
+	defer func() {
+		test.That(t, rc.Close(context.Background()), test.ShouldBeNil)
+	}()
+
+	// Assert that motors were added but base was not.
+	_, err = rc.ResourceByName(motor.Named("motor1"))
+	test.That(t, err, test.ShouldBeNil)
+	_, err = rc.ResourceByName(motor.Named("motor2"))
+	test.That(t, err, test.ShouldBeNil)
+	_, err = rc.ResourceByName(base.Named("base1"))
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldResemble, `resource rdk:component:base/base1 not found`)
+}
+
+func TestDumpModuleStacks(t *testing.T) {
+	logger, logs := logging.NewObservedTestLogger(t)
+
+	var port int
+	var server pexec.ManagedProcess
+	success := false
+	for portTryNum := 0; portTryNum < 10; portTryNum++ {
+		cfgFilename, localPort, err := modifyCfg(t, utils.ResolveFile("examples/customresources/demos/complexmodule/module.json"), logger)
+		test.That(t, err, test.ShouldBeNil)
+		port = localPort
+
+		server = robottestutils.ServerAsSeparateProcess(t, cfgFilename, logger)
 
 		err = server.Start(context.Background())
 		test.That(t, err, test.ShouldBeNil)
@@ -402,16 +452,15 @@ func TestValidationFailure(t *testing.T) {
 
 	rc, err := connect(port, logger)
 	test.That(t, err, test.ShouldBeNil)
-	defer func() {
-		test.That(t, rc.Close(context.Background()), test.ShouldBeNil)
-	}()
+	test.That(t, rc.Close(context.Background()), test.ShouldBeNil)
 
-	// Assert that motors were added but base was not.
-	_, err = rc.ResourceByName(motor.Named("motor1"))
-	test.That(t, err, test.ShouldBeNil)
-	_, err = rc.ResourceByName(motor.Named("motor2"))
-	test.That(t, err, test.ShouldBeNil)
-	_, err = rc.ResourceByName(base.Named("base1"))
-	test.That(t, err, test.ShouldNotBeNil)
-	test.That(t, err.Error(), test.ShouldResemble, `resource rdk:component:base/base1 not found`)
+	robottestutils.DumpModuleStacks(t, server)
+
+	// The Go runtime opens its SIGQUIT dump with this line; seeing it shows the module's stderr
+	// made it through viam-server into the test log.
+	deadline := time.Now().Add(10 * time.Second)
+	for logs.FilterMessageSnippet("SIGQUIT: quit").Len() == 0 {
+		test.That(t, time.Now().Before(deadline), test.ShouldBeTrue)
+		time.Sleep(100 * time.Millisecond)
+	}
 }

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shirou/gopsutil/v3/process"
 	"go.uber.org/zap/zaptest/observer"
 	"go.viam.com/test"
 	"go.viam.com/utils/pexec"
@@ -177,10 +178,77 @@ func ServerAsSeparateProcess(t *testing.T, cfgFileName string, logger logging.Lo
 // Darwin returns EPERM while the exited process is still a zombie, and ESRCH once it has been
 // reaped. Both mean the process is gone, which is what stopping it was for, so treat them as
 // success — as modmanager already does for pexec.ProcessNotExistsError.
+//
+// It then waits, for up to [outputDrainTimeout], for the server's output to reach the test log.
 func StopServerProcess(tb testing.TB, server pexec.ManagedProcess) {
 	tb.Helper()
+	defer drainServerOutput(tb, server)
 	if err := server.Stop(); !processAlreadyGone(err) {
 		test.That(tb, err, test.ShouldBeNil)
+	}
+}
+
+// outputDrainTimeout bounds each wait for a subprocess's output to reach the test log.
+const outputDrainTimeout = 10 * time.Second
+
+// drainServerOutput waits for pexec to finish relaying a stopped server's output into the test
+// log. Stop returns without waiting for that once it has had to SIGKILL the server, so without
+// this the tail of the output, which is where a SIGQUIT goroutine dump lands, is lost when the
+// test returns.
+func drainServerOutput(tb testing.TB, server pexec.ManagedProcess) {
+	tb.Helper()
+	drained := make(chan struct{})
+	go func() {
+		server.Wait()
+		close(drained)
+	}()
+	select {
+	case <-drained:
+	case <-time.After(outputDrainTimeout):
+		tb.Logf("viam-server output still not drained %v after stopping it", outputDrainTimeout)
+	}
+}
+
+// DumpModuleStacks sends SIGQUIT to each module process run by a viam-server started with
+// [ServerAsSeparateProcess], so the Go runtime in each writes its goroutine stacks to stderr for
+// viam-server to relay into the test log. Each module is signaled directly rather than through
+// its process group, and this returns once viam-server has reaped them all. Call it while the
+// server is still up: the relay goes down with the server, taking any dump still in flight.
+func DumpModuleStacks(tb testing.TB, server pexec.ManagedProcess) {
+	tb.Helper()
+	serverPid, err := server.UnixPid()
+	if err != nil {
+		tb.Logf("cannot dump module stacks, viam-server has no pid: %v", err)
+		return
+	}
+	serverProc, err := process.NewProcess(int32(serverPid))
+	if err != nil {
+		tb.Logf("cannot dump module stacks, viam-server process %d not found: %v", serverPid, err)
+		return
+	}
+	modules, err := serverProc.Children()
+	if err != nil {
+		tb.Logf("cannot dump module stacks, failed to list children of viam-server process %d: %v", serverPid, err)
+		return
+	}
+	for _, mod := range modules {
+		tb.Logf("sending SIGQUIT to module process %d to dump its goroutine stacks", mod.Pid)
+		if err := mod.SendSignal(syscall.SIGQUIT); err != nil {
+			tb.Logf("failed to send SIGQUIT to module process %d: %v", mod.Pid, err)
+		}
+	}
+	deadline := time.Now().Add(outputDrainTimeout)
+	for _, mod := range modules {
+		for {
+			if exists, err := process.PidExists(mod.Pid); err != nil || !exists {
+				break
+			}
+			if time.Now().After(deadline) {
+				tb.Logf("module process %d still not reaped %v after SIGQUIT", mod.Pid, outputDrainTimeout)
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
 	}
 }
 
