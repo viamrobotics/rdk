@@ -2,6 +2,7 @@ package armplanning
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -59,9 +60,11 @@ func IsTooSmallForCache() bool {
 	return !okForSmartCache
 }
 
+// smartSeedCacheEntry holds no pointers, so the garbage collector never scans the tens of millions of them
+// a cache holds. Its inputs are cacheForFrame.inputs[t][off:off+dof].
 type smartSeedCacheEntry struct {
-	inputs []referenceframe.Input
 	pt     r3.Vector
+	t, off int32
 }
 
 type goalCacheBox struct {
@@ -70,7 +73,7 @@ type goalCacheBox struct {
 }
 
 func newCacheForFrame(f referenceframe.Frame, logger logging.Logger) (*cacheForFrame, error) {
-	ccf := &cacheForFrame{}
+	ccf := &cacheForFrame{dof: len(f.DoF())}
 
 	if IsTooSmallForCache() {
 		logger.Warnf("%s", "not building cache because "+okForSmartCacheBadReason)
@@ -80,9 +83,11 @@ func newCacheForFrame(f referenceframe.Frame, logger logging.Logger) (*cacheForF
 	start := time.Now()
 
 	ccf.entriesForCacheBuilding = make([][]smartSeedCacheEntry, defaultNumThreads)
+	ccf.inputs = make([][]float64, defaultNumThreads)
 	perSize := totalCacheSizeEstimate(len(f.DoF())) / defaultNumThreads
 	for x := range ccf.entriesForCacheBuilding {
 		ccf.entriesForCacheBuilding[x] = make([]smartSeedCacheEntry, 0, perSize+1)
+		ccf.inputs[x] = make([]float64, 0, (perSize+1)*ccf.dof)
 	}
 
 	var mainErr error
@@ -128,6 +133,9 @@ type cacheForFrame struct {
 	entriesForCacheBuilding [][]smartSeedCacheEntry
 	totalSize               int
 
+	dof    int
+	inputs [][]float64
+
 	maxNorm                    float64
 	minCartesian, maxCartesian r3.Vector
 
@@ -153,7 +161,7 @@ var (
 
 func totalCacheSizeEstimate(dof int) int {
 	if dof != 6 {
-		return int(math.Pow(defaultDivisor, float64(dof)))
+		return int(math.Pow(defaultDivisor+1, float64(dof)))
 	}
 	l := 1.0
 	for _, x := range arm6JogRatios {
@@ -208,15 +216,22 @@ func (cff *cacheForFrame) buildCacheHelper(f referenceframe.Frame, values []floa
 }
 
 func (cff *cacheForFrame) addToCache(frame referenceframe.Frame, inputsNotMine []float64, t int) error {
-	inputs := append([]float64{}, inputsNotMine...)
-	p, err := frame.Transform(inputs)
+	p, err := frame.Transform(inputsNotMine)
 	if err != nil {
 		return err
 	}
 
-	cff.entriesForCacheBuilding[t] = append(cff.entriesForCacheBuilding[t], smartSeedCacheEntry{inputs, p.Point()})
+	off := len(cff.inputs[t])
+	cff.inputs[t] = append(cff.inputs[t], inputsNotMine...)
+	cff.entriesForCacheBuilding[t] = append(cff.entriesForCacheBuilding[t], smartSeedCacheEntry{p.Point(), int32(t), int32(off)})
 
 	return nil
+}
+
+// entryInputs returns e's inputs; they belong to the cache and must not be changed.
+func (cff *cacheForFrame) entryInputs(e smartSeedCacheEntry) []referenceframe.Input {
+	end := e.off + int32(cff.dof)
+	return cff.inputs[e.t][e.off:end:end]
 }
 
 func (cff *cacheForFrame) buildInverseCache() {
@@ -240,7 +255,7 @@ func (cff *cacheForFrame) buildInverseCache() {
 
 	cff.maxNorm = 0.0
 
-	for _, l := range cff.entriesForCacheBuilding {
+	for t, l := range cff.entriesForCacheBuilding {
 		for _, e := range l {
 			key := cff.boxKey(e.pt)
 			box, ok := cff.boxes[key]
@@ -254,6 +269,7 @@ func (cff *cacheForFrame) buildInverseCache() {
 
 			cff.maxNorm = max(cff.maxNorm, e.pt.Norm())
 		}
+		cff.entriesForCacheBuilding[t] = nil
 	}
 
 	for _, box := range cff.boxes {
@@ -476,7 +492,7 @@ func selectMostVariableEntries(entries []entry, n int) []entry {
 			// Calculate minimum distance to any already selected entry
 			minDist := math.MaxFloat64
 			for _, sel := range selected {
-				dist := myCost(candidate.e.inputs, sel.e.inputs)
+				dist := myCost(candidate.inputs, sel.inputs)
 				if dist < minDist {
 					minDist = dist
 				}
@@ -497,7 +513,7 @@ func selectMostVariableEntries(entries []entry, n int) []entry {
 }
 
 type entry struct {
-	e        *smartSeedCacheEntry
+	inputs   []referenceframe.Input
 	distance float64
 	cost     float64
 }
@@ -549,7 +565,8 @@ func (ssc *smartSeedCache) findSeedsForFrame(
 
 	best := []entry{}
 
-	boxes := ssc.rawCache[frameName].findBoxes(goalPose)
+	cff := ssc.rawCache[frameName]
+	boxes := cff.findBoxes(goalPose)
 
 	logger.Debugf("startDistance: %v num boxes: %d", startDistance, len(boxes))
 
@@ -561,8 +578,9 @@ func (ssc *smartSeedCache) findSeedsForFrame(
 				continue
 			}
 
-			cost := myCost(start, c.inputs)
-			best = append(best, entry{&c, distance, cost})
+			inputs := cff.entryInputs(c)
+			cost := myCost(start, inputs)
+			best = append(best, entry{inputs, distance, cost})
 		}
 	}
 
@@ -641,11 +659,11 @@ func (ssc *smartSeedCache) findSeedsForFrame(
 	ret := [][]referenceframe.Input{}
 	for i := 0; i < len(best) && i < maxSeeds; i++ {
 		e := best[i]
-		logger.Debugf("dist: %02.f cost: %0.2f %v", e.distance, e.cost, logging.FloatArrayFormat{"%0.2f", e.e.inputs})
+		logger.Debugf("dist: %02.f cost: %0.2f %v", e.distance, e.cost, logging.FloatArrayFormat{"%0.2f", e.inputs})
 
 		similar := false
 		for _, other := range ret {
-			if similiarInputs(e.e.inputs, other, divisors, frame.DoF()) {
+			if similiarInputs(e.inputs, other, divisors, frame.DoF()) {
 				logger.Debugf("\t skipping %v", logging.FloatArrayFormat{"%0.2f", other})
 				similar = true
 				break
@@ -654,7 +672,7 @@ func (ssc *smartSeedCache) findSeedsForFrame(
 		if similar {
 			continue
 		}
-		ret = append(ret, e.e.inputs)
+		ret = append(ret, append([]referenceframe.Input(nil), e.inputs...))
 	}
 
 	return ret, divisors, nil
@@ -671,8 +689,36 @@ func similiarInputs(a, b []referenceframe.Input, divisors []float64, limits []re
 	return true
 }
 
+// cacheBuild is one frame's cache, built once: callers that arrive while it builds wait for it.
+type cacheBuild struct {
+	done chan struct{}
+	ccf  *cacheForFrame
+	err  error
+}
+
+// build fills b and releases its waiters even if the build panics; a failed build is forgotten so a later
+// caller can try again.
+func (b *cacheBuild) build(hash int, f referenceframe.Frame, frameName string, logger logging.Logger) {
+	b.err = errors.New("smart seed cache build did not finish")
+	defer func() {
+		if b.err != nil {
+			sscCacheLock.Lock()
+			if sscCache[hash] == b {
+				delete(sscCache, hash)
+			}
+			sscCacheLock.Unlock()
+		}
+		close(b.done)
+	}()
+	start := time.Now()
+	b.ccf, b.err = newCacheForFrame(f, logger)
+	if b.err == nil {
+		cacheBuildLogger.Infof("time to build: %v for: %v size: %d", time.Since(start), frameName, b.ccf.totalSize)
+	}
+}
+
 var (
-	sscCache         = map[int]*cacheForFrame{}
+	sscCache         = map[int]*cacheBuild{}
 	sscCacheLock     sync.Mutex
 	cacheBuildLogger = logging.NewLogger("smart-seed-cache-build")
 )
@@ -681,16 +727,14 @@ var (
 // requests that may use different frame systems to avoid stale cache entries.
 func ClearSeedCache() {
 	sscCacheLock.Lock()
-	sscCache = map[int]*cacheForFrame{}
+	sscCache = map[int]*cacheBuild{}
 	sscCacheLock.Unlock()
 }
 
 func (ssc *smartSeedCache) buildCacheForFrame(frameName string, logger logging.Logger) error {
-	var err error
-
 	f := ssc.fs.Frame(frameName)
 	if f == nil {
-		return fmt.Errorf("no frame: %s", f)
+		return fmt.Errorf("no frame: %s", frameName)
 	}
 
 	if len(f.DoF()) == 0 {
@@ -700,24 +744,22 @@ func (ssc *smartSeedCache) buildCacheForFrame(frameName string, logger logging.L
 	hash := f.Hash()
 
 	sscCacheLock.Lock()
-	ccf, ok := sscCache[hash]
+	b, ok := sscCache[hash]
+	if !ok {
+		b = &cacheBuild{done: make(chan struct{})}
+		sscCache[hash] = b
+	}
 	sscCacheLock.Unlock()
 
 	if !ok {
-		start := time.Now()
-		ccf, err = newCacheForFrame(f, logger)
-		if err != nil {
-			return err
-		}
-
-		cacheBuildLogger.Infof("time to build: %v for: %v size: %d", time.Since(start), frameName, ccf.totalSize)
-
-		sscCacheLock.Lock()
-		sscCache[hash] = ccf
-		sscCacheLock.Unlock()
+		b.build(hash, f, frameName, logger)
+	}
+	<-b.done
+	if b.err != nil {
+		return b.err
 	}
 
-	ssc.rawCache[frameName] = ccf
+	ssc.rawCache[frameName] = b.ccf
 
 	return nil
 }

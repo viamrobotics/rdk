@@ -16,6 +16,7 @@ import (
 	"go.viam.com/test"
 	"go.viam.com/utils/protoutils"
 	"go.viam.com/utils/rpc"
+	testutils "go.viam.com/utils/testutils"
 
 	"go.viam.com/rdk/components/arm"
 	fakearm "go.viam.com/rdk/components/arm/fake"
@@ -1063,4 +1064,36 @@ func TestConfigValidateStreamDiagnosticsMetadataKeysToUseAsFileTags(t *testing.T
 
 	_, _, err = (&Config{StreamDiagnosticsFilePath: "/tmp/x", StreamDiagnosticsMetadataKeysToUseAsFileTags: []string{"pass-id"}}).Validate("")
 	test.That(t, err, test.ShouldBeNil)
+}
+
+func TestPrepSmartSeedOnStart(t *testing.T) {
+	armplanning.ClearSeedCache()
+	defer armplanning.ClearSeedCache()
+
+	cfgJSON := `{
+		"components": [{
+			"name": "gantry1", "api": "rdk:component:gantry", "model": "fake",
+			"attributes": {"model-path": "./../../../components/gantry/fake/test_gantry_model.json"},
+			"frame": {"parent": "world"}
+		}],
+		"services": [{
+			"name": "builtin", "api": "rdk:service:motion", "model": "builtin",
+			"attributes": {"prep_smart_seed": true}
+		}]
+	}`
+	cfgFile := filepath.Join(t.TempDir(), "prep.json")
+	test.That(t, os.WriteFile(cfgFile, []byte(cfgJSON), 0o600), test.ShouldBeNil)
+
+	logger, logs := logging.NewObservedTestLogger(t)
+	ctx := context.Background()
+	cfg, err := config.Read(ctx, cfgFile, logger, nil)
+	test.That(t, err, test.ShouldBeNil)
+	myRobot, err := robotimpl.New(ctx, cfg, nil, logger)
+	test.That(t, err, test.ShouldBeNil)
+	defer myRobot.Close(ctx)
+
+	testutils.WaitForAssertion(t, func(tb testing.TB) {
+		tb.Helper()
+		test.That(tb, logs.FilterMessageSnippet("smart seed cache ready").Len(), test.ShouldBeGreaterThanOrEqualTo, 1)
+	})
 }
