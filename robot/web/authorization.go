@@ -26,7 +26,17 @@ var exemptMethodPrefixes = []string{
 	"/grpc.reflection.",
 }
 
+// exemptMethods are individual viam-server endpoints every authenticated client may
+// invoke. GetVersion is exempt so that a machine can learn which features a remote
+// supports before calling it, regardless of the grants its key holds there.
+var exemptMethods = map[string]bool{
+	"/viam.robot.v1.RobotService/GetVersion": true,
+}
+
 func isExemptMethod(fullMethod string) bool {
+	if exemptMethods[fullMethod] {
+		return true
+	}
 	for _, prefix := range exemptMethodPrefixes {
 		if strings.HasPrefix(fullMethod, prefix) {
 			return true

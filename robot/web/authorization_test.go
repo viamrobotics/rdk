@@ -31,6 +31,7 @@ const (
 	resourceNames = "/viam.robot.v1.RobotService/ResourceNames"
 	machineStatus = "/viam.robot.v1.RobotService/GetMachineStatus"
 	authenticate  = "/proto.rpc.v1.AuthService/Authenticate"
+	getVersion    = "/viam.robot.v1.RobotService/GetVersion"
 )
 
 func ctxWithUser(user string) context.Context {
@@ -110,6 +111,12 @@ func TestUserPermsAuthorizer(t *testing.T) {
 	// unauthenticated: fully restricted, but plumbing still exempt
 	assertDenied(t, ra.authorize(context.Background(), resourceNames, &robotpb.ResourceNamesRequest{}))
 	err := ra.authorize(context.Background(), authenticate, nil)
+	test.That(t, err, test.ShouldBeNil)
+
+	// GetVersion is exempt for users without any grant for it
+	err = ra.authorize(otherCtx, getVersion, &robotpb.GetVersionRequest{})
+	test.That(t, err, test.ShouldBeNil)
+	err = ra.authorize(ctxWithProxyCallers("someone-else", "api-key-id/outsider"), getVersion, &robotpb.GetVersionRequest{})
 	test.That(t, err, test.ShouldBeNil)
 }
 
