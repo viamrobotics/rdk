@@ -191,17 +191,28 @@ func (cff *cacheForFrame) boxCell(point r3.Vector) int {
 }
 
 var (
-	arm6JogRatios  = []float64{120, 48, 16, 0, 0, 0}
+	armJogRatios   = []float64{120, 48, 16}
 	defaultDivisor = 10.0
+	minArmDoF      = 6
 )
 
-func totalCacheSizeEstimate(dof int) int {
-	if dof != 6 {
-		return int(math.Pow(defaultDivisor, float64(dof)))
+// jogDivisorFor returns how many steps the cache divides a joint's range into. Frames with at least
+// minArmDoF degrees of freedom are assumed to be arms: only the first joints are swept and the rest
+// are held at the midpoint of their range, which is a divisor of 0.
+func jogDivisorFor(dof, joint int) float64 {
+	if dof < minArmDoF {
+		return defaultDivisor
 	}
+	if joint < len(armJogRatios) {
+		return armJogRatios[joint]
+	}
+	return 0
+}
+
+func totalCacheSizeEstimate(dof int) int {
 	l := 1.0
-	for _, x := range arm6JogRatios {
-		l *= (1 + x)
+	for joint := range dof {
+		l *= 1 + jogDivisorFor(dof, joint)
 	}
 	return int(l)
 }
@@ -221,11 +232,7 @@ func (cff *cacheForFrame) buildCacheHelper(f referenceframe.Frame, values []floa
 	min, max, r := limits[joint].GoodLimits()
 	values[joint] = min
 
-	jogDivisor := defaultDivisor
-	if len(limits) == 6 {
-		// assume it's an arm
-		jogDivisor = arm6JogRatios[joint]
-	}
+	jogDivisor := jogDivisorFor(len(limits), joint)
 	jog := (r / jogDivisor) * .9999
 	if jogDivisor == 0 {
 		jog = r
@@ -680,8 +687,9 @@ func (ssc *smartSeedCache) findSeedsForFrame(
 	}
 
 	var divisors []float64
-	if len(frame.DoF()) == 6 {
-		for j, r := range arm6JogRatios {
+	if len(frame.DoF()) >= minArmDoF {
+		for j := range frame.DoF() {
+			r := jogDivisorFor(len(frame.DoF()), j)
 			if j >= 2 {
 				divisors = append(divisors, 1)
 			} else if r == 0 {
