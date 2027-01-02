@@ -447,7 +447,10 @@ func TestBuildCacheHelperZeroWidthLimit(t *testing.T) {
 	frame, err := referenceframe.NewTranslationalFrame("pinned", r3.Vector{X: 1}, referenceframe.Limit{Min: 0.5, Max: 0.5})
 	test.That(t, err, test.ShouldBeNil)
 
-	cache := &cacheForFrame{entriesForCacheBuilding: make([][]smartSeedCacheEntry, defaultNumThreads)}
+	cache := &cacheForFrame{dof: 1}
+	for range defaultNumThreads {
+		cache.perThreadEntryBuildCache = append(cache.perThreadEntryBuildCache, newKinematicSamples(1, 0))
+	}
 
 	// A regression here loops forever and grows memory until the process is killed, so run it in a
 	// goroutine to fail fast.
@@ -463,7 +466,7 @@ func TestBuildCacheHelperZeroWidthLimit(t *testing.T) {
 		t.Fatal("buildCacheHelper did not terminate for a zero width limit")
 	}
 
-	test.That(t, cache.entriesForCacheBuilding[0], test.ShouldHaveLength, 1)
-	test.That(t, cache.entriesForCacheBuilding[0][0].inputs, test.ShouldResemble, []referenceframe.Input{0.5})
-	test.That(t, cache.entriesForCacheBuilding[0][0].pt, test.ShouldResemble, r3.Vector{X: 0.5})
+	test.That(t, cache.perThreadEntryBuildCache[0].points, test.ShouldHaveLength, 1)
+	test.That(t, cache.perThreadEntryBuildCache[0].inputs, test.ShouldResemble, []referenceframe.Input{0.5})
+	test.That(t, cache.perThreadEntryBuildCache[0].points[0], test.ShouldResemble, r3.Vector{X: 0.5})
 }
