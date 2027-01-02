@@ -169,14 +169,11 @@ func TestShellLocalFileCopierTempFile(t *testing.T) {
 	test.That(t, err, test.ShouldBeNil)
 
 	// Test incomplete download (neither dest file nor temp file should exist)
-	streamingData := &streamingRPCFileCopy{
-		info: fileInfoData{
-			name:  filepath.Join(tmpDir, t.Name()),
-			size:  100,
-			isDir: false,
-		},
-		dataCh: make(chan []byte),
-	}
+	streamingData := newStreamingRPCFileCopy(fileInfoData{
+		name:  filepath.Join(tmpDir, t.Name()),
+		size:  100,
+		isDir: false,
+	})
 	err = streamingData.Close()
 	test.That(t, err, test.ShouldBeNil)
 

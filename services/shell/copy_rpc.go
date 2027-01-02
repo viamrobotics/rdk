@@ -196,14 +196,11 @@ func (reader *shellRPCFileReadCopier) copyFile(
 
 	// we create a streaming based file using FIFO logic so that we
 	// don't keep too much data in memory.
-	streamingCopy := &streamingRPCFileCopy{
-		info: fileInfoData{
-			name:  filepath.Base(initialFile.Name),
-			size:  initialFile.Size,
-			isDir: initialFile.IsDir,
-		},
-		dataCh: make(chan []byte),
-	}
+	streamingCopy := newStreamingRPCFileCopy(fileInfoData{
+		name:  filepath.Base(initialFile.Name),
+		size:  initialFile.Size,
+		isDir: initialFile.IsDir,
+	})
 
 	// this data is present pending the preserve option being used.
 	if initialFile.Mode != nil {
@@ -232,6 +229,11 @@ func (reader *shellRPCFileReadCopier) copyFile(
 		select {
 		case <-ctx.Done():
 		case streamingCopy.dataCh <- file.Data:
+		case err := <-copyErr:
+			if err == nil {
+				err = fmt.Errorf("copy of %q finished before all of its data was received", initialFile.Name)
+			}
+			return err
 		}
 		var err error
 		file, err = reader.rpc.NextFileData()
@@ -257,10 +259,21 @@ func (reader *shellRPCFileReadCopier) Close(ctx context.Context) error {
 type streamingRPCFileCopy struct {
 	info     fileInfoData
 	lastData []byte
+	// dataCh is never closed because either side may close the file, and the sender
+	// would panic if the reader closed it mid-send. closedCh signals the end instead.
 	dataCh   chan []byte
+	closedCh chan struct{}
 	closeMu  sync.Mutex
 	closed   bool
 	closeErr error
+}
+
+func newStreamingRPCFileCopy(info fileInfoData) *streamingRPCFileCopy {
+	return &streamingRPCFileCopy{
+		info:     info,
+		dataCh:   make(chan []byte),
+		closedCh: make(chan struct{}),
+	}
 }
 
 type fileInfoData struct {
@@ -304,11 +317,12 @@ func (file *streamingRPCFileCopy) Stat() (fs.FileInfo, error) {
 // Read is not safe to call concurrently.
 func (file *streamingRPCFileCopy) Read(buf []byte) (int, error) {
 	if file.lastData == nil {
-		data, ok := <-file.dataCh
-		if !ok {
+		select {
+		case data := <-file.dataCh:
+			file.lastData = data
+		case <-file.closedCh:
 			return 0, file.closeErr
 		}
-		file.lastData = data
 	}
 	nToCopy := len(file.lastData)
 	if nToCopy > len(buf) {
@@ -330,7 +344,7 @@ func (file *streamingRPCFileCopy) close(reason error) {
 	}
 	file.closed = true
 	file.closeErr = reason
-	close(file.dataCh)
+	close(file.closedCh)
 	file.closeMu.Unlock()
 }
 

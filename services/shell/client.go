@@ -255,6 +255,7 @@ func (c *client) CopyFilesFromMachine(
 	if err != nil {
 		return err
 	}
+	copier = newRequestedNamesCopier(copier, paths)
 
 	// create a FileCopyReader that has a Read/Copy pipeline of:
 	// CopyFilesFromMachineClient->ShellRPCFileReadCopier->copier

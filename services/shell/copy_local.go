@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -156,6 +157,13 @@ func (copier *localFileCopier) Copy(ctx context.Context, file File) error {
 		utils.UncheckedError(file.Data.Close())
 	}()
 
+	// Validate the name as received: the override below replaces its first element,
+	// which can turn an escaping name into one that stays under the parent of the
+	// requested destination.
+	if err := validateRelativeName(file.RelativeName); err != nil {
+		return err
+	}
+
 	fileName := file.RelativeName
 	if copier.overrideName != "" {
 		// only change the first part of the file name for directory
@@ -168,7 +176,10 @@ func (copier *localFileCopier) Copy(ctx context.Context, file File) error {
 		}
 		fileName = filepath.Join(fileSplit...)
 	}
-	fullPath := filepath.Join(copier.dst, fileName)
+	fullPath, err := rutils.SafeJoinDir(copier.dst, fileName)
+	if err != nil {
+		return err
+	}
 
 	fileInfo, err := file.Data.Stat()
 	if err != nil {
@@ -204,7 +215,9 @@ func (copier *localFileCopier) Copy(ctx context.Context, file File) error {
 	switch {
 	case copier.preserve:
 		modTime = fileInfo.ModTime()
-		fileMode = fileInfo.Mode()
+		// setuid, setgid and sticky are dropped since the peer chooses the mode and the
+		// file ends up owned by whoever is running this process.
+		fileMode = fileInfo.Mode().Perm()
 	case fileInfo.Mode().Perm() != 0:
 		// even without preserve, pass through the file mode (if it exists)
 		// to match the behavior of scp
@@ -514,6 +527,20 @@ func fixPeerPath(path string, allowEmpty, relativeToHome bool) (string, error) {
 		}
 	}
 	return path, nil
+}
+
+// validateRelativeName rejects names from a peer that could resolve outside of the
+// directory they are joined to. A leading separator is allowed because a recursive copy
+// of the filesystem root produces names like /etc/hosts, which still join underneath
+// the destination.
+func validateRelativeName(name string) error {
+	if filepath.VolumeName(name) != "" {
+		return fmt.Errorf("unsafe file name %q: must not contain a volume name", name)
+	}
+	if slices.Contains(splitPath(name), "..") {
+		return fmt.Errorf("unsafe file name %q: must not contain %q", name, "..")
+	}
+	return nil
 }
 
 // this seems to mostly work as a cross-platform splitter.
