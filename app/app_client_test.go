@@ -12,6 +12,8 @@ import (
 	"go.viam.com/test"
 	"go.viam.com/utils/protoutils"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -1979,6 +1981,37 @@ func TestAppClient(t *testing.T) {
 		)
 		test.That(t, err, test.ShouldBeNil)
 		test.That(t, resp, test.ShouldResemble, expectedRegistryItems)
+	})
+
+	t.Run("registry items whose metadata kind this SDK does not know", func(t *testing.T) {
+		encoded, err := proto.Marshal(&pb.RegistryItem{
+			ItemId: itemID, Name: name, Type: packages.PackageType_PACKAGE_TYPE_ARCHIVE,
+		})
+		test.That(t, err, test.ShouldBeNil)
+		encoded = protowire.AppendTag(encoded, 999, protowire.BytesType)
+		encoded = protowire.AppendBytes(encoded, nil)
+		newerItem := &pb.RegistryItem{}
+		test.That(t, proto.Unmarshal(encoded, newerItem), test.ShouldBeNil)
+		test.That(t, newerItem.Metadata, test.ShouldBeNil)
+		expected := &RegistryItem{ItemID: itemID, Name: name, Type: PackageTypeArchive}
+
+		grpcClient.GetRegistryItemFunc = func(
+			ctx context.Context, in *pb.GetRegistryItemRequest, opts ...grpc.CallOption,
+		) (*pb.GetRegistryItemResponse, error) {
+			return &pb.GetRegistryItemResponse{Item: newerItem}, nil
+		}
+		item, err := client.GetRegistryItem(context.Background(), itemID)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, item, test.ShouldResemble, expected)
+
+		grpcClient.ListRegistryItemsFunc = func(
+			ctx context.Context, in *pb.ListRegistryItemsRequest, opts ...grpc.CallOption,
+		) (*pb.ListRegistryItemsResponse, error) {
+			return &pb.ListRegistryItemsResponse{Items: []*pb.RegistryItem{newerItem, pbRegistryItem}}, nil
+		}
+		items, err := client.ListRegistryItems(context.Background(), nil, nil, nil, nil, nil, nil)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, items, test.ShouldResemble, []*RegistryItem{expected, &registryItem})
 	})
 
 	t.Run("DeleteRegistryItem", func(t *testing.T) {
