@@ -187,13 +187,13 @@ type Service interface {
 //
 // GetPose example:
 //
-//	 // Assume that a gripper is correctly configured with a frame on your machine
-//	myGripperPose, err := machine.GetPose(context.Background(), gripperName, referenceframe.World, nil, nil)
+//	// Get the pose of a gripper relative to the world frame
+//	myGripperPose, err := machine.GetPose(context.Background(), "my_gripper", referenceframe.World, nil, nil)
 //
 // TransformPose example:
 //
 //	// Define a Pose coincident with the world reference frame
-//	firstPose := spatialmath.NewZeroPose
+//	firstPose := spatialmath.NewZeroPose()
 //
 //	// Establish the world as the reference for firstPose
 //	firstPoseInFrame := referenceframe.NewPoseInFrame(referenceframe.World, firstPose)
@@ -203,11 +203,13 @@ type Service interface {
 //
 // TransformPointCloud example:
 //
-//	// Create an empty slice to store point cloud data.
-//	pointClouds := make([]pointcloud.PointCloud, 0)
+//	myCamera, err := camera.FromProvider(machine, "my_camera")
 //
-//	// Transform the first point cloud in the list from its reference frame to the frame of 'myArm'.
-//	transformed, err := fsService.TransformPointCloud(context.Background(), pointClouds[0], referenceframe.World, "myArm")
+//	// Get a point cloud in the camera's reference frame
+//	pointCloud, err := myCamera.NextPointCloud(context.Background(), nil)
+//
+//	// Transform it from the camera's frame to the world frame
+//	transformed, err := machine.TransformPointCloud(context.Background(), pointCloud, "my_camera", referenceframe.World)
 //
 // CurrentInputs example:
 //
